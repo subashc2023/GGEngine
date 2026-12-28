@@ -1363,13 +1363,21 @@ impl Api {
                 id,
                 component,
                 path,
-            } => match explain::field(cx, stepper.ticks, &id, component, path) {
-                Ok(mut answer) => {
-                    answer.observation = Some(self.observation(cx, stack, stepper, view));
-                    reply.result(&answer);
+            } => {
+                // Read even before the first edit of a scene the copy changed to.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "without one, `authored` is left out"
+                )]
+                let _ = cx.keeper();
+                match explain::field(cx, stepper.ticks, &id, component, path) {
+                    Ok(mut answer) => {
+                        answer.observation = Some(self.observation(cx, stack, stepper, view));
+                        reply.result(&answer);
+                    }
+                    Err(error) => reply.send(Err(error)),
                 }
-                Err(error) => reply.send(Err(error)),
-            },
+            }
             Call::Types(asked) => match json::describe(world, &asked) {
                 Ok(types) => reply.result(&types),
                 Err(error) => reply.send(Err(failure(&error))),
@@ -1604,7 +1612,8 @@ impl Api {
         // snapshot leaves the run going, like an untaken one does.
         // The editor may have gone while another client was editing. A separate status request
         // would miss an edit between it and the snapshot that ends the game.
-        taken.unsaved = Some(scene_files::unsaved(cx, stepper.ticks));
+        let unsaved = scene_files::unsaved(cx, stepper.ticks);
+        taken.unsaved = Some(unsaved || !scene_files::kept_unsaved(cx).is_empty());
         if self.write_now(taken).is_some() {
             return false;
         }
@@ -1919,7 +1928,7 @@ impl Api {
                             None => Edit::Apply { author, operations },
                         };
                         let offered = stack.offer(cx, edit, play);
-                        let not_kept = stack.take_not_kept().map(|error| failure(&error));
+                        let (kept_in, not_kept) = kept(cx, stack);
                         let change = (if_revision.is_some()
                             && matches!(offered, crate::layer::Offered::Now(Ok(_))))
                         .then(|| {
@@ -1937,6 +1946,7 @@ impl Api {
                             operation,
                             count,
                             play,
+                            kept_in,
                             not_kept,
                         };
                         self.answer_offered(reply, offered, offer, stepper.ticks);
@@ -1985,7 +1995,13 @@ impl Api {
                     }
                 };
                 let offered = stack.offer(cx, edit, false);
-                self.answer_offered(reply, offered, Offer::Step { author }, stepper.ticks);
+                let (kept_in, not_kept) = kept(cx, stack);
+                let offer = Offer::Step {
+                    author,
+                    kept_in,
+                    not_kept,
+                };
+                self.answer_offered(reply, offered, offer, stepper.ticks);
             }
             _ => unreachable!("`answer` passes the edits alone"),
         }
@@ -2096,10 +2112,12 @@ impl Api {
         done
     }
 
-    /// The game as the answering frame starts, with the open scene of the world as edited and
-    /// whether it's unsaved ([`scene_files::unsaved`]).
+    /// The game as the answering frame starts, with the open scene of the world as edited, and
+    /// whether it and the kept scenes are unsaved ([`scene_files::unsaved`],
+    /// [`scene_files::kept_unsaved`]).
     fn status(&self, cx: &mut Context, stack: &Stack, stepper: &Stepper, view: bool) -> Status {
         let unsaved = scene_files::unsaved(cx, stepper.ticks);
+        let also_unsaved = scene_files::kept_unsaved(cx);
         let entities = cx.world().entities(None);
         Status {
             observation: Some(self.observation(cx, stack, stepper, view)),
@@ -2113,6 +2131,8 @@ impl Api {
             window: Some(cx.dev.window_size),
             scene: scene_files::title(cx).map(str::to_owned),
             unsaved,
+            also_unsaved,
+            playing_scene: cx.playing_scene().map(str::to_owned),
             // The world as edited's, like `unsaved`.
             edited: cx
                 .dev
@@ -2188,6 +2208,14 @@ impl Drop for Api {
         )]
         let _ = fs::remove_file(&self.session);
     }
+}
+
+/// What became of the edit `stack` just offered, for its answer: the scene that keeps it where that
+/// isn't the open scene, or why nothing keeps what the playing copy took. Neither for an edit of
+/// only the copy.
+fn kept(cx: &Context, stack: &mut Stack) -> (Option<String>, Option<Failure>) {
+    let kept_in = cx.kept_in().filter(|_| stack.passed()).map(str::to_owned);
+    (kept_in, stack.take_not_kept().map(|error| failure(&error)))
 }
 
 /// Whether the simulation cannot advance ticks on its own while frames keep running:
@@ -2297,8 +2325,10 @@ fn taken(
     } else {
         None
     };
+    let logs = !matches!(history, Some(crate::snapshot::History::TooLarge));
     Taken {
         history,
+        kept: (cx.dev.kept.iter()).map(|kept| kept.copied(logs)).collect(),
         world,
         scenes: cx.scene.scenes.files.clone(),
         cached: cx.scene.scenes.cached.clone(),

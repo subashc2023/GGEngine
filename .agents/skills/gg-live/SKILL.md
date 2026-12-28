@@ -68,6 +68,11 @@ The game plays a copy of the world as edited.
   the world as edited.
 - `gg scene save` writes those edits, not what play did.
 - `gg stop` then `gg play` starts play over from the world as edited.
+- Edits follow the game to the scene it plays. After it changes from the open scene, they're kept as
+  the new scene's unsaved edits, which `kept_in` in the answer names and `also_unsaved` in
+  `gg status` lists.
+  - `gg scene save` writes every scene with unsaved edits.
+  - After `gg stop`, `gg scene open` of that scene shows them, and there `gg undo` steps them.
 - `--play` on `gg set` or `gg apply` changes only the copy. Use it for a test's setup, such as a
   health of 0 to see an end screen.
 

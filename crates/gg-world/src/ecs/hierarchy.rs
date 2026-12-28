@@ -457,6 +457,42 @@ impl World {
         subtree
     }
 
+    /// Puts the children under `root`, at any depth, in `other`'s order, by ID. Those `other` lacks
+    /// there go first.
+    ///
+    /// Then a [`Duplicate`](super::Operation::Duplicate) with IDs gives both worlds the same
+    /// copies. A world made of a scene's text has its children by ID, not as they were added.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn order_children_like(&mut self, other: &World, root: EntityId) {
+        let Some(root) = other.entity(root) else {
+            return;
+        };
+        let id = |entity| other.id(entity).expect("alive");
+        for (parent, _) in other.subtree(root) {
+            let Some(own) = self.entity(id(parent)) else {
+                continue;
+            };
+            let theirs = other.children(parent).expect("alive");
+            let theirs = theirs.filter_map(|child| self.entity(id(child)));
+            let theirs: Vec<Entity> = theirs
+                .filter(|child| self.parent_of(child.index) == Some(own))
+                .collect();
+            if self
+                .children(own)
+                .expect("alive")
+                .eq(theirs.iter().copied())
+            {
+                continue;
+            }
+            self.meta_tick = self.change_tick.now();
+            for child in theirs {
+                self.unlink(child.index);
+                self.append(own.index, child.index);
+            }
+        }
+    }
+
     /// The hash's term of the entity in slot `slot` as a parent ([`hash::parent_term`]). 0 for a
     /// slot with no living entity, or one without children.
     pub(super) fn parent_term(&self, slot: u32) -> u64 {

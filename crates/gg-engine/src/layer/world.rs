@@ -225,7 +225,8 @@ impl Context {
     /// Puts scene file `scene` in place of the world's entities, and returns the roots made.
     ///
     /// `scene` is the file's path from the asset root, with `/` between parts. This is
-    /// [`World::change_scene`], and the text is [`scene_text`](Self::scene_text)'s.
+    /// [`World::change_scene`], and the text is [`scene_text`](Self::scene_text)'s. While a copy
+    /// plays, a scene with unsaved edits goes in as edited.
     ///
     /// Models and prefabs the scene names that no layer has added load first, and none stands in.
     /// Then textures and fonts load, standing in if they can't load. So whether the scene goes in
@@ -253,6 +254,9 @@ impl Context {
             return Err(Error::new(codes::SCENE_BAD_PATH, message));
         }
         let text = self.scene_text(scene)?;
+        // A playing copy plays the scene as its authors edited it.
+        #[cfg(feature = "dev")]
+        let text = scene_files::text_as_edited(self, scene).unwrap_or(text);
         self.load_assets_of(scene, &text)?;
         let old_folder = self
             .world
@@ -699,6 +703,9 @@ impl Context {
                 {
                     if let Some(edited) = &mut self.dev.edited {
                         self.script.hosts.migrate(&mut edited.world);
+                    }
+                    for kept in &mut self.dev.kept {
+                        self.script.hosts.migrate(&mut kept.world);
                     }
                     self.dev.counts.scripts += 1;
                     self.dev.advance_edit(true);

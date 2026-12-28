@@ -14,7 +14,9 @@
 #[cfg(feature = "dev")]
 mod history;
 #[cfg(feature = "dev")]
-pub(super) use history::{Decoded, Handle, Restoring, SavedInverse, Saving, handle};
+pub(super) use history::{
+    Decoded, Handle, Handles, Restoring, SavedInverse, SavedRows, Saving, handle,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1977,7 +1979,12 @@ impl World {
     }
 
     /// Swaps `entity`'s component `id` with `column`'s one row, unchecked (a roll back).
-    fn swap_component(&mut self, entity: Entity, id: ComponentId, column: &mut dyn AnyColumn) {
+    pub(super) fn swap_component(
+        &mut self,
+        entity: Entity,
+        id: ComponentId,
+        column: &mut dyn AnyColumn,
+    ) {
         let at = self.location(entity).expect("alive");
         let tick = self.change_tick.now();
         let table = &mut self.tables[at.table as usize];

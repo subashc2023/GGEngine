@@ -48,6 +48,8 @@ pub(super) struct Taken {
     /// What the run was doing, with any world as edited it held. The restored run goes on doing it.
     pub(super) run: Run,
     pub(super) history: Option<snapshot::History>,
+    /// The scenes besides the open one that authors edited.
+    pub(super) kept: Vec<crate::layer::KeptScene>,
     /// Each layer's commands queued for the world as edited's next tick, by its name, bottom up.
     pub(super) queued: Vec<(&'static str, Vec<crate::reflect::Value>)>,
     /// Whether the simulation was paused. If so, the restored run is paused too.
@@ -437,6 +439,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
         exposure,
         run,
         history,
+        kept,
         queued,
         paused,
         ticks,
@@ -465,6 +468,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
             paused,
             queued: &queued,
             history: history.as_ref(),
+            kept: &kept,
         };
         let written = snapshot::write_paused(&of, &run, playback, app, &layers, ticks);
         let written = written.and_then(|text| {

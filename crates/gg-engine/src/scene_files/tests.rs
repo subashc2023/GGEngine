@@ -863,68 +863,696 @@ fn a_refused_append_drops_its_edit_in_both_worlds() {
     );
 }
 
-/// Once the copy's ticks change scene, no edit passes through.
+/// Once the copy restarts its scene, edits pass through to the world as edited as before.
 ///
-/// Nor does an undo the copy refuses for the change (`ops.scene_changed`), which keeps its edit.
+/// An undo the copy refuses for the change (`ops.scene_changed`) passes nothing, and keeps its
+/// edit.
 #[test]
-fn a_copy_that_changed_scene_passes_no_edit_through() {
+fn a_copy_that_restarted_its_scene_passes_edits_through() {
     let dir = Scratch::new("scene-files-through-changed");
     let (mut cx, mut stack, id) = playing(&dir);
     apply(&mut cx, &mut stack, "gg", vec![set_x(id, 2.0)]);
-    // As the copy's ticks might for their next level. Here it's the same file again.
-    let text = fs::read_to_string(dir.0.join("scenes/main.ron")).expect("read");
-    let world = cx.world_mut();
-    world
-        .change_entities("scenes/main.ron", &text)
-        .expect("changed");
+    change(&mut cx, "scenes/main.ron");
+    assert_eq!(x(cx.world(), id), 2.0, "restarted as edited");
+    // So it does once its file is saved around the edit, which the file still lacks.
+    let path = dir.0.join("scenes/main.ron");
+    let mut file = load_transforms(&fs::read_to_string(&path).expect("read"));
+    let root = file.entity(id).expect("alive");
+    let placed = file.get_mut::<Transform>(root).expect("placed");
+    placed.translation.y = 1.0;
+    save(&path, &file.save_scene(&[root]).expect("saved"), 1);
+    look_now(&mut cx, &mut stack);
+    change(&mut cx, "scenes/main.ron");
+    let at = cx
+        .world()
+        .entity(id)
+        .and_then(|root| cx.world().get::<Transform>(root));
+    let at = at.expect("placed").translation;
+    assert_eq!((at.x, at.y), (2.0, 1.0), "restarted as edited and saved");
     apply(&mut cx, &mut stack, "gg", vec![set_x(id, 5.0)]);
-    assert_eq!((x(cx.world(), id), x(held(&cx), id)), (5.0, 2.0));
-    let undo = || Edit::Undo {
-        author: "gg".to_owned(),
-        force: false,
-    };
+    assert_eq!((x(cx.world(), id), x(held(&cx), id)), (5.0, 5.0));
+    let undo = || step("gg", true);
     client(&mut cx, &mut stack, undo());
-    assert_eq!((x(cx.world(), id), x(held(&cx), id)), (0.0, 2.0));
+    assert_eq!((x(cx.world(), id), x(held(&cx), id)), (2.0, 2.0));
     let code = refused(&mut cx, &mut stack, undo());
     assert_eq!(code, "ops.scene_changed");
     assert_eq!(x(held(&cx), id), 2.0, "not undone there");
+    // A drag that goes on over a restart is two edits, in both worlds.
+    let drag = |x| Edit::Amend {
+        author: "gg".to_owned(),
+        gesture: 1,
+        operations: vec![set_x(id, x)],
+    };
+    client(&mut cx, &mut stack, drag(6.0));
+    change(&mut cx, "scenes/main.ron");
+    client(&mut cx, &mut stack, drag(7.0));
+    client(&mut cx, &mut stack, undo());
+    assert_eq!((x(cx.world(), id), x(held(&cx), id)), (6.0, 6.0));
+    stack.stop(&mut cx);
+    client(&mut cx, &mut stack, undo());
+    assert_eq!(x(cx.world(), id), 2.0);
+    client(&mut cx, &mut stack, undo());
+    assert_eq!(x(cx.world(), id), 0.0, "undone once stopped");
+    // An undo of what the file was saved with is an edit it lacks too, though no log has one left.
+    client(&mut cx, &mut stack, step("gg", false));
+    open_scene::save(&mut cx, None, false).expect("saved");
+    client(&mut cx, &mut stack, undo());
+    let text = fs::read_to_string(&path).expect("read");
+    save(&path, &text.replace("(2.0, 1.0,", "(2.0, 3.0,"), 2);
+    look_now(&mut cx, &mut stack);
+    stack.play(&mut cx, 0);
+    change(&mut cx, "scenes/main.ron");
+    assert_eq!((x(cx.world(), id), x(held(&cx), id)), (0.0, 0.0));
 }
 
-/// A prefab saved while a copy plays holds its entities as the world as edited has them.
+fn step(author: &str, undo: bool) -> Edit {
+    let (author, force) = (author.to_owned(), false);
+    match undo {
+        true => Edit::Undo { author, force },
+        false => Edit::Redo { author, force },
+    }
+}
+
+/// Changes the playing copy's scene, as its ticks do.
+fn change(cx: &mut Context, scene: &str) {
+    cx.world_mut().change_scene(scene);
+    cx.change_asked_scene();
+    cx.confirm_scene();
+    assert_eq!(cx.world().scene(), Some(scene));
+}
+
+/// [`playing`], with `scenes/<name>.ron` of one entity for each of `levels`, and their IDs.
+fn playing_levels<const N: usize>(
+    dir: &Scratch,
+    levels: [&str; N],
+) -> (Context, Stack, EntityId, [EntityId; N]) {
+    fs::create_dir_all(dir.0.join("scenes")).expect("a directory");
+    let mut seed = 40;
+    let ids = levels.map(|level| {
+        seed += 1;
+        let mut world = World::seeded(seed);
+        let root = world.spawn(Transform::IDENTITY);
+        let text = world.save_scene(&[root]).expect("saved");
+        save(&dir.0.join(format!("scenes/{level}.ron")), &text, 0);
+        world.id(root).expect("alive")
+    });
+    let (cx, stack, main) = playing(dir);
+    (cx, stack, main, ids)
+}
+
+/// The world that keeps edits of the scene the copy plays.
+fn keeping(cx: &Context) -> &World {
+    cx.kept_world(cx.keeper_made().expect("a scene that takes edits"))
+}
+
+/// Edits of the scenes a playing copy changes to are kept as those scenes' unsaved edits.
 ///
-/// It doesn't hold them as the copy's ticks left them. Its link passes through to that world.
+/// - They undo and redo in both worlds as the copy plays. Only what the copy's code spawned isn't
+///   kept.
+/// - The copy shows them whenever it comes back to the scene.
+/// - A stop brings back the world as edited without them, and they stay.
+/// - A save writes every scene that has unsaved edits, and no other.
 #[test]
-fn a_prefab_saved_while_a_copy_plays_holds_the_world_as_edited() {
-    let dir = Scratch::new("scene-files-through-prefab");
-    let (mut cx, mut stack, id) = playing(&dir);
-    let child = Operation::Create {
-        entity: None,
-        parent: Some(id),
-        components: vec![("Transform".into(), Transform::IDENTITY.to_value())],
+fn edits_of_the_scenes_a_copy_changes_to_are_kept_and_saved() {
+    let dir = Scratch::new("scene-files-through-levels");
+    let (mut cx, mut stack, main, [first, second]) = playing_levels(&dir, ["first", "second"]);
+    let read = |name: &str| fs::read_to_string(dir.0.join("scenes").join(name)).expect("read");
+    let on_disk = ["main.ron", "first.ron", "second.ron"].map(read);
+    let both = |cx: &Context, id| (x(cx.world(), id), x(keeping(cx), id));
+
+    change(&mut cx, "scenes/first.ron");
+    assert!(cx.keeper_made().is_none(), "none before an edit");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(first, 5.0)]);
+    let made = apply(&mut cx, &mut stack, "gg", vec![create()])[0];
+    assert!(stack.take_not_kept().is_none());
+    assert_eq!(cx.kept_in(), Some("scenes/first.ron"));
+    assert_eq!(both(&cx, first), (5.0, 5.0));
+    let there = |cx: &Context| [cx.world(), keeping(cx)].map(|world| world.entity(made).is_some());
+    client(&mut cx, &mut stack, step("gg", true));
+    assert_eq!(there(&cx), [false, false]);
+    client(&mut cx, &mut stack, step("gg", true));
+    assert_eq!(both(&cx, first), (0.0, 0.0));
+    client(&mut cx, &mut stack, step("gg", false));
+    client(&mut cx, &mut stack, step("gg", false));
+    assert_eq!((both(&cx, first), there(&cx)), ((5.0, 5.0), [true, true]));
+    assert!(stack.take_not_kept().is_none());
+
+    let spawned = cx.world_mut().spawn(Transform::IDENTITY);
+    let spawned = cx.world().id(spawned).expect("alive");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(spawned, 3.0)]);
+    let refused = stack.take_not_kept().expect("the copy's alone");
+    assert_eq!(refused.code(), "play.not_kept");
+
+    change(&mut cx, "scenes/second.ron");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(second, 7.0)]);
+    assert_eq!(both(&cx, second), (7.0, 7.0));
+    change(&mut cx, "scenes/main.ron");
+    assert_eq!(cx.kept_in(), None);
+    assert_eq!(both(&cx, main), (0.0, 0.0));
+    change(&mut cx, "scenes/first.ron");
+    assert_eq!((both(&cx, first), there(&cx)), ((5.0, 5.0), [true, true]));
+
+    stack.stop(&mut cx);
+    assert_eq!(x(cx.world(), main), 0.0);
+    assert!(cx.world().entity(first).is_none());
+    assert!(!unsaved(&mut cx, 0), "the open scene has no edits");
+    let kept = kept_unsaved(&mut cx);
+    assert_eq!(kept, ["scenes/first.ron", "scenes/second.ron"]);
+    let over = (
+        dir.0.join("scenes/first.ron"),
+        "scenes/first.ron".to_owned(),
+    );
+    let refused = open_scene::save(&mut cx, Some(over), false).expect_err("its own edits");
+    assert_eq!(refused.code(), "scene.watched");
+    assert_eq!(["main.ron", "first.ron", "second.ron"].map(read), on_disk);
+    fs::write(dir.0.join("scenes/main.ron"), "(entities: {})").expect("written");
+    open_scene::save(&mut cx, None, false).expect("saved");
+    assert_eq!(read("main.ron"), "(entities: {})", "no edits to save");
+    let saved = load_transforms(&read("first.ron"));
+    assert_eq!(x(&saved, first), 5.0);
+    assert!(saved.entity(made).is_some() && saved.entity(spawned).is_none());
+    assert_eq!(x(&load_transforms(&read("second.ron")), second), 7.0);
+    assert!(kept_unsaved(&mut cx).is_empty());
+}
+
+/// A scene edited as a copy played it opens as edited, whatever `discard` says of the open scene's
+/// edits. Its authors undo those edits there. Opened again to discard them, it's as on disk.
+#[test]
+fn a_scene_edited_in_play_opens_as_edited_and_undoes() {
+    let dir = Scratch::new("scene-files-through-opened");
+    let (mut cx, mut stack, main, [level]) = playing_levels(&dir, ["level"]);
+    apply(&mut cx, &mut stack, "gg", vec![set_x(main, 2.0)]);
+    change(&mut cx, "scenes/level.ron");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(level, 4.0)]);
+    let made = apply(&mut cx, &mut stack, "gg", vec![create()])[0];
+    apply(&mut cx, &mut stack, "gg", vec![set_x(level, 5.0)]);
+    stack.stop(&mut cx);
+    let file = || {
+        let path = dir.0.join("scenes/level.ron");
+        (path, "scenes/level.ron".to_owned())
     };
-    let made = apply(&mut cx, &mut stack, "gg", vec![child]);
-    let [child] = made[..] else {
-        panic!("one made: {made:?}");
+    let refused = check_open(&mut cx, file(), 0, false)
+        .err()
+        .expect("unsaved");
+    assert_eq!(refused.code(), "scene.unsaved");
+    let opening = check_open(&mut cx, file(), 0, true).expect("opens");
+    open(&mut cx, &mut stack, opening).expect("opened");
+    assert_eq!(x(cx.world(), level), 5.0);
+    assert!(cx.world().entity(made).is_some() && cx.world().entity(main).is_none());
+    assert!(unsaved(&mut cx, 0) && kept_unsaved(&mut cx).is_empty());
+    client(&mut cx, &mut stack, step("gg", true));
+    assert_eq!(x(cx.world(), level), 4.0);
+    client(&mut cx, &mut stack, step("gg", true));
+    assert!(cx.world().entity(made).is_none());
+    client(&mut cx, &mut stack, step("gg", true));
+    assert!(!unsaved(&mut cx, 0), "as its file again");
+    client(&mut cx, &mut stack, step("gg", false));
+    let opening = check_open(&mut cx, file(), 0, true).expect("opens");
+    open(&mut cx, &mut stack, opening).expect("opened");
+    assert_eq!(x(cx.world(), level), 0.0, "discarded");
+}
+
+/// A duplicate gives the scene edited in play the copies it gives the copy that plays, though a
+/// change of scene or a restart left the two with children in other orders.
+#[test]
+fn a_duplicate_in_a_scene_edited_in_play_is_alike_in_both_worlds() {
+    let dir = Scratch::new("scene-files-through-duplicate");
+    let (mut cx, mut stack, _, [level]) = playing_levels(&dir, ["level"]);
+    change(&mut cx, "scenes/level.ron");
+    for at in 1..=5 {
+        let mut under = create();
+        if let Operation::Create { parent, .. } = &mut under {
+            *parent = Some(level);
+        }
+        let child = apply(&mut cx, &mut stack, "gg", vec![under])[0];
+        apply(&mut cx, &mut stack, "gg", vec![set_x(child, at as f32)]);
+    }
+    let file = snapshot_file(&cx);
+    for restarted in [false, true] {
+        if restarted {
+            let file = Snapshot::parse(file.clone(), "kept".to_owned(), "Tested").expect("read");
+            cx = Context::seeded(6).project(&dir.0).expect("the project");
+            stack = Stack::default();
+            stack.restore(&mut cx, &file, true).expect("restored");
+        } else {
+            change(&mut cx, "scenes/main.ron");
+            change(&mut cx, "scenes/level.ron");
+        }
+        let duplicate = Operation::Duplicate {
+            entity: level,
+            copies: Vec::new(),
+        };
+        let copies = apply(&mut cx, &mut stack, "gg", vec![duplicate]);
+        let places = |world: &World| copies.iter().map(|&id| x(world, id)).collect::<Vec<_>>();
+        assert_eq!(places(keeping(&cx)), places(cx.world()), "{restarted}");
+    }
+}
+
+/// Undoing deletions in a scene edited in play gives back those entities, though the copy that took
+/// the deletions has stopped, another has played since and the scene has opened.
+///
+/// - No later entity of the scene has the ID of one.
+/// - No handle from before the open names one.
+#[test]
+fn a_deletion_in_a_scene_edited_in_play_undoes_after_another_play() {
+    let dir = Scratch::new("scene-files-through-deleted");
+    let (mut cx, mut stack, _, [_]) = playing_levels(&dir, ["level"]);
+    change(&mut cx, "scenes/level.ron");
+    let doomed = [(); 2].map(|()| apply(&mut cx, &mut stack, "gg", vec![create()])[0]);
+    for entity in doomed {
+        apply(
+            &mut cx,
+            &mut stack,
+            "gg",
+            vec![Operation::Delete { entity }],
+        );
+    }
+    stack.stop(&mut cx);
+    stack.play(&mut cx, 0);
+    change(&mut cx, "scenes/level.ron");
+    let later = apply(&mut cx, &mut stack, "other", vec![create()])[0];
+    assert!(stack.take_not_kept().is_none());
+    assert!(!doomed.contains(&later));
+    stack.stop(&mut cx);
+    apply(&mut cx, &mut stack, "gg", vec![create(); 5]);
+    let before: Vec<Entity> = cx.world().entities(None).expect("all").collect();
+    let path = dir.0.join("scenes/level.ron");
+    let opening = check_open(&mut cx, (path, "scenes/level.ron".to_owned()), 0, true);
+    open(&mut cx, &mut stack, opening.expect("opens")).expect("opened");
+    for _ in doomed {
+        client(&mut cx, &mut stack, step("gg", true));
+    }
+    let there = [doomed[0], doomed[1], later].map(|id| cx.world().entity(id).is_some());
+    assert_eq!(there, [true; 3]);
+    for handle in before {
+        assert_eq!(cx.world().id(handle), None, "{handle} names another entity");
+    }
+}
+
+/// A save of a kept scene's file applies to it around its unsaved edits, whether the copy plays the
+/// scene, plays another, came back to it or has stopped. One it refused, for a type the build
+/// lacked, applies as it's read again once a restart brings the type.
+#[test]
+fn a_kept_scene_takes_its_files_saves() {
+    let dir = Scratch::new("scene-files-through-file");
+    let (mut cx, mut stack, _, [level]) = playing_levels(&dir, ["level"]);
+    let path = dir.0.join("scenes/level.ron");
+    change(&mut cx, "scenes/level.ron");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(level, 5.0)]);
+    let y = |world: &World| {
+        let entity = world.entity(level).expect("alive");
+        world
+            .get::<Transform>(entity)
+            .expect("placed")
+            .translation
+            .y
     };
-    apply(&mut cx, &mut stack, "gg", vec![set_x(child, 2.0)]);
-    // As the copy's ticks might.
-    let ticks = Edit::Apply {
-        author: "ticks".to_owned(),
-        operations: vec![set_x(child, 9.0)],
+    let write = |y: f64, later: u64| {
+        let mut world = load_transforms(&fs::read_to_string(&path).expect("read"));
+        let entity = world.entity(level).expect("alive");
+        world
+            .get_mut::<Transform>(entity)
+            .expect("placed")
+            .translation
+            .y = y;
+        save(&path, &world.save_scene(&[entity]).expect("saved"), later);
     };
-    cx.apply_edit(ticks).expect("set");
-    let saved = cx.save_prefab(id, None).expect("saved");
-    let text = fs::read_to_string(dir.0.join(&saved.path)).expect("written");
-    assert!(text.contains("2.0") && !text.contains("9.0"), "{text}");
+    write(1.0, 1);
+    look_now(&mut cx, &mut stack);
+    assert_eq!((x(cx.world(), level), y(cx.world())), (5.0, 1.0));
+    assert_eq!((x(keeping(&cx), level), y(keeping(&cx))), (5.0, 1.0));
+    change(&mut cx, "scenes/main.ron");
+    write(2.0, 2);
+    look_now(&mut cx, &mut stack);
+    change(&mut cx, "scenes/level.ron");
+    assert_eq!((x(cx.world(), level), y(cx.world())), (5.0, 2.0));
+    write(3.0, 3);
+    look_now(&mut cx, &mut stack);
+    assert_eq!((x(cx.world(), level), y(cx.world())), (5.0, 3.0));
+    stack.stop(&mut cx);
+    write(4.0, 4);
+    look_now(&mut cx, &mut stack);
+    assert_eq!(y(&cx.dev.kept[0].world), 4.0);
+    open_scene::save(&mut cx, None, false).expect("saved");
+    let saved = load_transforms(&fs::read_to_string(&path).expect("read"));
+    assert_eq!((x(&saved, level), y(&saved)), (5.0, 4.0));
+
+    stack.play(&mut cx, 0);
+    let text = fs::read_to_string(&path).expect("read");
+    let typed = text.replace("Transform:", "Engine: (power: 1.0, gears: 2), Transform:");
+    save(&path, &typed, 5);
+    look_now(&mut cx, &mut stack);
+    let file = snapshot_file(&cx);
+    let file = Snapshot::parse(file, "kept".to_owned(), "Tested").expect("read");
+    let mut cx = Context::seeded(6).project(&dir.0).expect("the project");
+    let types = cx.world_mut().register::<builds::was::Engine>();
+    types.expect("registered");
+    let mut stack = Stack::default();
+    stack.restore(&mut cx, &file, true).expect("restored");
+    look_now(&mut cx, &mut stack);
+    let kept = &cx.dev.kept[0].world;
+    let level = kept.entity(level).expect("alive");
+    assert!(kept.get::<builds::was::Engine>(level).is_some());
+}
+
+/// The file of a snapshot of `cx`'s run, a copy playing, as a restart writes it.
+fn snapshot_file(cx: &Context) -> Vec<u8> {
+    let edited = cx.dev.edited.as_ref().expect("a copy plays");
+    let run = Run::Held {
+        world: Box::new(edited.world.clone()),
+        scenes: edited.scenes.clone(),
+        open: edited.open.clone(),
+        ticks: 0,
+    };
+    let of = snapshot::Of {
+        world: cx.world(),
+        scenes: &cx.scene.scenes.files,
+        cached: &cx.scene.scenes.cached,
+        open: &cx.scene.scenes.open,
+        scripts: &[],
+        mods: &[],
+        seen: None,
+        took: false,
+        sent: false,
+        exposure: None,
+    };
+    let kept: Vec<_> = cx.dev.kept.iter().map(|kept| kept.copied(true)).collect();
+    let history = snapshot::History::take(cx, cx.world(), &run);
+    let playback = snapshot::Playback {
+        history: history.as_ref(),
+        kept: &kept,
+        ..snapshot::Playback::default()
+    };
+    snapshot::write_paused(&of, &run, playback, "Tested", &[], 3).expect("written")
+}
+
+/// A restart from a snapshot keeps the scenes edited in play, unsaved, and undoes their edits in
+/// both worlds.
+#[test]
+fn a_restart_keeps_the_scenes_edited_in_play() {
+    let dir = Scratch::new("scene-files-through-restart");
+    let (mut cx, mut stack, _, [level]) = playing_levels(&dir, ["level"]);
+    change(&mut cx, "scenes/level.ron");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(level, 5.0)]);
+    let made = apply(&mut cx, &mut stack, "gg", vec![create()])[0];
+    apply(&mut cx, &mut stack, "gg", vec![set_x(level, 6.0)]);
+    let file = snapshot_file(&cx);
+    assert!(
+        Snapshot::sent(file.clone(), "sent".to_owned(), "Tested").is_err(),
+        "no run sends another its unsaved edits"
+    );
+    let file = Snapshot::parse(file, "kept".to_owned(), "Tested").expect("read");
+    let mut cx = Context::seeded(6).project(&dir.0).expect("the project");
+    let mut stack = Stack::default();
+    stack.restore(&mut cx, &file, true).expect("restored");
+    assert_eq!(kept_unsaved(&mut cx), ["scenes/level.ron"]);
+    let both = |cx: &Context| (x(cx.world(), level), x(keeping(cx), level));
+    assert_eq!(both(&cx), (6.0, 6.0));
+    client(&mut cx, &mut stack, step("gg", true));
+    assert!(stack.take_not_kept().is_none());
+    assert_eq!(both(&cx), (5.0, 5.0));
+    stack.stop(&mut cx);
+    open_scene::save(&mut cx, None, false).expect("saved");
+    let text = fs::read_to_string(dir.0.join("scenes/level.ron")).expect("read");
+    let saved = load_transforms(&text);
+    assert_eq!(x(&saved, level), 5.0);
+    assert!(saved.entity(made).is_some());
+}
+
+/// Two authors undo deletions in a scene edited in play after a restart, as the copy plays and once
+/// the scene is opened, though its entities are then in other slots.
+///
+/// - What was deleted comes back under its parent, and what named it does again.
+/// - Neither author takes back what the other set since.
+/// - An edit the restart lost goes from the scene's log too, so the undos before it pass.
+/// - A save writes what came back.
+#[test]
+fn deletions_in_a_scene_edited_in_play_undo_after_a_restart_and_an_open() {
+    use crate::CameraFollow;
+
+    let dir = Scratch::new("scene-files-through-deletions");
+    let (mut cx, mut stack, _, [level]) = playing_levels(&dir, ["level"]);
+    let types = cx.world_mut().register::<builds::was::Engine>();
+    types.expect("registered");
+    change(&mut cx, "scenes/level.ron");
+    let parent = apply(&mut cx, &mut stack, "gg", vec![create()])[0];
+    let mut under = create();
+    if let Operation::Create { parent: up, .. } = &mut under {
+        *up = Some(parent);
+    }
+    let child = apply(&mut cx, &mut stack, "gg", vec![under])[0];
+    let add = |component: &str, value| Operation::Add {
+        entity: parent,
+        component: component.to_owned().into(),
+        value,
+    };
+    let follow = CameraFollow {
+        target: cx.world().entity(child),
+        ..CameraFollow::default()
+    };
+    let gears = builds::was::Engine {
+        power: 1.0,
+        gears: 1,
+    };
+    let remove = Operation::Remove {
+        entity: parent,
+        component: "Engine".into(),
+    };
+    let delete = |entity| vec![Operation::Delete { entity }];
+    for (author, operations) in [
+        ("gg", vec![add("CameraFollow", follow.to_value())]),
+        ("other", delete(level)),
+        ("other", vec![set_x(child, 1.0)]),
+        ("other", vec![add("Engine", gears.to_value()), remove]),
+        ("gg", vec![set_x(child, 2.0)]),
+        ("gg", delete(child)),
+    ] {
+        apply(&mut cx, &mut stack, author, operations);
+    }
+    let file = snapshot_file(&cx);
+    // Whether `level` lives, and `child`'s place if it does, under its parent, which names it.
+    let state = |world: &World| {
+        let child = world.entity(child).map(|entity| {
+            let up = world.entity(parent).expect("alive");
+            assert_eq!(world.parent(entity).expect("alive"), Some(up));
+            let follow = world.get::<CameraFollow>(up).expect("kept");
+            assert_eq!(follow.target, Some(entity));
+            x(world, child)
+        });
+        (world.entity(level).is_some(), child)
+    };
+    for opened in [false, true] {
+        let file = Snapshot::parse(file.clone(), "kept".to_owned(), "Tested").expect("read");
+        let mut cx = Context::seeded(6).project(&dir.0).expect("the project");
+        let mut stack = Stack::default();
+        stack.restore(&mut cx, &file, true).expect("restored");
+        let path = dir.0.join("scenes/level.ron");
+        if opened {
+            stack.stop(&mut cx);
+            let file = (path.clone(), "scenes/level.ron".to_owned());
+            let opening = check_open(&mut cx, file, 0, false).expect("opens");
+            open(&mut cx, &mut stack, opening).expect("opened");
+        }
+        let check = |cx: &Context, expected| {
+            assert_eq!(state(cx.world()), expected);
+            if !opened {
+                assert_eq!(state(keeping(cx)), expected);
+            }
+        };
+        check(&cx, (false, None));
+        for (author, refused, expected) in [
+            ("gg", None, (false, Some(2.0))),
+            ("other", Some("ops.lost"), (false, Some(2.0))),
+            ("other", Some("ops.overwrites"), (false, Some(2.0))),
+            ("gg", None, (false, Some(1.0))),
+            ("other", None, (false, Some(0.0))),
+            ("other", None, (true, Some(0.0))),
+        ] {
+            let Offered::Now(done) = stack.offer(&mut cx, step(author, true), false) else {
+                panic!("applied now, outside a lockstep session");
+            };
+            let code = done.err().map(|error| error.code().as_str());
+            assert_eq!(code, refused, "{author}'s undo to {expected:?}");
+            assert!(stack.take_not_kept().is_none());
+            check(&cx, expected);
+        }
+        if opened {
+            open_scene::save(&mut cx, None, false).expect("saved");
+            let text = fs::read_to_string(path).expect("read");
+            assert_eq!(World::scene_ids(&text).expect("ids").len(), 3, "{text}");
+        }
+    }
+}
+
+/// A component as one build has it, and as the next does, without a field.
+mod builds {
+    pub(super) mod was {
+        #[derive(Clone, crate::Component)]
+        pub(crate) struct Engine {
+            pub(crate) power: f64,
+            pub(crate) gears: u32,
+        }
+    }
+
+    pub(super) mod now {
+        #[derive(Clone, crate::Component)]
+        pub(crate) struct Engine {
+            pub(crate) power: f64,
+        }
+    }
+}
+
+/// A restart with a build that took a field away keeps the edits of a scene that names the field,
+/// without it. It keeps them too while a prefab the scene links names the field, so that the scene
+/// neither loads nor saves.
+#[test]
+fn a_scene_edited_in_play_outlasts_a_field_that_a_rebuild_takes_away() {
+    let dir = Scratch::new("scene-files-through-rebuilt");
+    let (mut cx, mut stack, _, [level]) = playing_levels(&dir, ["level"]);
+    let types = cx.world_mut().register::<builds::was::Engine>();
+    types.expect("registered");
+    change(&mut cx, "scenes/level.ron");
+    let made = apply(&mut cx, &mut stack, "gg", vec![create()])[0];
+    for (entity, power) in [(level, 80.0), (made, 30.0)] {
+        let engine = builds::was::Engine { power, gears: 6 };
+        let add = Operation::Add {
+            entity,
+            component: "Engine".into(),
+            value: engine.to_value(),
+        };
+        apply(&mut cx, &mut stack, "gg", vec![add]);
+    }
+    let prefab = cx.save_prefab(made, None).expect("saved");
     let link = Operation::Link {
-        entity: id,
-        prefab: saved.prefab,
+        entity: made,
+        prefab: prefab.prefab,
     };
     apply(&mut cx, &mut stack, "gg", vec![link]);
-    for world in [cx.world(), held(&cx)] {
-        let root = world.entity(id).expect("alive");
-        assert!(world.get::<crate::PrefabRoot>(root).is_some(), "linked");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(level, 5.0)]);
+    let logged = crate::testing::logged();
+    let rebuilt = |cx: &Context| {
+        let file = Snapshot::parse(snapshot_file(cx), "kept".to_owned(), "Tested").expect("read");
+        let mut cx = Context::seeded(6).project(&dir.0).expect("the project");
+        let types = cx.world_mut().register::<builds::now::Engine>();
+        types.expect("registered");
+        let mut stack = Stack::default();
+        stack.restore(&mut cx, &file, true).expect("restored");
+        assert_eq!(kept_unsaved(&mut cx), ["scenes/level.ron"]);
+        assert_eq!(x(keeping(&cx), level), 5.0);
+        let engine = keeping(&cx).entity(level).expect("alive");
+        let engine = keeping(&cx).get::<builds::now::Engine>(engine);
+        assert_eq!(engine.expect("kept").power, 80.0);
+        cx
+    };
+    let mut cx = rebuilt(&cx);
+    let changed = logged.codes.try_iter();
+    assert!(changed.into_iter().any(|code| code == "snapshot.changed"));
+    open_scene::save(&mut cx, None, false).expect_err("its prefab names the field");
+    let path = dir.0.join(&prefab.path);
+    let text = fs::read_to_string(&path).expect("read");
+    let lines = text.lines().filter(|line| !line.contains("gears"));
+    fs::write(&path, lines.collect::<Vec<_>>().join("\n")).expect("written");
+    let mut cx = rebuilt(&cx);
+    open_scene::save(&mut cx, None, false).expect("saved");
+    let text = fs::read_to_string(dir.0.join("scenes/level.ron")).expect("read");
+    assert!(text.contains("80.0") && !text.contains("gears"), "{text}");
+}
+
+/// A prefab saved while a copy plays holds its entities as the scene as edited has them, in the
+/// open scene and in one the copy changed to.
+///
+/// It doesn't hold them as the copy's ticks left them. Its link passes through to that scene.
+#[test]
+fn a_prefab_saved_while_a_copy_plays_holds_the_scene_as_edited() {
+    let dir = Scratch::new("scene-files-through-prefab");
+    let (mut cx, mut stack, main, [level]) = playing_levels(&dir, ["level"]);
+    for id in [main, level] {
+        if id == level {
+            change(&mut cx, "scenes/level.ron");
+        }
+        let child = Operation::Create {
+            entity: None,
+            parent: Some(id),
+            components: vec![("Transform".into(), Transform::IDENTITY.to_value())],
+        };
+        let made = apply(&mut cx, &mut stack, "gg", vec![child]);
+        let [child] = made[..] else {
+            panic!("one made: {made:?}");
+        };
+        apply(&mut cx, &mut stack, "gg", vec![set_x(child, 2.0)]);
+        // As the copy's ticks might.
+        let ticks = Edit::Apply {
+            author: "ticks".to_owned(),
+            operations: vec![set_x(child, 9.0)],
+        };
+        cx.apply_edit(ticks).expect("set");
+        let saved = cx.save_prefab(id, None).expect("saved");
+        let text = fs::read_to_string(dir.0.join(&saved.path)).expect("written");
+        assert!(text.contains("2.0") && !text.contains("9.0"), "{text}");
+        let link = Operation::Link {
+            entity: id,
+            prefab: saved.prefab,
+        };
+        apply(&mut cx, &mut stack, "gg", vec![link]);
+        apply(&mut cx, &mut stack, "gg", vec![set_x(child, 3.0)]);
+        assert!(stack.take_not_kept().is_none());
+        for world in [cx.world(), keeping(&cx)] {
+            let root = world.entity(id).expect("alive");
+            assert!(world.get::<crate::PrefabRoot>(root).is_some(), "linked");
+            assert_eq!(x(world, child), 3.0, "the instance's own");
+        }
     }
+}
+
+/// In a scene the copy changed to, an edit of a cell's entity isn't kept, and the refusal says why.
+/// The scene's own entities' edits are, and a save writes them and no cell.
+///
+/// Neither a scene outside the project's scenes folders nor, in a game that isn't a project's, any
+/// scene keeps an edit after a change.
+#[test]
+fn what_a_scene_changed_to_cant_keep_is_refused() {
+    let dir = Scratch::new("scene-files-through-cells");
+    let scenes = world_project(&dir.0);
+    fs::copy(scenes.join("main.ron"), scenes.join("world.ron")).expect("copied");
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    stack.play(&mut cx, 0);
+    change(&mut cx, "scenes/world.ron");
+    bring_cells_in(&mut cx);
+    let own = EntityId::new(OWN).expect("not zero");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(own, 90.0)]);
+    assert!(stack.take_not_kept().is_none());
+    apply(&mut cx, &mut stack, "gg", vec![set_x(id_of(1), 16.0)]);
+    let refused = stack.take_not_kept().expect("a cell's").to_string();
+    assert!(refused.contains("a cell's file holds"), "{refused}");
+    let cell = fs::read(scenes.join("cells/1_0_0.ron")).expect("read");
+    open_scene::save(&mut cx, None, false).expect("saved");
+    let saved = fs::read_to_string(scenes.join("world.ron")).expect("read");
+    assert!(saved.contains("90.0") && !saved.contains("16.0"), "{saved}");
+    assert_eq!(
+        fs::read(scenes.join("cells/1_0_0.ron")).expect("read"),
+        cell
+    );
+
+    // No save writes a scene outside the project's scenes folders. Its edits hold up no other's.
+    fs::create_dir(dir.0.join("levels")).expect("a directory");
+    fs::copy(scenes.join("main.ron"), dir.0.join("levels/far.ron")).expect("copied");
+    change(&mut cx, "levels/far.ron");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(own, 80.0)]);
+    let refused = stack.take_not_kept().expect("no save writes it");
+    assert_eq!(refused.code(), "play.not_kept");
+    assert!(kept_unsaved(&mut cx).is_empty());
+    open_scene::save(&mut cx, None, false).expect("saved");
+
+    let mut cx = Context::seeded(3).root(&dir.0);
+    let mut stack = Stack::default();
+    stack.play(&mut cx, 0);
+    change(&mut cx, "scenes/world.ron");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(own, 90.0)]);
+    let refused = stack.take_not_kept().expect("no scene to keep it");
+    assert_eq!(refused.code(), "play.not_kept");
+    assert_eq!(x(cx.world(), own), 90.0);
+    assert!(cx.dev.kept.is_empty());
 }
 
 /// In a lockstep session, a file put back before its save applies is a save too.

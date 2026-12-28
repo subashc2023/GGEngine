@@ -45,23 +45,21 @@ pub(super) fn field(
     let live = json(&value, world);
     // Names and slots can differ between the two worlds. Even an entity-valued field must
     // resolve its target's ID in the world we read it from.
-    let edited = cx.dev.edited.as_ref();
+    let playing = cx.dev.edited.is_some();
+    let edited = cx.keeper_made().map(|keeper| cx.kept_world(keeper));
     let authored = match edited {
-        None => Some(live.clone()),
-        Some(edited) => {
-            let world = &edited.world;
-            world.entity(id).and_then(|entity| {
-                let value = world.get_field(entity, &component, &path).ok()?;
-                Some(json(&value, world))
-            })
-        }
+        None => (!playing).then(|| live.clone()),
+        Some(world) => world.entity(id).and_then(|entity| {
+            let value = world.get_field(entity, &component, &path).ok()?;
+            Some(json(&value, world))
+        }),
     };
     let default = world
         .default_field(&component, &path)
         .ok()
         .map(|value| json(&value, world));
-    let scene = scene_files::open_file(cx).and_then(|file| {
-        let world = edited.map_or(world, |edited| &edited.world);
+    let scene = scene_files::edited_file(cx).and_then(|file| {
+        let world = edited.unwrap_or(world);
         let (line, value) = world.scene_scalar(&file.text, id, &component, &path)?;
         Some(SceneField {
             path: file.author.clone(),
@@ -80,7 +78,7 @@ pub(super) fn field(
         component,
         path,
         ticks,
-        copy: edited.is_some(),
+        copy: playing,
         live,
         authored,
         default,

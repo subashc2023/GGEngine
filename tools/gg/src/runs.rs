@@ -858,7 +858,7 @@ fn found(
 /// - `gg.build_failed`: the rebuild failed, with rustc's errors. The game runs on as it was.
 /// - `gg.timeout`: the run didn't rebuild, or the game didn't serve again, within `timeout`.
 /// - `gg.run`: the request can't be written.
-/// - `scene.unsaved`: asked `fresh` without `discard` while the open scene has unsaved edits
+/// - `scene.unsaved`: asked `fresh` without `discard` while a scene has unsaved edits
 ///   ([`unsaved`]).
 /// - Like [`wait`]: `gg.no_run`, `gg.which_run`, `gg.waiting`, `gg.cargo`.
 pub(crate) fn rebuild(
@@ -1008,17 +1008,24 @@ pub(crate) fn hold(pick: &Pick, release: bool, timeout: Duration) -> Result<Valu
     }
 }
 
-/// The refusal of a fresh start for a game whose `status` says its open scene has unsaved edits.
+/// The refusal of a fresh start for a game whose `status` says a scene has unsaved edits: the open
+/// scene, or one edited as the game played it.
 ///
 /// A fresh start runs the layers' `attach` again, which builds the world anew, so the edits made
 /// through `gg set`, `gg apply` or the Inspector would be lost. `scene open` refuses alike.
 fn unsaved(status: &Status) -> Option<Failure> {
-    if !status.unsaved {
+    let open = status.scene.as_deref().filter(|_| status.unsaved);
+    let also = status.also_unsaved.iter().map(String::as_str);
+    let scenes: Vec<&str> = open.into_iter().chain(also).collect();
+    if !status.unsaved && scenes.is_empty() {
         return None;
     }
-    let scene = (status.scene.as_deref()).map_or(String::new(), |scene| format!(" to {scene}"));
+    let scene = match scenes.is_empty() {
+        true => String::new(),
+        false => format!(" to {}", scenes.join(", ")),
+    };
     let message = format!(
-        "the open scene has unsaved edits, which a fresh start would lose, as the layers' `attach` \
+        "the game has unsaved edits, which a fresh start would lose, as the layers' `attach` \
          builds the world anew: `gg scene save` writes them{scene} first; `gg rebuild --fresh \
          --discard` drops them"
     );
@@ -2629,7 +2636,8 @@ mod tests {
         );
     }
 
-    /// A fresh start is refused while the open scene has unsaved edits, naming the scene.
+    /// A fresh start is refused while the open scene or one edited in play has unsaved edits,
+    /// naming it.
     #[test]
     fn a_fresh_start_is_refused_while_the_scene_is_unsaved() {
         let status = |unsaved: bool| -> Status {
@@ -2646,6 +2654,13 @@ mod tests {
                 .contains("`gg scene save` writes them to scenes/arena.ron"),
             "{}",
             refused.message
+        );
+        let mut played = status(false);
+        played.also_unsaved = vec!["scenes/level2.ron".to_owned()];
+        let refused = unsaved(&played).expect("refused");
+        assert!(
+            refused.message.contains("to scenes/level2.ron first"),
+            "{refused}"
         );
     }
 }

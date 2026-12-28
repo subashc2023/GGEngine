@@ -84,9 +84,12 @@ pub(crate) struct Stack {
     #[cfg(feature = "dev")]
     counts: Option<super::RevisionCounts>,
     /// The refusal, `play.not_kept`, of the last edit [`offer`](Self::offer) applied, where the
-    /// playing copy took it and the world as edited didn't. Its answer takes it.
+    /// playing copy took it and its scene as edited didn't. Its answer takes it.
     #[cfg(feature = "dev")]
     not_kept: Option<Error>,
+    /// Whether that edit passed through the copy to its scene as edited.
+    #[cfg(feature = "dev")]
+    passed: bool,
 }
 
 /// The stack's half that ticks: each layer's ticker, and what records, carries and checks ticks.
@@ -872,17 +875,26 @@ impl Stack {
                 if done.is_ok() {
                     cx.dev.revisions += 1;
                 }
+                let authored = cx.dev.counts.authored;
                 self.not_kept = through.and_then(|through| through.pass(cx, &done));
+                self.passed = cx.dev.counts.authored != authored;
                 Offered::Now(done)
             }
         }
     }
 
     /// Takes the refusal of the last edit [`offer`](Self::offer) applied now, where the playing
-    /// copy took it and the world as edited refused it (`play.not_kept`).
+    /// copy took it and its scene as edited refused it (`play.not_kept`).
     #[cfg(feature = "dev")]
     pub(crate) fn take_not_kept(&mut self) -> Option<Error> {
         self.not_kept.take()
+    }
+
+    /// Whether the last edit [`offer`](Self::offer) applied now passed through a playing copy to
+    /// its scene as edited, as no edit of only the copy does, nor an undo of one.
+    #[cfg(feature = "dev")]
+    pub(crate) fn passed(&self) -> bool {
+        self.passed
     }
 
     /// Applies the edits the game's own Inspectors made since ([`Authored`]), in order, between
@@ -1237,6 +1249,7 @@ impl Stack {
                 let open = &mut cx.scene.scenes.open;
                 let edited = cx.dev.edited.as_mut();
                 cx.scene.authors = snapshot.restore_history(&mut cx.world, open, edited);
+                cx.dev.kept = snapshot.restore_kept(cx);
             }
             return Ok((ticks, snapshot.stopped));
         }
@@ -1348,12 +1361,18 @@ impl Stack {
     /// held as `play` began, such as what it queued as it attached. So the next `play` starts over
     /// alike. Then each layer picks up from the world, bottom up ([`Layer::restored`]).
     ///
+    /// If scenes edited in play are kept ([`KeptScene`](super::KeptScene)), it draws none of the IDs
+    /// the copy drew. They have such IDs, or keep them for an undo.
+    ///
     /// Returns the world's ticks. Returns `None`, changing nothing, for a run playing from its
     /// start.
     #[cfg(feature = "dev")]
     pub(crate) fn stop(&mut self, cx: &mut Context) -> Option<u64> {
-        let edited = cx.dev.edited.take()?;
+        let mut edited = cx.dev.edited.take()?;
         let _zone = gg_core::zone!();
+        if !cx.dev.kept.is_empty() {
+            edited.world.draw_ids_after(&cx.world);
+        }
         cx.world = edited.world;
         cx.share_assets();
         cx.scene.authors = edited.authors;

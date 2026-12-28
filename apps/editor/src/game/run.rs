@@ -428,6 +428,7 @@ impl Game {
         }
         self.scene.clone_from(&status.scene);
         self.unsaved = status.unsaved;
+        self.also_unsaved.clone_from(&status.also_unsaved);
         self.window = status.window;
         self.streams = status.cells.is_some();
         if !self.streams {

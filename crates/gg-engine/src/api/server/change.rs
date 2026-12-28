@@ -64,20 +64,23 @@ impl Api {
             unreachable!("an apply never steps history")
         };
         let log = last(&authors, &live, author);
-        let not_kept = cx.dev.edited.as_ref().filter(|_| !play).and_then(|held| {
-            let why = if live.scene_changes() != held.world.scene_changes() {
-                "the playing copy has changed scene".to_owned()
-            } else {
-                let operations = log.undoable().expect("a nonempty edit").to_vec();
-                let mut authored = held.world.clone();
-                let error = Log::default().apply_all(&mut authored, operations).err()?;
-                format!("{error:#}")
+        let passes = cx.dev.edited.is_some() && !play;
+        let not_kept = passes.then(|| cx.keeper()).and_then(|keeper| {
+            let error = match keeper {
+                Ok(keeper) => {
+                    let operations = log.undoable().expect("a nonempty edit").to_vec();
+                    let mut authored = cx.kept_world(keeper).clone();
+                    Log::default().apply_all(&mut authored, operations).err()?
+                }
+                Err(error) => error,
             };
             Some(Failure::new(
                 codes::PLAY_NOT_KEPT,
-                format!("the world as edited would refuse the edit. {why}"),
+                format!("the scene as edited would refuse the edit. {error:#}"),
             ))
         });
+        let kept_in = cx.kept_in().filter(|_| passes && not_kept.is_none());
+        let kept_in = kept_in.map(str::to_owned);
         let stamp = self.stamp(cx);
         let mut change = receipt(cx, ticks, author, stamp, stamp, play || not_kept.is_some());
         change.preview = true;
@@ -87,6 +90,7 @@ impl Api {
             entities: ids.iter().map(ToString::to_string).collect(),
             edit: None,
             pid: None,
+            kept_in,
             not_kept,
             change: Some(change),
         })
@@ -136,8 +140,11 @@ fn receipt(
         target,
         preview: false,
         author: author.to_owned(),
-        scene: scene_files::title(cx).map(str::to_owned),
-        unsaved: scene_files::unsaved(cx, ticks),
+        scene: scene_files::edited_file(cx).map(|file| file.author.clone()),
+        unsaved: match cx.kept_in().map(str::to_owned) {
+            Some(scene) => scene_files::kept_unsaved(cx).contains(&scene),
+            None => scene_files::unsaved(cx, ticks),
+        },
         targets: Vec::new(),
         targets_more: 0,
         fields: Vec::new(),

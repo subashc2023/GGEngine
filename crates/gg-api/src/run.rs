@@ -71,6 +71,19 @@ pub struct Status {
     /// `scene`. For a game playing from its start, without a copy, see `stop`.
     #[serde(default)]
     pub unsaved: bool,
+    /// The scenes other than the open one with unsaved edits, by path from the asset root.
+    ///
+    /// Authors made them as a playing copy showed those scenes, having changed to them. `stop`
+    /// keeps them, `save` writes them, and opening such a scene shows them. Left out when empty,
+    /// and from an engine older than this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_unsaved: Vec<String>,
+    /// The scene the playing copy changed to, from the asset root, where it isn't the open scene.
+    ///
+    /// It's the scene that edits go to. Left out otherwise, and from an engine older than this
+    /// field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playing_scene: Option<String>,
     /// Whether an author's edit has applied to the world as edited since the open scene was last
     /// saved, opened or made new, or its own file's save applied.
     ///

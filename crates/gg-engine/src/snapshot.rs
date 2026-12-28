@@ -30,6 +30,9 @@
 //!   or a server sends has no such line;
 //! - an optional `history` line of local authors' undo and redo stacks, what their edits took out
 //!   of the world, and field marks;
+//! - a `kept` line for each scene other than the open one that authors edited as a copy played it,
+//!   as JSON: its path, its file's text as last applied, its text and world as edited, the IDs made
+//!   and the authors' history of it;
 //! - the scene files' texts the run keeps for scene changes
 //!   ([`Context::scene_text`](crate::Context::scene_text)), on `cached` lines: path, author and
 //!   text, written like a recording's values. A snapshot of what a server's client sees leaves
@@ -90,7 +93,9 @@ mod draws;
 #[cfg(feature = "dev")]
 mod history;
 #[cfg(feature = "dev")]
-pub(crate) use history::History;
+mod kept;
+#[cfg(feature = "dev")]
+pub(crate) use history::{History, MOST_BYTES, SavedWorld};
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -201,6 +206,8 @@ pub(crate) struct Playback<'a> {
     pub(crate) queued: &'a [(&'a str, Vec<Value>)],
     #[cfg(feature = "dev")]
     pub(crate) history: Option<&'a History>,
+    #[cfg(feature = "dev")]
+    pub(crate) kept: &'a [crate::layer::KeptScene],
 }
 
 /// Like [`write()`], with a paused simulation and queued commands.
@@ -296,11 +303,15 @@ pub(crate) fn write_paused(
         writeln!(out, "exposure {exposure}").expect(written);
     }
     #[cfg(feature = "dev")]
-    if !sent
-        && !took
-        && let Some(history) = playback.history
-    {
-        history.write(&mut out, world, open, run);
+    if !sent && !took {
+        let held = usize::from(matches!(run, Run::Held { .. }));
+        let room = history::share(1 + held + playback.kept.len());
+        if let Some(history) = playback.history {
+            history.write(&mut out, world, open, run, room);
+        }
+        for scene in playback.kept {
+            kept::write(&mut out, scene, room);
+        }
     }
     let folder = seen
         .and(world.world_cells())
@@ -779,6 +790,9 @@ pub(crate) struct Snapshot {
     world: WorldAt,
     #[cfg(feature = "dev")]
     history: Option<Range<usize>>,
+    /// The `kept` lines' bytes, read once a local run restores them.
+    #[cfg(feature = "dev")]
+    kept: Vec<Range<usize>>,
     pub(crate) stopped: bool,
     /// Whether its simulation was paused. A pause lasts across a stop.
     #[cfg(feature = "dev")]
@@ -1095,6 +1109,13 @@ impl Snapshot {
         let history_bytes =
             history.then(|| places[world].start + "history ".len()..places[world].end);
         world += usize::from(history);
+        #[cfg(feature = "dev")]
+        let mut kept = Vec::new();
+        while (lines.get(world)).is_some_and(|line| line.starts_with("kept ")) {
+            #[cfg(feature = "dev")]
+            kept.push(places[world].start + "kept ".len()..places[world].end);
+            world += 1;
+        }
         // The `kind` scene files from line `at` and the next line's index.
         let read_files = |mut at: usize, kind: &str| {
             let mut scenes = Vec::new();
@@ -1239,6 +1260,8 @@ impl Snapshot {
             #[cfg(feature = "dev")]
             history: history_bytes,
             #[cfg(feature = "dev")]
+            kept,
+            #[cfg(feature = "dev")]
             paused,
             held,
             #[cfg(feature = "dev")]
@@ -1255,8 +1278,8 @@ impl Snapshot {
     /// Its world loads within [`Budget::another_run`]. Before it indexes the lines, it refuses
     /// what this build never sends, and more lines than one sends:
     ///
-    /// - `snapshot.format` for version 2, and for a `history`, `queued`, `stopped`, `edited` or `paused`
-    ///   line;
+    /// - `snapshot.format` for version 2, and for a `history`, `kept`, `queued`, `stopped`,
+    ///   `edited` or `paused` line;
     /// - `snapshot.too_large` for more than [`MOST_LINES`] lines, before they're indexed.
     ///
     /// Fails like `parse`, and with `snapshot.too_large` for a scene file's text over
@@ -1276,7 +1299,10 @@ impl Snapshot {
                 return Err(refused(gg_world::codes::SNAPSHOT_TOO_LARGE, what));
             }
             let word = line.split_once(' ').map_or(line, |(word, _)| word);
-            if matches!(word, "history" | "queued" | "stopped" | "edited" | "paused") {
+            if matches!(
+                word,
+                "history" | "kept" | "queued" | "stopped" | "edited" | "paused"
+            ) {
                 let what = format!("line {number}: no run sends another a `{word}` line");
                 return Err(refused(codes::SNAPSHOT_FORMAT, what));
             }
@@ -1676,6 +1702,7 @@ mod tests {
                 paused,
                 queued,
                 history: None,
+                kept: &[],
             },
             app,
             layers,

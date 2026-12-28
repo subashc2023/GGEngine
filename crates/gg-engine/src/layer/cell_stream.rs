@@ -1579,6 +1579,10 @@ impl Context {
             Some(edited) => lives.wrapping_add(edited.world.lives_count()),
             None => lives,
         };
+        #[cfg(feature = "dev")]
+        let lives = (self.dev.kept.iter()).fold(lives, |lives, kept| {
+            lives.wrapping_add(kept.world.lives_count())
+        });
         lives
     }
 
@@ -1842,6 +1846,10 @@ impl Context {
         if let Some(edited) = &self.dev.edited {
             edited.world.live_referenced_assets(&mut scan);
         }
+        #[cfg(feature = "dev")]
+        for kept in &self.dev.kept {
+            kept.world.live_referenced_assets(&mut scan);
+        }
         if let Some(final_world) = final_world {
             final_world.live_referenced_assets(&mut scan);
         }
@@ -1875,6 +1883,12 @@ impl Context {
             #[cfg(feature = "dev")]
             if let Some(edited) = &self.dev.edited {
                 for draw in edited.world.query::<&MeshDraw>() {
+                    live_meshes.insert(draw.parts().0);
+                }
+            }
+            #[cfg(feature = "dev")]
+            for kept in &self.dev.kept {
+                for draw in kept.world.query::<&MeshDraw>() {
                     live_meshes.insert(draw.parts().0);
                 }
             }

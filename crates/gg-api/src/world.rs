@@ -214,12 +214,14 @@ pub struct Reading {
 
 /// What `explain` knows about a [field](Field) at one tick.
 ///
-/// - `live` is what `get` reads. While a `copy` plays, `stop` returns to `authored`, the value
-///   on the same ID in the world as edited. A scene save works from that world.
-/// - `authored` is absent if that world has no such entity, component or readable field.
+/// - `live` is what `get` reads. While a `copy` plays, `authored` is the value on the same ID in
+///   its scene as edited, which a scene save writes. That's the world as edited, which `stop`
+///   returns to, or the other scene the copy changed to
+///   ([`Status::playing_scene`](crate::Status::playing_scene)).
+/// - `authored` is absent if that scene has no such entity, component or readable field.
 ///   An option set to `None` is present as JSON `null`.
 /// - `default` is the value at this path in a default component, when one exists.
-/// - `scene` locates a value given explicitly in the edited world's open scene.
+/// - `scene` locates a value given explicitly in that scene's file.
 ///   Equality between the three readings doesn't establish what wrote a value.
 /// - `declared` is the game's description of the field's use, independent of the readings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -870,9 +872,12 @@ pub struct Expected {
 ///
 /// The next tick is the first after the edit.
 ///
-/// `not_kept` is there only where a copy plays and the world as edited refused the edit the copy
-/// took. It's the refusal, `play.not_kept`, naming the reason: a stop brings that world back
-/// without the edit, and a scene save leaves it out. An edit of the copy alone (`play`) has none.
+/// While a copy plays, the edit is kept by the world as edited, or by the scene `kept_in` names
+/// where the copy has changed to another ([`Status::also_unsaved`](crate::Status::also_unsaved)).
+///
+/// `not_kept` is there only where a copy plays and what keeps its edits refused the edit the copy
+/// took. It's the refusal, `play.not_kept`, naming the reason: a stop drops the edit, and a scene
+/// save leaves it out. An edit of the copy alone (`play`) has neither.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
     /// The local outcome for a preview or an edit guarded by revision.
@@ -886,6 +891,9 @@ pub struct Applied {
     pub pid: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit: Option<u64>,
+    /// The scene that keeps the edit, from the asset root, where it isn't the open scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_in: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_kept: Option<Failure>,
 }
@@ -961,6 +969,12 @@ pub struct Undo {
 pub struct Edit {
     pub author: String,
     pub operations: Vec<String>,
+    /// The scene that took the step, where it isn't the open scene, as [`Applied::kept_in`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_in: Option<String>,
+    /// Why only the playing copy took the step, as [`Applied::not_kept`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_kept: Option<Failure>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<String>,
 }

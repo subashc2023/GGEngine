@@ -150,8 +150,12 @@
 //!   edited at its ticks. The world keeps those edits, its scene files as last applied, and the
 //!   authors' logs, and `undo` steps back through those logs again. What the copy's ticks made
 //!   goes, and the IDs those ticks drew are drawn again. The world as edited refuses edits of what
-//!   those ticks made. It takes no edit once those ticks change scene. The game warns
-//!   `play.not_kept` for each refusal.
+//!   those ticks made. The game warns `play.not_kept` for each refusal.
+//!
+//!   Once those ticks change scene, a project's game keeps edits as the new scene's, apart from the
+//!   world as edited, and the copy shows them whenever it plays that scene. They stay unsaved
+//!   across a stop ([`Status::also_unsaved`]). Such a scene takes no edit of its cells' entities. One
+//!   outside the project's scenes folders takes none.
 //!
 //!   A project's game that can stop starts by playing a copy of the world its layers attached. Any
 //!   other game plays from its start, with no world as edited. `stop` stops that game where it is,
@@ -183,9 +187,13 @@
 //!   While stopped, cells come in around the viewport's viewpoint, and an edited cell stays in
 //!   until saved. A cell's file saved on disk applies to its cell, like the scene's file does.
 //!
-//!   Each acts on the world as edited. `save` writes it while a copy plays. `open` and `new` stop
-//!   the copy first, then play a copy of what they leave. They can't be undone: every author's
-//!   edits start afresh, as after a restore.
+//!   Each acts on the world as edited. `save` writes it while a copy plays. It also writes each
+//!   scene of [`Status::also_unsaved`] to its file, and leaves the open scene's file alone where
+//!   only those have unsaved edits. `open` of such a scene opens it as edited, with its authors'
+//!   edits to undo, and leaves the others as they are.
+//!
+//!   `open` and `new` stop the copy first, then play a copy of what they leave. They can't be
+//!   undone: every author's edits start afresh, as after a restore.
 //!
 //!   `path` is absolute or from the asset root ([`Status::scene`]), in a project scene folder,
 //!   ending `.ron`. Fails with:
@@ -193,7 +201,7 @@
 //!   - `scene.bad_path`: a path outside the scene folders, `save` of an open scene whose file is
 //!     outside them, `save` of a world whose cells' folder isn't inside the asset root, or `save`
 //!     of a changed cell whose folder is outside the scene folders;
-//!   - `scene.unsaved`: `open` or `new` with unsaved edits, unless `discard`;
+//!   - `scene.unsaved`: `open` or `new` with unsaved edits of the open scene, unless `discard`;
 //!   - `scene.untitled`: `save` of an untitled scene without a path;
 //!   - `scene.watched`: a path another scene file the game loaded has;
 //!   - `scene.changed`: `save` while the file, or a cell's file it would write, differs from what
@@ -407,7 +415,7 @@
 //!   waiting on frames or input as it restarts are answered `api.restarted`.
 //! - `apply`: applies an edit as the frame starts, between ticks. An edit is [`Operation`]s that
 //!   undo and redo together. All or none: it fails with the code of the first operation refused,
-//!   such as `ecs.no_entity`, which names it. An edit the playing copy took but the world as edited
+//!   such as `ecs.no_entity`, which names it. An edit the playing copy took but the scene as edited
 //!   refused answers [`Applied::not_kept`]. Guard a local set with [`Apply::expect`] to refuse
 //!   a stale edit before changing either world.
 //! - `save_prefab`: saves an entity and its descendants as a new prefab, and links the entity to

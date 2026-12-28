@@ -87,9 +87,9 @@ impl crate::Context {
                            to save a prefab under";
             return Err(Error::new(codes::ENGINE_NO_ROOT, message));
         };
-        // While a copy plays, this uses the world as edited, like a scene save writes it, where
+        // While a copy plays, this uses its scene as edited, like a scene save writes it, where
         // that world has the entity. Else it uses the copy, whose ticks made the entity.
-        let edited = self.dev.edited.as_ref().map(|edited| &edited.world);
+        let edited = (self.keeper().ok()).map(|keeper| self.kept_world(keeper));
         let world = edited.filter(|world| world.entity(id).is_some());
         let world = world.unwrap_or(self.world());
         let entity = world.entity(id).ok_or_else(|| {

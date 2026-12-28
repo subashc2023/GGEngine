@@ -11,7 +11,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 use super::{Entry, Field, Inverse, Log, MOST_DONE, Mark, Operation, World, authored};
-use crate::ecs::ops::{Decoded, Handle, Restoring, SavedInverse, Saving, handle};
+use crate::ecs::ops::{
+    Decoded, Handle, Handles, Restoring, SavedInverse, SavedRows, Saving, handle,
+};
+use crate::ecs::table::{AnyColumn, ComponentId};
 use crate::ecs::{Entity, EntityId, Opaque, Parent};
 use crate::reflect::{Shape, Type, Types};
 
@@ -27,6 +30,20 @@ pub struct SavedLogs {
     /// What names those entities in the world, whose snapshot gives them as dead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     links: Vec<SavedLinks>,
+    /// For a world made of this one's text. `None` for one that a snapshot loads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    moved: Option<Moved>,
+}
+
+/// What the logs need besides in a world made of the saved one's text, which holds its entities in
+/// other slots.
+#[derive(Serialize, Deserialize)]
+struct Moved {
+    /// The living entities the rest names by handle, and their IDs.
+    living: Vec<(Handle, u64)>,
+    /// In place of `links`, the living entities' components that name one that's gone. The text
+    /// names nothing there, or lacks the component.
+    naming: Option<SavedRows>,
 }
 
 /// What [`SavedLogs::restore`] gives.
@@ -40,8 +57,8 @@ pub struct RestoredLogs {
     pub lost: usize,
 }
 
-/// About what a vacated entity's handle and ID take in the text.
-const VACATED_BYTES: usize = 48;
+/// About what an entity's handle and ID take in the text.
+const NAMED_BYTES: usize = 48;
 
 /// The vacated entities a component names, each by its place among the entities it names.
 #[derive(Serialize, Deserialize)]
@@ -196,13 +213,16 @@ impl Log {
 impl SavedLogs {
     /// Captures the newest entries of all the logs, preserving the marks of all authors.
     ///
-    /// The marks and links, then the entries, take about `budget` bytes at most. `encode` writes an
-    /// operation, and says why another run can't read it as it is, if it can't.
+    /// The marks and links, then the entries, take about `budget` bytes at most. `moved` says that
+    /// the world they're restored to is made of this one's text, so it holds the entities in other
+    /// slots. `encode` writes an operation, and says why another run can't read it as it is, if it
+    /// can't.
     #[doc(hidden)]
     pub fn capture<'a>(
         world: &World,
         logs: impl Iterator<Item = (&'a str, &'a Log)>,
         mut budget: usize,
+        moved: bool,
         encode: impl Fn(&Operation) -> (String, Option<String>),
     ) -> Option<Self> {
         let logs: Vec<_> = logs.collect();
@@ -215,8 +235,23 @@ impl SavedLogs {
             vacated: &vacated,
             encode: &encode,
         };
-        let links = links(world, &vacated);
-        budget = budget.checked_sub(serde_json::to_string(&links).ok()?.len())?;
+        // The living entities of `named` that `living` lacks.
+        let unknown = |living: &HashMap<Handle, u64>, named: &mut dyn Iterator<Item = Handle>| {
+            let named = named.filter(|named| moved && !living.contains_key(named));
+            let ids = named.filter_map(|(index, generation)| {
+                let id = world.id(Entity { index, generation })?;
+                Some(((index, generation), id.get()))
+            });
+            ids.collect::<HashMap<_, _>>()
+        };
+        let (links, naming) = match moved {
+            true => (Vec::new(), naming(world)),
+            false => (links(world, &vacated), None),
+        };
+        let by = naming.iter();
+        let mut living = unknown(&HashMap::new(), &mut by.flat_map(SavedRows::named));
+        budget = budget.checked_sub(serde_json::to_string(&(&links, &naming)).ok()?.len())?;
+        budget = budget.checked_sub(living.len() * NAMED_BYTES)?;
         // A mark can outlive the entry that set it, and guards other authors' sets, so the marks
         // come before the entries.
         let mut marks = Vec::new();
@@ -234,9 +269,15 @@ impl SavedLogs {
         let mut saved = |entry: &Entry| {
             let saved = entry.saved(&saving)?;
             let vacated = entry.vacated();
+            let inverses = saved.inverses.iter();
+            let named = unknown(
+                &living,
+                &mut inverses.flat_map(|(_, inverse)| inverse.named()),
+            );
             let bytes = serde_json::to_string(&saved).ok()?.len();
-            budget = budget.checked_sub(bytes + vacated.len() * VACATED_BYTES)?;
+            budget = budget.checked_sub(bytes + (vacated.len() + named.len()) * NAMED_BYTES)?;
             kept.extend(vacated);
+            living.extend(named);
             Some(saved)
         };
         // The newest of every author's come first, so one's old edits don't take the room of
@@ -272,6 +313,8 @@ impl SavedLogs {
             }
         });
         let logs = logs.collect();
+        let mut living: Vec<_> = living.into_iter().collect();
+        living.sort_unstable();
         Some(Self {
             steps: world.author_steps(),
             marks,
@@ -280,10 +323,14 @@ impl SavedLogs {
             vacated: (kept.into_iter())
                 .map(|(entity, id)| (handle(entity), id.get()))
                 .collect(),
+            moved: moved.then_some(Moved { living, naming }),
         })
     }
 
     /// Rebinds logs and marks to the restored world. `None` if they don't hold together.
+    ///
+    /// The world is one the snapshot loaded, or one made of the saved one's text if they were
+    /// captured as `moved`.
     ///
     /// `opaque` says how what's opaque comes back, as it did in the world. `decode` reads what
     /// `encode` wrote ([`capture`](Self::capture)), its entities by ID, and says why this run can't
@@ -324,17 +371,28 @@ impl SavedLogs {
             marks.push((field, mark?));
         }
         // Nothing past here fails, so no slot stays vacant without its entry.
-        let handles = world.keep_vacant(&vacated);
+        let moved = self.moved.is_some();
+        let handles = world.keep_vacant(&vacated, moved);
         let mut unused: HashMap<Entity, EntityId> = (handles
             .iter()
             .copied()
             .zip(vacated.iter().map(|&(_, id)| id)))
         .collect();
-        let handles: HashMap<Entity, Entity> =
+        let mut now: HashMap<Entity, Entity> =
             vacated.iter().map(|&(was, _)| was).zip(handles).collect();
+        let mut naming = None;
+        if let Some(moved) = self.moved {
+            for ((index, generation), id) in moved.living {
+                if let Some(entity) = EntityId::new(id).and_then(|id| world.entity(id)) {
+                    now.insert(Entity { index, generation }, entity);
+                }
+            }
+            naming = moved.naming;
+        }
+        let handles = Handles { now, moved };
         let with = Restoring {
             world,
-            vacated: &handles,
+            handles: &handles,
             opaque,
             decode: &|op| decode(world, op),
         };
@@ -367,6 +425,8 @@ impl SavedLogs {
                 .saturating_add(done - log.done.len() + undone - log.undone.len());
             logs.push((saved.name, log));
         }
+        // The world's load warned of what has changed about their types.
+        let naming = naming.and_then(|naming| naming.restore(&with, &mut Vec::new())?.ok());
         let mut unused: Vec<(Entity, EntityId)> = unused.into_iter().collect();
         unused.sort_unstable();
         for (entity, id) in unused {
@@ -375,6 +435,19 @@ impl SavedLogs {
         }
         for link in self.links {
             link.restore(world, &handles);
+        }
+        for (entity, _, row) in naming.into_iter().flatten() {
+            for (component, mut column) in row {
+                let Ok(at) = world.locate(entity) else {
+                    break;
+                };
+                let table = &world.tables[at.table as usize];
+                if table.position(component).is_some() {
+                    world.swap_component(entity, component, &mut *column);
+                } else {
+                    world.give(entity, at, component, column);
+                }
+            }
         }
         for (_, log) in &mut logs {
             log.trim_done(world);
@@ -404,6 +477,39 @@ fn links(world: &World, vacated: &HashMap<Entity, EntityId>) -> Vec<SavedLinks> 
     }
     // Many may name the same one, like a crowd its target.
     let mut links: BTreeMap<_, Vec<Handle>> = BTreeMap::new();
+    let vacant = |entity| vacated.contains_key(&entity);
+    each_naming(world, vacant, |entity, component, _, names, named| {
+        let by = links.entry((component, names, named)).or_default();
+        by.push(handle(entity));
+    });
+    let links = links.into_iter();
+    let links = links.map(|((component, names, vacated), entities)| SavedLinks {
+        component: world.components.name(component).to_owned(),
+        names,
+        vacated,
+        entities,
+    });
+    links.collect()
+}
+
+/// The components in `world` that name an entity that's gone, whole. `None` for none, and for any
+/// that a snapshot of the world couldn't save either.
+fn naming(world: &World) -> Option<SavedRows> {
+    let mut rows: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    let gone = |entity| world.id(entity).is_none();
+    each_naming(world, gone, |entity, component, column, _, _| {
+        rows.entry(entity).or_default().push((component, column));
+    });
+    (!rows.is_empty()).then(|| SavedRows::living(world, &rows).ok())?
+}
+
+/// Calls `each` with each living entity's component that names an entity `of` picks, and a copy of
+/// it. Then come how many entities it names and the places of the picked among them.
+fn each_naming(
+    world: &World,
+    of: impl Fn(Entity) -> bool,
+    mut each: impl FnMut(Entity, ComponentId, Box<dyn AnyColumn>, usize, Vec<(usize, Handle)>),
+) {
     let types = world.types();
     // A deletion takes its entity's children too, so none left has a parent that's gone.
     let parent = world.component::<Parent>();
@@ -416,27 +522,19 @@ fn links(world: &World, vacated: &HashMap<Entity, EntityId>) -> Vec<SavedLinks> 
             }
             for (row, &entity) in table.entities().iter().enumerate() {
                 let (mut names, mut named) = (0, Vec::new());
-                column.clone_row(row).entities_mut(0, &mut |entity| {
-                    if vacated.contains_key(entity) {
+                let mut copy = column.clone_row(row);
+                copy.entities_mut(0, &mut |entity| {
+                    if of(*entity) {
                         named.push((names, handle(*entity)));
                     }
                     names += 1;
                 });
                 if !named.is_empty() {
-                    let by = links.entry((component, names, named)).or_default();
-                    by.push(handle(entity));
+                    each(entity, component, copy, names, named);
                 }
             }
         }
     }
-    let links = links.into_iter();
-    let links = links.map(|((component, names, vacated), entities)| SavedLinks {
-        component: world.components.name(component).to_owned(),
-        names,
-        vacated,
-        entities,
-    });
-    links.collect()
 }
 
 /// Whether a value of type `ty` may name an entity. `within` holds the named types it's in.
@@ -462,7 +560,7 @@ fn names_entities(ty: &Type, types: &Types, within: &mut Vec<usize>) -> bool {
 impl SavedLinks {
     /// Names the entities again, by the handles they come back under. It leaves a component whose
     /// type has changed what it names.
-    fn restore(self, world: &mut World, handles: &HashMap<Entity, Entity>) {
+    fn restore(self, world: &mut World, handles: &Handles) {
         let Some(component) = world.components.named(&self.component) else {
             return;
         };
@@ -470,12 +568,12 @@ impl SavedLinks {
             .vacated
             .iter()
             .filter_map(|&(place, (index, generation))| {
-                Some((place, *handles.get(&Entity { index, generation })?))
+                Some((place, *handles.now.get(&Entity { index, generation })?))
             });
         let vacated: HashMap<usize, Entity> = vacated.collect();
         let tick = world.change_tick.now();
-        for (index, generation) in self.entities {
-            let Ok(at) = world.locate(Entity { index, generation }) else {
+        for by in self.entities {
+            let Ok(at) = world.locate(handles.of(by)) else {
                 continue;
             };
             let (table, row) = (&mut world.tables[at.table as usize], at.row as usize);

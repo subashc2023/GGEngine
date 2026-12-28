@@ -17,7 +17,13 @@ use crate::scene_files::Open;
 use crate::{Context, EntityId, World};
 
 /// Bound the copy on the frame thread and the line on disk separately, across all authors.
-const MOST_BYTES: usize = 8 << 20;
+pub(crate) const MOST_BYTES: usize = 8 << 20;
+
+/// What each of `worlds` worlds' histories may take of a snapshot, all alike: their share of the
+/// room, less a sixteenth for what isn't counted, which is the logs' heads, `played` and `made`.
+pub(super) fn share(worlds: usize) -> usize {
+    (MOST_BYTES - MOST_BYTES / 16) / worlds
+}
 
 /// The held world's logs and the playing copy's entries that apply only to the copy.
 type Held<T> = (T, Vec<(String, usize)>);
@@ -36,8 +42,9 @@ struct Saved {
     held: Option<Held<SavedWorld>>,
 }
 
+/// One world's logs and field marks, for another world with the same entities.
 #[derive(Serialize, Deserialize)]
-struct SavedWorld {
+pub(crate) struct SavedWorld {
     logs: SavedLogs,
     /// The entities the open scene owns that only the logs can bring back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -46,11 +53,17 @@ struct SavedWorld {
 
 impl History {
     /// Both copies carry their own marks. Their logs refer to the serial of the copy they go with.
+    ///
+    /// The kept scenes' logs count too, but go along with their worlds
+    /// ([`KeptScene::copied`](crate::layer::KeptScene::copied)).
     pub(crate) fn take(cx: &Context, copy: &World, run: &Run) -> Option<Self> {
         let authors = &cx.scene.authors;
         let world = cx.world();
         let held = cx.dev.edited.as_ref();
-        if authors.entries(world) == 0 && held.is_none_or(|e| e.authors.entries(&e.world) == 0) {
+        let kept = cx.dev.kept.iter().map(|kept| (&kept.authors, &kept.world));
+        let all = (held.iter().map(|held| (&held.authors, &held.world))).chain(kept);
+        let all = all.chain([(authors, world)]);
+        if (all.clone()).all(|(authors, world)| authors.entries(world) == 0) {
             return None;
         }
         let _zone = gg_core::zone!();
@@ -61,9 +74,10 @@ impl History {
                     .saturating_add(log.history_bytes(world))
             })
         };
-        let mut bytes = size(authors, world);
+        let mut bytes = all.fold(0u64, |sum, (authors, world)| {
+            sum.saturating_add(size(authors, world))
+        });
         if let Some(held) = held {
-            bytes = bytes.saturating_add(size(&held.authors, &held.world));
             for (name, _) in &held.played {
                 bytes = bytes.saturating_add((name.len() + size_of::<(String, usize)>()) as u64);
             }
@@ -84,10 +98,18 @@ impl History {
         })
     }
 
-    pub(super) fn write(&self, out: &mut String, world: &World, open: &Open, run: &Run) {
+    /// Writes the `history` line, with `room` bytes for each world's.
+    pub(super) fn write(
+        &self,
+        out: &mut String,
+        world: &World,
+        open: &Open,
+        run: &Run,
+        room: usize,
+    ) {
         let _zone = gg_core::zone!();
         out.push_str("history ");
-        if let Some(saved) = self.saved(world, open, run)
+        if let Some(saved) = self.saved(world, open, run, room)
             && let Ok(line) = serde_json::to_string(&saved)
             && line.len() <= MOST_BYTES
         {
@@ -97,21 +119,14 @@ impl History {
         }
     }
 
-    fn saved(&self, world: &World, open: &Open, run: &Run) -> Option<Saved> {
+    fn saved(&self, world: &World, open: &Open, run: &Run, room: usize) -> Option<Saved> {
         let Self::Taken { authors, held } = self else {
             return None;
         };
-        // Two worlds' histories share the line's room, less a sixteenth for what isn't counted: the
-        // logs' heads, `played` and `made`.
-        let room = MOST_BYTES - MOST_BYTES / 16;
-        let budget = match held {
-            Some(_) => room / 2,
-            None => room,
-        };
-        let current = SavedWorld::capture(world, authors, open, budget)?;
+        let current = SavedWorld::capture(world, authors, open, room, false)?;
         let held = match (held, run) {
             (Some((authors, played)), Run::Held { world, open, .. }) => {
-                let held = SavedWorld::capture(world, authors, open, budget)?;
+                let held = SavedWorld::capture(world, authors, open, room, false)?;
                 Some((held, played.clone()))
             }
             _ => None,
@@ -177,7 +192,12 @@ impl Snapshot {
 impl Snapshot {
     /// Restores a world's logs as [`load`](Self::load) restored the world: what's opaque comes back
     /// alike, and textures go by the snapshot's names.
-    fn restore_logs(&self, saved: SavedWorld, world: &mut World, open: &mut Open) -> Authors {
+    pub(super) fn restore_logs(
+        &self,
+        saved: SavedWorld,
+        world: &mut World,
+        open: &mut Open,
+    ) -> Authors {
         let (same, draws) = self.matched(world, false);
         let remap;
         let opaque = match draws {
@@ -195,8 +215,16 @@ impl Snapshot {
 }
 
 impl SavedWorld {
-    fn capture(world: &World, authors: &Authors, open: &Open, budget: usize) -> Option<Self> {
-        let logs = SavedLogs::capture(world, authors.logs(world), budget, |op| {
+    /// Takes about `budget` bytes at most. `moved` as [`SavedLogs::capture`] has it. `None` if the
+    /// marks alone take more.
+    pub(crate) fn capture(
+        world: &World,
+        authors: &Authors,
+        open: &Open,
+        budget: usize,
+        moved: bool,
+    ) -> Option<Self> {
+        let logs = SavedLogs::capture(world, authors.logs(world), budget, moved, |op| {
             let value = operation_value(op);
             let mut line = String::new();
             text::write(&mut line, &value, world);
@@ -210,7 +238,7 @@ impl SavedWorld {
         })
     }
 
-    fn restore(
+    pub(crate) fn restore(
         self,
         world: &mut World,
         opaque: Opaque<'_>,
@@ -285,9 +313,10 @@ mod tests {
     use crate::dirs::tests::Scratch;
     use crate::ecs::Operation;
     use crate::edits::{Done, Edit};
-    use crate::layer::{Offered, Stack};
+    use crate::layer::{KeptScene, Offered, Stack};
     use crate::model::tests::{added, imported};
     use crate::reflect::Reflect;
+    use crate::scene_files::SceneFile;
     use crate::snapshot::{Of, Playback, write_paused};
     use crate::{Entity, MeshDraw, ModelNode, Name, Transform};
 
@@ -746,7 +775,8 @@ mod tests {
         };
         authors.edit(&mut world, edit).expect("cleared");
         let mut open = Open::default();
-        let history = SavedWorld::capture(&world, &authors, &open, MOST_BYTES).expect("history");
+        let history =
+            SavedWorld::capture(&world, &authors, &open, MOST_BYTES, false).expect("history");
 
         let mut loaded = World::seeded(3);
         let filler = loaded.spawn(Transform::IDENTITY);
@@ -789,7 +819,7 @@ mod tests {
         let delete = apply(Operation::Delete { entity: target });
         authors.edit(&mut world, delete).expect("deleted");
         let mut open = Open::default();
-        let saved = SavedWorld::capture(&world, &authors, &open, ROOM).expect("history");
+        let saved = SavedWorld::capture(&world, &authors, &open, ROOM, false).expect("history");
         let line = serde_json::to_string(&saved).expect("JSON").len();
         assert!(line <= ROOM + ROOM / 16, "{line}");
         let mut authors = saved.restore(&mut loaded, Opaque::Keep, &mut open, "test");
@@ -799,6 +829,53 @@ mod tests {
         assert!(loaded.entity(target).is_some());
         let undone = authors.edit(&mut loaded, undo("b")).expect("undone");
         assert!(matches!(undone, Done::Stepped(Some(_))));
+
+        // The scenes edited in play share a snapshot's room with it alike.
+        let scenes = ["a", "b", "c"].map(|name| {
+            let mut world = World::seeded(5);
+            let named = world.spawn(Name(String::new()));
+            let entity = world.id(named).expect("alive");
+            let mut authors = Authors::default();
+            for letter in 'a'..='l' {
+                let name = apply(Operation::Set {
+                    entity,
+                    component: "Name".into(),
+                    path: "0".into(),
+                    value: Value::String(format!("{letter}{}", "\"".repeat(40_000))),
+                });
+                authors.edit(&mut world, name).expect("named");
+            }
+            let open = Open {
+                made: vec![entity],
+                ..Open::default()
+            };
+            let file = SceneFile::new(name.into(), name.to_owned(), "");
+            KeptScene::of(world, file).with(open, authors)
+        });
+        let of = Of {
+            world: &loaded,
+            scenes: &[],
+            cached: &[],
+            open: &open,
+            scripts: &[],
+            mods: &[],
+            seen: None,
+            took: false,
+            sent: false,
+            exposure: None,
+        };
+        let playback = Playback {
+            kept: &scenes,
+            ..Playback::default()
+        };
+        let file = write_paused(&of, &Run::Playing, playback, "Tested", &[], 4).expect("written");
+        assert!(file.len() < MOST_BYTES, "{}", file.len());
+        let file = Snapshot::parse(file, "test".into(), "Tested").expect("read");
+        let kept = file.restore_kept(&mut Context::seeded(6));
+        let kept = kept.iter().map(|kept| kept.authors.entries(&kept.world));
+        let kept: Vec<usize> = kept.collect();
+        assert!((3..12).contains(&kept[0]), "{kept:?}");
+        assert_eq!(kept, [kept[0]; 3]);
     }
 
     /// An undo after a restart still can't take back what another author set later on an entity

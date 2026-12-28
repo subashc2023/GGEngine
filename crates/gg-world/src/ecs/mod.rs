@@ -1810,10 +1810,15 @@ impl World {
     /// Keeps a slot vacant for each of `entities`, gone from the world a snapshot was taken of, and
     /// returns the handles they can come back under.
     ///
-    /// Each keeps its own slot, which the load freed, unless something has taken that since.
+    /// Each keeps its own slot, which the load freed, unless something has taken that since. If they
+    /// were `moved` here from another world, whose handles may name others in this one, each takes a
+    /// free slot.
     #[cfg(feature = "dev")]
-    fn keep_vacant(&mut self, entities: &[(Entity, EntityId)]) -> Vec<Entity> {
+    fn keep_vacant(&mut self, entities: &[(Entity, EntityId)], moved: bool) -> Vec<Entity> {
         let own = |world: &Self, entity: Entity| {
+            if moved {
+                return None;
+            }
             let slot = world.meta.get(entity.index as usize)?;
             // A slot at the highest generation retired instead of being freed.
             let next = entity

@@ -585,8 +585,16 @@ port the OS picks. Clients can:
     log applied them.
   - The copy plays with copies of the authors' logs. So its undo steps on into edits made before
     `play`. An undo passes through only where both logs would step the same edit.
-  - The world as edited refuses edits of what the copy's ticks made. It takes no edits once those
-    ticks change scene (`play.not_kept`).
+  - The world as edited refuses edits of what the copy's ticks made (`play.not_kept`).
+  - Once the copy's ticks change scene, edits go to the scene that plays. Each scene edited so, of
+    those in the project's scenes folders, has a
+    [world of its own](crates/gg-engine/src/layer/kept.rs), made of its file's text, which never
+    ticks. An edit of any other scene isn't kept (`play.not_kept`).
+    - Those edits outlast the copy as that scene's unsaved edits, and a restart keeps them.
+    - The copy shows a scene as edited whenever it changes to it. So a level that restarts keeps an
+      author's change.
+    - A stop brings back the open scene. The view and `undo` stay with it. Opening another scene
+      shows its edits and its authors' history.
   - An edit `play` marks (`gg set --play`) changes only the copy, like ticks do. So a test's setup
     stays out of the scene file.
     - The copy's log marks the edit's place, so the copy's undo passes nothing through either.
@@ -1212,7 +1220,9 @@ lines.
   - While `<scene>.gg-save` exists, opening, saving and cooking the scene fail with
     `scene.file`. If the writer stopped, restore the remaining backups and remove new files
     as the list says. Remove the list last.
-  - New and Open start every author's log afresh, because the world goes on as another world.
+  - A save also writes each other scene that authors edited as the game played it, to its own file.
+  - New and Open start every author's log afresh, because the world goes on as another world. A
+    scene edited in play brings the logs of its own edits.
 - **Scene changes.** A tick changes the scene (`World::change_scene`).
   - Every entity goes, the scene's entities take their place, and resources stay.
   - The change belongs to the simulation, like a command. So replays, peers, rollback and servers'
@@ -1496,9 +1506,13 @@ A snapshot is the world copied (`World` is `Clone`).
       again. The undo's answer says what types or assets that changed did to it.
     - An edit the restart couldn't keep fails when an undo or redo reaches it (`ops.lost`), and
       is dropped. The edits before it stay.
+    - A scene edited in play comes back from its text, in other slots. So its history also gives
+      the IDs of living entities. It holds the components that name one that's gone, which text
+      leaves out.
     - The histories together have 8 MiB for the copy and 8 MiB on disk. Past the first none is
-      kept, and past the second the oldest edits aren't. A missing or damaged history leaves the
-      world usable. Recordings and network sessions omit it.
+      kept. On disk each world has the same share: the copy's, the one as edited and each scene
+      edited in play. Past its share a world's oldest edits aren't kept. A missing or damaged
+      history leaves the world usable. Recordings and network sessions omit it.
   - State kept about a world is kept by its serial.
   - Rollback's `World::rewind` keeps the serial. So state kept by the serial expects the world to
     go back: drawing's chunk index lets go of tables a rewind cut.

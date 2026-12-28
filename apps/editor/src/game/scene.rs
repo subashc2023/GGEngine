@@ -91,10 +91,12 @@ impl Closing {
 impl Game {
     /// What the title bar says of the open scene once a game has served.
     ///
-    /// A `*` marks unsaved edits. A failed reload leaves the previous scene active.
+    /// A `*` marks unsaved edits, another scene's too. A failed reload leaves the previous scene
+    /// active.
     pub(super) fn scene_label(&self) -> Option<String> {
         let name = self.scene_name().unwrap_or("Untitled");
-        let mark = if self.unsaved { "*" } else { "" };
+        let clean = !self.unsaved && self.also_unsaved.is_empty();
+        let mark = if clean { "" } else { "*" };
         let reload = if self.reload_error.is_some() {
             " (reload failed)"
         } else {
@@ -207,11 +209,12 @@ impl Game {
         });
     }
 
-    /// Has the game save the open scene to its file.
+    /// Has the game save every scene with unsaved edits, the open scene to its file.
     ///
-    /// If the last status said the scene has no file, the next UI chooses Save As instead.
+    /// If the last status said the scene has no file, the next UI chooses Save As instead, unless
+    /// only other scenes have edits.
     fn save(&mut self) {
-        if self.scene.is_none() {
+        if self.scene.is_none() && (self.unsaved || self.also_unsaved.is_empty()) {
             self.due = Some(Item::SaveAs);
             return;
         }
@@ -365,12 +368,23 @@ impl Game {
         self.cancel_then();
     }
 
-    /// The prompt's title and text for `action`: whether to save the open scene's unsaved edits
-    /// first.
+    /// The prompt's title and text for `action`: whether to save the unsaved edits it loses first.
+    ///
+    /// New and Open lose the open scene's, and a close every scene's.
     pub(super) fn asks(&self, action: &Action) -> (String, String) {
+        let also = self
+            .also_unsaved
+            .iter()
+            .filter(|_| *action == Action::Close);
+        let also: Vec<&str> = also.filter_map(|scene| scene.rsplit('/').next()).collect();
+        let open = self.unsaved || also.is_empty();
         let title = match self.scene_name() {
-            Some(name) => format!("Save the edits to {name}?"),
-            None => "Save the untitled scene?".to_owned(),
+            None if open => "Save the untitled scene?".to_owned(),
+            name => {
+                let names = name.filter(|_| open).into_iter().chain(also);
+                let names = names.collect::<Vec<_>>().join(", ");
+                format!("Save the edits to {names}?")
+            }
         };
         let then = match action {
             Action::New => "a new scene".to_owned(),
@@ -386,7 +400,7 @@ impl Game {
                 None => "the editor closes".to_owned(),
             },
         };
-        let text = format!("Its unsaved edits are lost unless they're saved before {then}.");
+        let text = format!("Unsaved edits are lost unless they're saved before {then}.");
         (title, text)
     }
 
@@ -429,10 +443,10 @@ impl Game {
         }
     }
 
-    /// Settles a close by whether the open scene has unsaved edits, as the last status said:
+    /// Settles a close by whether any scene has unsaved edits, as the last status said:
     /// prompted for if so, granted otherwise.
     pub(super) fn settle_close(&mut self) {
-        if self.unsaved {
+        if self.unsaved || !self.also_unsaved.is_empty() {
             self.prompt = Some(Action::Close);
             self.closing = Closing::Prompting;
         } else {
@@ -571,6 +585,14 @@ mod close_tests {
         assert_eq!(game.closing, Closing::Prompting);
         assert_eq!(game.prompt, Some(Action::Close));
         assert!(!game.prompt_saves());
+
+        // So does a close that loses another scene's edits alone, naming it.
+        (game.closing, game.prompt, game.unsaved) = (Closing::No, None, false);
+        game.also_unsaved = vec!["scenes/level2.ron".to_owned()];
+        assert_eq!(game.close(), ControlFlow::Break(()));
+        let (title, _) = game.asks(&Action::Close);
+        assert_eq!(title, "Save the edits to level2.ron?");
+        game.also_unsaved.clear();
 
         // Switching project while stopped at a breakpoint also settles immediately.
         game.closing = Closing::No;

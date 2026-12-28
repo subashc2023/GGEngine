@@ -246,7 +246,7 @@ gg_diag::codes! {
     ECS_DEFERRED_NOT_IN_TICK = "ecs.deferred_not_in_tick";
     /// The edits that the authors could undo or redo were dropped.
     EDITS_HISTORY_CLEARED = "edits.history_cleared";
-    /// What the playing copy took isn't kept in the world as edited.
+    /// What the playing copy took isn't kept in its scene as edited.
     PLAY_NOT_KEPT = "play.not_kept";
 
     // Reflection: components and their fields by name.

@@ -144,8 +144,8 @@ const SNAPSHOT: Duration = Duration::from_secs(60);
 const CLOSED: &str = "gg's stdin closed, as the tool that started it ended";
 
 /// Why the run keeps a snapshot for recovery.
-const KEPT: &str = "this snapshot may hold unsaved edits to the open scene. Use `gg run -- --restore` \
-                    with a compatible build to recover them";
+const KEPT: &str = "this snapshot may hold unsaved edits to the game's scenes. Use `gg run -- \
+                    --restore` with a compatible build to recover them";
 
 /// Whether the tool wrote `discard` to gg's stdin before closing it, as [`closes`] read it.
 /// A tool that crashed or was killed says nothing.
@@ -1024,7 +1024,7 @@ impl Supervisor<'_> {
     fn check_fresh(&self, fresh: bool) -> Result<(), Failure> {
         let mut saved = self.peers.iter().filter_map(|peer| peer.latest.as_ref());
         if fresh && saved.any(|saved| saved.unsaved != Some(false)) {
-            let message = "the open scene may have unsaved edits at restart. Save them with \
+            let message = "the game may have unsaved edits at restart. Save them with \
                            `gg scene save` or drop them with `gg rebuild --fresh --discard`";
             return Err(Failure::new(gg_api::codes::SCENE_UNSAVED, message));
         }

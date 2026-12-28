@@ -396,7 +396,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 |---|---|---|
 | Once a cell has gone out, an undo of an edit to the cell's entity is refused, as for a deleted entity (by reading, not run) | Bring the cells in, then apply | Someone undoes past a save with the camera far away |
 | A saved scene of 100,000 sprites would hold a frame over a second. The scene watch loads the file's old and new text and diffs them on the main thread | Load and diff on a thread, and apply at a later frame | Large scene files are watched |
-| Once a playing copy's ticks change scene, edits don't pass through to the world as edited (`play.not_kept`). That world's entities are another scene's | Apply edits of the new scene's entities to its file's text, or open that scene first | Agents tune a game's later levels while it plays |
+| Once a playing copy's ticks change scene, edits of the new scene's cells' entities aren't kept (`play.not_kept`). A copy that comes back to the open scene shows its cells as saved, not as edited | Bring a kept scene's cells in as they're edited, and give a scene change their texts as edited | Agents tune a later level of cells while it plays |
 | A resource that names a deleted entity names none after a restart, so an undo of the deletion doesn't link the two again. Components do link again, unless the code edit changed how many entities their type names. The undo's answer says nothing of either (by reading, not run) | Save what each resource names, as `SavedLogs` does for components, and match by field | A game keeps an authored entity in a resource, or a component gains an entity field as an agent works |
 
 ## Tools

@@ -4,7 +4,7 @@
 //! comes back by the rules the world does: matched to types that changed since, its assets found
 //! by name. An inverse that can't be kept says why when an undo or redo reaches it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use crate::ecs::{Budget, Opaque};
 use crate::reflect::Value;
 use crate::{Model, ModelRoot};
 
-/// An entity's handle in the saved world. A restart loads each entity into the slot it had.
+/// An entity's handle in the saved world. [`Handles`] gives the one it has in the next.
 pub(in crate::ecs) type Handle = (u32, NonZeroU32);
 
 pub(in crate::ecs) fn handle(entity: Entity) -> Handle {
@@ -40,22 +40,31 @@ pub(in crate::ecs) struct Saving<'a> {
     pub(in crate::ecs) encode: &'a dyn Fn(&Operation) -> (String, Option<String>),
 }
 
-/// What inverses are restored with, for a world loaded from the same snapshot.
+/// The handles that entities have in the world restored, by those they had in the saved one.
+pub(in crate::ecs) struct Handles {
+    /// The vacated entities'. If the world is `moved`, the living ones' too.
+    pub(in crate::ecs) now: HashMap<Entity, Entity>,
+    /// Whether the world was made of text, so its entities are in other slots. Otherwise a snapshot
+    /// loaded each into its own.
+    pub(in crate::ecs) moved: bool,
+}
+
+impl Handles {
+    pub(in crate::ecs) fn of(&self, (index, generation): Handle) -> Entity {
+        let entity = Entity { index, generation };
+        let same = if self.moved { Entity::DEAD } else { entity };
+        self.now.get(&entity).copied().unwrap_or(same)
+    }
+}
+
+/// What inverses are restored with, for a world that holds what the saved one did.
 pub(in crate::ecs) struct Restoring<'a> {
     pub(in crate::ecs) world: &'a World,
-    /// The handles the vacated entities come back under, by those they had.
-    pub(in crate::ecs) vacated: &'a HashMap<Entity, Entity>,
+    pub(in crate::ecs) handles: &'a Handles,
     /// How what's opaque comes back, as it did in the world.
     pub(in crate::ecs) opaque: Opaque<'a>,
     /// Reverses [`Saving::encode`]. `None` for text that isn't an operation's.
     pub(in crate::ecs) decode: &'a dyn Fn(&str) -> Option<Decoded>,
-}
-
-impl Restoring<'_> {
-    fn entity(&self, (index, generation): Handle) -> Entity {
-        let entity = Entity { index, generation };
-        self.vacated.get(&entity).copied().unwrap_or(entity)
-    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -140,7 +149,7 @@ struct Given {
 /// Row `i`'s entity is in that world's slot `i`. An entity a row names is in the slot of its place
 /// in `entities`, without components if it isn't a row's.
 #[derive(Serialize, Deserialize)]
-struct SavedRows {
+pub(in crate::ecs) struct SavedRows {
     /// The rows' entities, then the others that rows name.
     entities: Vec<Handle>,
     rows: usize,
@@ -524,9 +533,30 @@ fn prefab_of<'a>(
 }
 
 /// A row restored: its entity, that entity's parent, and its components.
-type Restored = (Entity, Option<Entity>, Row);
+pub(in crate::ecs) type Restored = (Entity, Option<Entity>, Row);
 
 impl SavedRows {
+    /// Components of living entities, by entity.
+    ///
+    /// Fails like [`new`](Self::new).
+    pub(in crate::ecs) fn living(
+        world: &World,
+        rows: &BTreeMap<Entity, Row>,
+    ) -> Result<Self, String> {
+        let rows = rows.iter().map(|(&entity, row)| Out {
+            entity,
+            parent: None,
+            row: out(row).collect(),
+        });
+        Self::new(world, &rows.collect::<Vec<_>>())
+    }
+
+    /// The entities it names by handle.
+    pub(in crate::ecs) fn named(&self) -> impl Iterator<Item = Handle> {
+        let parents = self.parents.iter().map(|&(_, up)| up);
+        self.entities.iter().copied().chain(parents)
+    }
+
     /// Fails like [`World::save_packed`], in words.
     fn new(world: &World, rows: &[Out<'_>]) -> Result<Self, String> {
         let parent = world.component::<Parent>();
@@ -596,7 +626,7 @@ impl SavedRows {
     /// The rows, matched to the types as they are. What that changed goes in `changed`.
     ///
     /// `None` if it doesn't hold together. Fails with why the world doesn't load.
-    fn restore(
+    pub(in crate::ecs) fn restore(
         self,
         with: &Restoring<'_>,
         changed: &mut Vec<String>,
@@ -611,10 +641,14 @@ impl SavedRows {
         if aside.meta.len() != self.entities.len() || self.rows > self.entities.len() {
             return None;
         }
-        let entities: Vec<Entity> = self.entities.iter().map(|&at| with.entity(at)).collect();
+        let entities: Vec<Entity> = self
+            .entities
+            .iter()
+            .map(|&at| with.handles.of(at))
+            .collect();
         let parent = aside.component::<Parent>()?;
         let mut parents: HashMap<usize, Entity> = (self.parents.iter())
-            .map(|&(at, up)| (at, with.entity(up)))
+            .map(|&(at, up)| (at, with.handles.of(up)))
             .collect();
         let rows = (0..self.rows).map(|at| {
             let mut row = aside.vacate(at as u32);
@@ -638,6 +672,35 @@ impl SavedRows {
 }
 
 impl SavedInverse {
+    /// The entities it names by handle, except those its text names, which the logs keep slots for.
+    pub(in crate::ecs) fn named(&self) -> impl Iterator<Item = Handle> {
+        let (mut rows, mut action) = (Vec::new(), &self.action);
+        loop {
+            action = match action {
+                Action::Set { set, before } => {
+                    rows.push(before);
+                    set
+                }
+                Action::Model { inner, nodes, .. } => {
+                    rows.push(&nodes.rows);
+                    inner
+                }
+                Action::Put { row, .. } => {
+                    rows.push(row);
+                    break;
+                }
+                Action::Restore { taken, .. } | Action::Relink { taken, .. } => {
+                    rows.push(&taken.rows);
+                    break;
+                }
+                Action::Apply(_) | Action::Naming(..) | Action::Uncreate(_) | Action::Lost(_) => {
+                    break;
+                }
+            };
+        }
+        rows.into_iter().flat_map(SavedRows::named)
+    }
+
     /// The inverse for `with`'s world. `None` for one that no inverse was saved as.
     pub(in crate::ecs) fn restore(self, with: &Restoring<'_>) -> Option<Inverse> {
         let world = with.world;
@@ -815,7 +878,7 @@ fn operation(with: &Restoring<'_>, text: &str, named: Vec<(usize, Handle)>) -> O
     let (mut place, mut gone) = (0, None);
     op.references(|value| {
         if let Some(&vacated) = named.get(&place) {
-            *value = Value::Entity(with.entity(vacated));
+            *value = Value::Entity(with.handles.of(vacated));
         } else if let Value::EntityId(id) = *value {
             match with.world.entity(id) {
                 Some(entity) => *value = Value::Entity(entity),

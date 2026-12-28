@@ -609,21 +609,31 @@ const REFINE_TIMEOUT_S: u64 = 120;
 const KEPT: &str = "the world as edited keeps this edit, and `gg scene save` writes it; `--play` \
                     changes the playing copy alone, as for a test's setup";
 
-/// The note on such an answer where the world as edited refused the edit (`not_kept`).
+/// The note on such an answer where another scene than the open one keeps the edit (`kept_in`),
+/// because the playing copy changed to it.
+const KEPT_IN: &str = "the scene in `kept_in`, which the game changed to, keeps this edit: `gg \
+                       scene save` writes it with the open scene's, and once the game stops, `gg \
+                       scene open` of that scene shows it";
+
+/// The note on such an answer where the scene as edited refused the edit (`not_kept`).
 ///
 /// The edit then holds only in the playing copy, as an entity its code spawned does.
-const NOT_KEPT: &str = "the playing copy alone took this edit, and the world as edited refused \
+const NOT_KEPT: &str = "the playing copy alone took this edit, and the scene as edited refused \
                         it, as `not_kept` says: `gg stop` drops it, and `gg scene save` leaves it \
                         out";
 
-/// `answer`, an `apply`'s, with a field `note`: [`KEPT`], or [`NOT_KEPT`] where it has
-/// `not_kept`. An answer that isn't an object stays as it is.
+/// `answer`, an `apply`'s, with a field `note`: [`KEPT`], [`KEPT_IN`] where it has `kept_in`, or
+/// [`NOT_KEPT`] where it has `not_kept`. An answer that isn't an object stays as it is.
 fn edit_noted(answer: &str) -> String {
     let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(answer) else {
         return answer.to_owned();
     };
-    let kept = fields.get("not_kept").is_none_or(Value::is_null);
-    let note = if kept { KEPT } else { NOT_KEPT };
+    let has = |field: &str| fields.get(field).is_some_and(|value| !value.is_null());
+    let note = match (has("not_kept"), has("kept_in")) {
+        (true, _) => NOT_KEPT,
+        (false, true) => KEPT_IN,
+        (false, false) => KEPT,
+    };
     fields.insert("note".to_owned(), json!(note));
     Value::Object(fields).to_string()
 }
@@ -1842,13 +1852,16 @@ mod tests {
         assert_eq!(answer, json!({"ticks": 3, "note": KEPT}));
         assert_eq!(Shown::Kept.of("null"), "null");
         assert_eq!(Shown::Whole.of(r#"{"ticks":3}"#), r#"{"ticks":3}"#);
-        // An edit the world as edited refused is noted so.
+        // An edit the scene as edited refused is noted so, and one another scene keeps.
         let refused = json!({"ticks": 3, "entities": [], "not_kept": {
             "code": "play.not_kept", "message": "refused"}});
         let answer: Value =
             serde_json::from_str(&Shown::Kept.of(&refused.to_string())).expect("JSON");
         assert_eq!(answer["note"], NOT_KEPT);
         assert_eq!(answer["not_kept"], refused["not_kept"]);
+        let kept = Shown::Kept.of(r#"{"ticks":3,"kept_in":"scenes/level2.ron"}"#);
+        let answer: Value = serde_json::from_str(&kept).expect("JSON");
+        assert_eq!(answer["note"], KEPT_IN);
         let Ok(Command::Call { method, params, .. }) =
             parsed(&["press", "end_turn", "--ui", "fight", "--ticks", "2"])
         else {

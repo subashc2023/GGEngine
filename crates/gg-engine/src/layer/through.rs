@@ -1,4 +1,7 @@
-//! Authors' edits that pass through a playing copy to the world as edited ([`Stack::play`]).
+//! Authors' edits that pass through a playing copy to the world that keeps them ([`Stack::play`]).
+//!
+//! It's the world as edited, or, once the copy's ticks have changed scene, the new scene's own
+//! ([`KeptScene`](super::KeptScene)).
 //!
 //! Because they pass, `stop` keeps them and a scene save writes them, while what the copy's ticks
 //! did is dropped. An edit of only the copy (the API's `play`) passes nothing. Undoing or redoing
@@ -11,6 +14,7 @@ use gg_core::{Error, Result};
 use tracing::warn;
 
 use super::Context;
+use super::Keeper;
 #[cfg(doc)]
 use super::Stack;
 use crate::codes;
@@ -74,9 +78,7 @@ impl Through {
             match edit {
                 Edit::Amend { author, .. } => {
                     cx.scene.authors.seal(author);
-                    if let Some(edited) = cx.dev.edited.as_mut() {
-                        edited.authors.seal(author);
-                    }
+                    cx.seal_kept(author);
                 }
                 Edit::Append { author, operations } => {
                     *edit = Edit::Apply {
@@ -103,40 +105,41 @@ impl Through {
         })
     }
 
-    /// Passes the edit through to the world as edited, in the way `done` says the copy took it.
+    /// Passes the edit through to the world that keeps it ([`Context::keeper`]), in the way `done`
+    /// says the copy took it.
     ///
-    /// It warns `play.not_kept` where the world as edited refuses the edit. What passes:
+    /// It warns `play.not_kept` where that world refuses the edit. What passes:
     ///
     /// - An apply, append or amend the copy took passes as the copy's log applied it, with the IDs
     ///   its creates and duplicates drew.
     /// - An append the copy refused dropped the edit it added to. The append passes as an undo of
     ///   that edit.
-    /// - An undo or redo passes only if the copy stepped it and the world as edited would step
-    ///   the same edit. The two logs step alike only as far as
-    ///   edits passed alike. The copy's log starts as a copy of the other at `play`, and the world
-    ///   as edited may refuse what the copy took. An edit that both refuse goes from both logs.
+    /// - An undo or redo passes only if the copy stepped it and that world would step the same
+    ///   edit. The two logs step alike only as far as edits passed alike. The copy's log starts as
+    ///   a copy of the world as edited's at `play`, and that world may refuse what the copy took.
+    ///   An edit that both refuse goes from both logs.
     ///
-    /// Nothing passes once the copy's ticks have changed scene, because the two worlds' entities
-    /// then belong to different scenes. Nothing passes for an edit of only the copy, or for an undo
-    /// or redo of one. The copy's log has such an edit at the place `Edited::played` keeps.
+    /// Nothing passes for an edit of only the copy, or for an undo or redo of one. The copy's log
+    /// has such an edit at the place `Edited::played` keeps.
     ///
-    /// Returns the refusal it warned of, `play.not_kept`, for an edit the copy took and the world
-    /// as edited didn't.
+    /// Returns the refusal it warned of, `play.not_kept`, for an edit the copy took and no world
+    /// keeps.
     pub(crate) fn pass(self, cx: &mut Context, done: &Result<Done>) -> Option<Error> {
         let took = done.is_ok();
         let undo = matches!(self.edit, Edit::Undo { .. });
-        let changes = cx.world().scene_changes();
         let author = self.edit.author();
         let (first, now, held) = log_of(cx, author).map_or((0, 0, 0), |log| {
             let now = log.first() + log.edits().len();
             (log.first(), now, now + log.undone().len())
         });
-        let edited = cx.dev.edited.as_mut().expect("a copy plays");
         // Any edit except an amend ends its author's gesture in the copy, refused or not
-        // (`Authors::edit`). So the gesture ends in the world as edited too, passed or not.
-        if !matches!(self.edit, Edit::Amend { .. }) {
-            edited.authors.seal(author);
+        // (`Authors::edit`). So the gesture ends in the worlds that keep edits too, passed or not.
+        // It also ends there with an amend that the copy's log took as a new entry, as it does in
+        // a gesture that its scene changed under.
+        if !matches!(self.edit, Edit::Amend { .. }) || now > self.done {
+            cx.seal_kept(author);
         }
+        let edited = cx.dev.edited.as_mut().expect("a copy plays");
         // An entry keeps its place in its log as it's undone and redone. A new entry takes the
         // place of the undone entries and drops them. A refused step or append may drop an entry,
         // shifting every later undone entry down by one.
@@ -187,19 +190,22 @@ impl Through {
         if self.play || alone {
             return None;
         }
-        if edited.world.scene_changes() != changes {
-            if !matches!(done, Ok(Done::Applied(_) | Done::Stepped(Some(_)))) {
-                return None;
-            }
-            let author = self.edit.author();
-            let message = format!(
-                "the playing copy has changed scene, so an edit of {author}'s doesn't pass \
-                 through to the world as edited, whose entities are another scene's: a stop \
-                 brings that world back without it, and a scene save leaves it out"
-            );
-            warn!(code = codes::PLAY_NOT_KEPT.as_str(), author, "{message}");
-            return Some(Error::new(codes::PLAY_NOT_KEPT, message));
-        }
+        let keeper = match cx.keeper_made() {
+            Some(keeper) => keeper,
+            None if !matches!(done, Ok(Done::Applied(_) | Done::Stepped(Some(_)))) => return None,
+            None => match cx.keeper() {
+                Ok(keeper) => keeper,
+                Err(error) => {
+                    let author = self.edit.author();
+                    let message = format!(
+                        "only the playing copy took an edit of {author}'s, which a stop drops and \
+                         a scene save leaves out: {error:#}"
+                    );
+                    warn!(code = codes::PLAY_NOT_KEPT.as_str(), author, "{message}");
+                    return Some(Error::new(codes::PLAY_NOT_KEPT, message));
+                }
+            },
+        };
         let edit = match self.edit {
             Edit::Apply { author, operations } if took && !operations.is_empty() => {
                 let operations = last(cx, &author);
@@ -222,7 +228,7 @@ impl Through {
             Edit::Append { author, .. } => {
                 let base = self.next?;
                 let kept = log_of(cx, &author).and_then(Log::undoable) == Some(&base[..]);
-                if kept || !steps(cx, &author, true, &base) {
+                if kept || !steps(cx, keeper, &author, true, &base) {
                     return None;
                 }
                 // Forced, because the copy rolled it back over any later set.
@@ -236,17 +242,17 @@ impl Through {
                 // Even a dropped step can succeed in the held world. Such a refusal must leave
                 // the scene a save writes untouched, including its own undo history.
                 if !matches!(done, Ok(Done::Stepped(Some(_)))) {
-                    if dropped.is_some() && steps(cx, &author, undo, &self.next?) {
-                        drop_refused(cx, author, undo, force);
+                    if dropped.is_some() && steps(cx, keeper, &author, undo, &self.next?) {
+                        drop_refused(cx, keeper, author, undo, force);
                     }
                     return None;
                 }
-                if !steps(cx, &author, undo, &self.next?) {
+                if !steps(cx, keeper, &author, undo, &self.next?) {
                     let step = if undo { "undo" } else { "redo" };
                     let message = format!(
-                        "the playing copy's {step} doesn't pass through to the world as edited, \
-                         which would step another edit of {author}'s: a stop brings that world \
-                         back as it is, and a scene save writes it so"
+                        "the playing copy's {step} doesn't pass through to the scene as edited, \
+                         which would step another edit of {author}'s: a stop leaves that scene as \
+                         it is, and a scene save writes it so"
                     );
                     warn!(code = codes::PLAY_NOT_KEPT.as_str(), author, "{message}");
                     return Some(Error::new(codes::PLAY_NOT_KEPT, message));
@@ -259,9 +265,25 @@ impl Through {
             }
             _ => return None,
         };
+        // The copies' IDs go by the order of what's copied, which a change of scene or a restart
+        // leaves otherwise in one of the two worlds.
+        if let Edit::Apply { operations, .. }
+        | Edit::Append { operations, .. }
+        | Edit::Amend { operations, .. } = &edit
+        {
+            let world = match keeper {
+                Keeper::Edited => &mut cx.dev.edited.as_mut().expect("a copy plays").world,
+                Keeper::Kept(at) => &mut cx.dev.kept[at].world,
+            };
+            for operation in operations {
+                if let Operation::Duplicate { entity, .. } = operation {
+                    world.order_children_like(&cx.world, *entity);
+                }
+            }
+        }
         let author = edit.author().to_owned();
         let applied = |cx: &mut Context, edit| cx.apply_edit(edit);
-        let refused = cx.in_edited(|cx| {
+        let refused = cx.in_keeper(keeper, |cx| {
             let before = cx.world().author_steps();
             let done = scene_files::edit_open(cx, edit, applied);
             if cx.world().author_steps() != before {
@@ -269,16 +291,22 @@ impl Through {
             }
             done.err()
         });
-        let error = refused.flatten()?;
+        let error = refused?;
         // Entities code spawned as the copy played, such as a round's, belong only to the copy.
-        let why = if error.code() == gg_world::codes::ECS_NO_ENTITY {
-            ", as the entity is the playing copy's alone, such as one its code spawned"
-        } else {
-            ""
+        // A kept scene never ticks, so its cells' entities are the copy's alone too.
+        let why = match keeper {
+            _ if error.code() != gg_world::codes::ECS_NO_ENTITY => "",
+            Keeper::Edited => {
+                ", as the entity is the playing copy's alone, such as one its code spawned"
+            }
+            Keeper::Kept(_) => {
+                ", as the entity is the playing copy's alone, such as one its code spawned or a \
+                 cell's file holds: open the scene to edit its cells"
+            }
         };
         let message = format!(
-            "the playing copy took an edit of {author}'s that the world as edited refuses{why}: a \
-             stop brings that world back without it, and a scene save leaves it out. {error:#}"
+            "the playing copy took an edit of {author}'s that the scene as edited refuses{why}: a \
+             stop leaves that scene without it, and a scene save leaves it out. {error:#}"
         );
         warn!(
             code = codes::PLAY_NOT_KEPT.as_str(),
@@ -296,24 +324,23 @@ fn log_of<'a>(cx: &'a Context, author: &str) -> Option<&'a Log> {
     logs.find(|(name, _)| *name == author).map(|(_, log)| log)
 }
 
-/// Whether `author`'s log in the world as edited would undo, or else redo, an edit of `operations`.
-fn steps(cx: &Context, author: &str, undo: bool, operations: &[Operation]) -> bool {
-    let edited = cx.dev.edited.as_ref().expect("a copy plays");
-    let mut logs = edited.authors.logs(&edited.world);
+/// Whether `author`'s log in `keeper`'s world would undo, or else redo, an edit of `operations`.
+fn steps(cx: &Context, keeper: Keeper, author: &str, undo: bool, operations: &[Operation]) -> bool {
+    let mut logs = cx.kept_authors(keeper).logs(cx.kept_world(keeper));
     let log = logs.find(|(name, _)| *name == author).map(|(_, log)| log);
     log.and_then(if undo { Log::undoable } else { Log::redoable }) == Some(operations)
 }
 
-/// Drops the edit that `author`'s undo, or else redo, would step from the log of the world as
-/// edited too, if that world also refuses it, such as for a type the game no longer has. So the
-/// two logs go on stepping alike.
-fn drop_refused(cx: &mut Context, author: String, undo: bool, force: bool) {
+/// Drops the edit that `author`'s undo, or else redo, would step from the log of `keeper`'s world
+/// too, if that world also refuses it, such as for a type the game no longer has. So the two logs
+/// go on stepping alike.
+fn drop_refused(cx: &mut Context, keeper: Keeper, author: String, undo: bool, force: bool) {
     let step = if undo {
         Edit::Undo { author, force }
     } else {
         Edit::Redo { author, force }
     };
-    cx.in_edited(|cx| {
+    cx.in_keeper(keeper, |cx| {
         let mut world = cx.world().clone();
         let (from, to) = (cx.world().serial(), world.serial());
         let mut authors = cx.scene.authors.copied(from, to);

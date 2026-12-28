@@ -319,6 +319,13 @@ impl World {
         self.stream.state()
     }
 
+    /// Goes on from where `other`'s ID stream is, so this world draws none of the IDs it drew.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn draw_ids_after(&mut self, other: &World) {
+        self.stream = other.stream;
+    }
+
     /// How diagnostics name `entity`: by its ID while alive, by its handle once not.
     pub(super) fn name_of(&self, entity: Entity) -> Named {
         match self.id(entity) {

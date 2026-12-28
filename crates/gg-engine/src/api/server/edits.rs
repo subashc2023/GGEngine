@@ -22,17 +22,22 @@ use crate::{Context, Entity, EntityId, Font, Model, Prefab, Texture, World};
 
 /// The request of an edit or patch offered to a lockstep session. The request's answer reads it.
 pub(super) enum Offer {
-    /// An `apply`, with the world as edited's refusal of what the playing copy took, if any.
+    /// An `apply`, with the other scene that keeps it, or the scene as edited's refusal of what the
+    /// playing copy took, if any.
     Apply {
         change: Option<Box<gg_api::Change>>,
         author: String,
         operation: Option<String>,
         count: usize,
         play: bool,
+        kept_in: Option<String>,
         not_kept: Option<Failure>,
     },
+    /// An `undo` or a `redo`, with what the playing copy's step did to the scene as edited.
     Step {
         author: String,
+        kept_in: Option<String>,
+        not_kept: Option<Failure>,
     },
     Patch,
     /// A save as a prefab link: its path from the asset root, and its name.
@@ -75,6 +80,7 @@ impl Api {
                     operation,
                     count,
                     play,
+                    kept_in,
                     not_kept,
                 },
                 Ok(Done::Applied(made)),
@@ -101,14 +107,24 @@ impl Api {
                     entities: made.iter().map(EntityId::to_string).collect(),
                     pid: edit.map(|_| std::process::id()),
                     edit,
+                    kept_in,
                     not_kept,
                 });
             }
-            (Offer::Step { author }, Ok(Done::Stepped(stepped))) => {
+            (
+                Offer::Step {
+                    author,
+                    kept_in,
+                    not_kept,
+                },
+                Ok(Done::Stepped(stepped)),
+            ) => {
                 let edit = stepped.map(|step| gg_api::Edit {
                     author,
                     operations: words(&step.operations),
                     changed: step.changed,
+                    kept_in,
+                    not_kept,
                 });
                 reply.result(&edit);
             }
@@ -165,7 +181,7 @@ pub(super) fn save_prefab(
 /// Local offers apply on this thread before another tick, reload or request. Networked games
 /// would have to check at the tick that commits the edit.
 pub(super) fn check_expected(
-    cx: &Context,
+    cx: &mut Context,
     stack: &Stack,
     asked: &mut gg_api::Apply,
 ) -> Result<(), Failure> {
@@ -223,13 +239,11 @@ pub(super) fn check_expected(
         Ok(())
     };
     check(cx.world(), "the current world", &expect.value)?;
-    if let Some(edited) = &cx.dev.edited {
+    if cx.dev.edited.is_some() {
         if !asked.play {
-            if edited.world.scene_changes() != cx.world().scene_changes() {
-                return Err(stale("the playing copy has changed scene".to_owned()));
-            }
+            let keeper = cx.keeper().map_err(|error| stale(format!("{error:#}")))?;
             let value = expect.authored.as_ref().unwrap_or(&expect.value);
-            check(&edited.world, "the world as edited", value)?;
+            check(cx.kept_world(keeper), "the scene as edited", value)?;
         }
     } else if asked.play || expect.authored.is_some() {
         return Err(stale("this edit requires a playing copy".to_owned()));

@@ -2135,7 +2135,7 @@ fn a_guarded_set_checks_both_worlds_before_editing_either() {
         let stale = set(20, json!({"value": 12}), false);
         let refused = client.call("apply", stale).expect_err("authored differs");
         assert_eq!(refused.code, "api.stale_value");
-        assert!(refused.message.contains("world as edited"));
+        assert!(refused.message.contains("scene as edited"));
         let mut keep = set(12, json!({"value": 12, "authored": 14}), false);
         keep["operations"][0]["set"]["id"] = json!("Hero");
         let kept = client.call_as::<Applied>("apply", keep).expect("kept");
@@ -2474,6 +2474,8 @@ fn clients_apply_edits_and_each_undoes_its_own() {
     let create = gg_api::Edit {
         author: "test".to_owned(),
         operations: words(&[&format!("create {kid}")]),
+        kept_in: None,
+        not_kept: None,
         changed: Vec::new(),
     };
     assert_eq!(edited.undone.as_ref(), Some(&create));
@@ -3090,6 +3092,104 @@ fn a_client_saves_opens_and_empties_the_open_scene() {
     assert_eq!((named(&emptied), emptied.entities), ((None, false), 0));
     assert_eq!(refused, ["scene.untitled", "scene.bad_path", "scene.file"]);
     assert!(scenes_dir.join("copy.ron").is_file());
+}
+
+/// A client's edits of a level that the playing game went on to are kept as the level's.
+///
+/// Every answer says so: the edit's, a guarded one's, an undo's, `explain`'s, and the status's as
+/// the game plays, once it stops, and once the level is saved and opened.
+#[test]
+fn a_client_edits_the_level_a_game_went_on_to() {
+    let (mut api, session) = started("Api Level");
+    let dir = Scratch::new("api-level");
+    scenes::project(&dir.0, 1);
+    let level = "(entities: {\"00000000000a5001\": (Transform: ())})\n";
+    let file = dir.0.join("scenes/level.ron");
+    scenes::save(&file, level, 0);
+    let png =
+        crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
+    fs::write(dir.0.join("stone.png"), png).expect("a PNG");
+    let mut cx = scenes::started(&dir.0);
+    let mut stack = Stack::default();
+    stack.play(&mut cx, 0);
+    // As its ticks do.
+    cx.world_mut().change_scene("scenes/level.ron");
+    cx.change_asked_scene();
+    cx.confirm_scene();
+    let client = move |mut client: Client| {
+        let level = Some("scenes/level.ron".to_owned());
+        let playing: Status = client.call_as("status", ()).expect("a status");
+        assert_eq!(
+            (&playing.playing_scene, playing.also_unsaved.len()),
+            (&level, 0)
+        );
+        let set = |x: f64, expect: Option<Value>| {
+            let mut asked = json!({"operations": [{"set": {"id": "00000000000a5001",
+                "component": "Transform", "path": "translation.x", "value": x}}]});
+            if let Some(expect) = expect {
+                asked["expect"] = expect;
+            }
+            asked
+        };
+        let applied: Applied = client.call_as("apply", set(4.0, None)).expect("set");
+        assert_eq!((&applied.kept_in, &applied.not_kept), (&level, &None));
+        let expect = json!({"value": 4.0, "authored": 4.0});
+        let applied: Applied = client
+            .call_as("apply", set(5.0, Some(expect)))
+            .expect("set");
+        assert_eq!(applied.kept_in, level);
+        let undone: Option<gg_api::Edit> = client.call_as("undo", ()).expect("undone");
+        let undone = undone.expect("an edit");
+        assert_eq!((undone.kept_in, undone.not_kept), (level.clone(), None));
+        client
+            .call_as::<Option<gg_api::Edit>>("redo", ())
+            .expect("redone");
+        // A texture that no scene names loads for both.
+        let sprite = json!({"operations": [{"add": {"id": "00000000000a5001",
+            "component": "Sprite", "value": {"texture": "stone.png"}}}]});
+        let applied: Applied = client.call_as("apply", sprite).expect("added");
+        assert_eq!((&applied.kept_in, &applied.not_kept), (&level, &None));
+        // Neither an edit of only the copy nor its undo is kept.
+        let mut alone = set(9.0, None);
+        alone["play"] = json!(true);
+        let applied: Applied = client.call_as("apply", alone).expect("set");
+        assert_eq!((applied.kept_in, applied.not_kept), (None, None));
+        let undone: Option<gg_api::Edit> = client.call_as("undo", ()).expect("undone");
+        assert_eq!(undone.expect("an edit").kept_in, None);
+        let field = json!({"id": "00000000000a5001", "component": "Transform",
+            "path": "translation.x"});
+        let told: gg_api::Explanation = client.call_as("explain", field).expect("explained");
+        assert_eq!((told.live, told.authored), (json!(5.0), Some(json!(5.0))));
+
+        let main = Some("scenes/main.ron".to_owned());
+        let stopped: Status = client.call_as("stop", ()).expect("stopped");
+        assert_eq!(
+            (&stopped.scene, stopped.unsaved, &stopped.playing_scene),
+            (&main, false, &None)
+        );
+        assert_eq!(stopped.also_unsaved, ["scenes/level.ron"]);
+        let saved: Status = client
+            .call_as("scene", json!({"action": "save"}))
+            .expect("saved");
+        assert!(saved.scene == main && saved.also_unsaved.is_empty());
+        let open = json!({"action": "open", "path": "scenes/level.ron"});
+        let opened: Status = client.call_as("scene", open).expect("opened");
+        assert_eq!((opened.scene, opened.unsaved), (level, false));
+        opened.entities
+    };
+    let mut stepper = Stepper::default();
+    let entities = serving(
+        &mut api,
+        &mut cx,
+        &mut stack,
+        &mut stepper,
+        session,
+        client,
+        |_, _, _| {},
+    );
+    assert_eq!(entities, 1);
+    let text = fs::read_to_string(&file).expect("read");
+    assert!(text.contains("5.0") && text.contains("stone.png"), "{text}");
 }
 
 /// `scene`'s `new` while a copy plays stops the copy, empties the scene and plays a copy of that.

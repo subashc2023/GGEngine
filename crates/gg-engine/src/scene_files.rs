@@ -207,7 +207,7 @@ impl ScenesDev {
 
 #[cfg(feature = "dev")]
 #[derive(Default)]
-struct OpenTracker {
+pub(crate) struct OpenTracker {
     file_text: Option<Arc<str>>,
     baseline: Option<gg_world::SceneBaseline>,
     types_rev: u64,
@@ -320,7 +320,7 @@ impl SceneFiles {
     }
 }
 
-fn cache(cached: &mut Vec<SceneFile>, file: SceneFile) {
+pub(crate) fn cache(cached: &mut Vec<SceneFile>, file: SceneFile) {
     match cached.iter_mut().find(|kept| kept.author == file.author) {
         #[cfg(feature = "dev")]
         Some(kept) => {
@@ -591,7 +591,7 @@ mod watch {
     use crate::codes;
     use crate::ecs::SceneEdit;
     use crate::edits::{Done, Edit};
-    use crate::layer::Stack;
+    use crate::layer::{Keeper, Stack};
     use crate::{Context, EntityId, World};
 
     impl Context {
@@ -599,6 +599,7 @@ mod watch {
         // can have different files loaded.
         fn scene_loaded(&self, author: &str) -> bool {
             let held = self.dev.edited.iter().flat_map(|edited| &edited.scenes);
+            let held = held.chain(self.dev.kept.iter().map(|kept| kept.file()));
             self.scene
                 .scenes
                 .files
@@ -698,8 +699,10 @@ mod watch {
                 && reload.error.as_deref() == Some(gg_world::codes::SCENE_FILE.as_str())
         });
         let scenes = &mut cx.scene.scenes;
+        // A kept scene may have refused a text that the cached file took, as before a rebuild.
+        let kept = cx.dev.kept.iter_mut().map(|kept| kept.file_mut());
         let mut changed = false;
-        for file in scenes.files.iter_mut().chain(&mut scenes.cached) {
+        for file in (scenes.files.iter_mut().chain(&mut scenes.cached)).chain(kept) {
             if file.author == author
                 && (**file.last_read() != *text || (recovered && file.dev.read.is_some()))
             {
@@ -752,6 +755,8 @@ mod watch {
     /// applies like a file in the world. Its roots are given `Streamed` in both texts, as the
     /// cell's load gives them.
     ///
+    /// A kept scene ([`KeptScene`](crate::layer::KeptScene)) takes its file's save too.
+    ///
     /// Fails with `scene.not_watched` for an author no scene file has, and as [`apply`] does.
     pub(crate) fn apply_save(
         cx: &mut Context,
@@ -760,8 +765,23 @@ mod watch {
         text: String,
     ) -> Result<Done> {
         let pass = cx.dev.edited.is_some().then(|| text.clone());
+        let kept = (cx.dev.kept.iter()).position(|kept| kept.name() == author);
+        let kept = kept.map(|at| (at, text.clone()));
+        let shown = (cx.scene.scenes.files.iter()).any(|file| file.author == author);
+        if kept.is_some() {
+            // Loaded with every world in its place, so each shares what the text names.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a text that doesn't load is refused below"
+            )]
+            let _ = cx.load_scene_assets(&text);
+        }
         let applied = apply_file(cx, edit, author, text);
         let held = pass.map(|text| pass_save(cx, author, text, applied.is_ok()));
+        let held = match kept {
+            Some((at, text)) => Some(keep_save(cx, at, text, shown.then_some(applied.is_ok()))),
+            None => held,
+        };
         let authored = held.as_ref().map_or(applied.is_ok(), Result::is_ok);
         if applied.is_ok() || authored {
             cx.dev.advance_edit(authored);
@@ -843,16 +863,43 @@ mod watch {
             && took
             && error.code() != codes::SCENE_NOT_WATCHED
         {
-            warn!(
-                code = codes::PLAY_NOT_KEPT.as_str(),
-                author,
-                refused = error.code().as_str(),
-                "the world as edited refuses the save of {author} the playing copy took, so a stop \
-                 brings that world back without it, and a scene save is refused until the file \
-                 applies there: {error:#}"
-            );
+            warn_refused(author, error);
         }
         held
+    }
+
+    /// Applies the save of the kept scene at `at`'s file, now `text`, to that scene.
+    ///
+    /// `shown` is whether the context's world took the save, if it shows the scene. Its log then
+    /// stands for both. It warns `play.not_kept` where only the kept scene refuses the save.
+    fn keep_save(cx: &mut Context, at: usize, text: String, shown: Option<bool>) -> Result<Done> {
+        let author = cx.dev.kept[at].name().to_owned();
+        let apply = |cx: &mut Context| {
+            let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
+            apply_file(cx, edit, &author, text)
+        };
+        let Some(took) = shown else {
+            return cx.in_kept(at, apply);
+        };
+        let kept = cx.in_keeper(Keeper::Kept(at), apply);
+        if let Err(error) = &kept
+            && took
+        {
+            warn_refused(&author, error);
+        }
+        kept
+    }
+
+    /// Warns that only the playing copy took the save of `author`'s scene file.
+    fn warn_refused(author: &str, error: &Error) {
+        warn!(
+            code = codes::PLAY_NOT_KEPT.as_str(),
+            author,
+            refused = error.code().as_str(),
+            "the scene as edited refuses the save of {author} the playing copy took, so a stop \
+             leaves that scene without it, and a scene save is refused until the file applies \
+             there: {error:#}"
+        );
     }
 
     /// Applies the edit from `file`'s text to `text`, its text now, through `edit`, as
@@ -1057,7 +1104,10 @@ mod open_scene {
     use crate::codes;
     use crate::ecs::Operation;
     use crate::ecs::{SceneEdit, text_digest};
-    use crate::layer::Stack;
+    #[cfg(doc)]
+    use crate::layer::KeptScene;
+    use crate::layer::{Keeper, Stack};
+    use crate::snapshot::{MOST_BYTES, SavedWorld};
     use crate::{Context, Entity, EntityId, World};
     use crate::{package, perf};
 
@@ -1125,6 +1175,11 @@ mod open_scene {
         folders.any(|folder| found.starts_with(folder))
     }
 
+    /// Whether a scene save may write `path`: whether it's in one of the project's scenes folders.
+    pub(crate) fn in_scenes_folders(cx: &Context, path: &Path) -> bool {
+        in_folders(&cx.dev.folders, &super::canonical(path))
+    }
+
     /// The refusal of `path`, which isn't in one of the project's scenes folders, `folders` under
     /// asset root `root`: `scene.bad_path`.
     fn outside_folders(root: Option<&Path>, folders: &[PathBuf], path: &Path) -> Error {
@@ -1153,6 +1208,15 @@ mod open_scene {
     pub(crate) fn open_file(cx: &Context) -> Option<&SceneFile> {
         let (_, files, open) = as_edited(cx);
         file_of(files, open)
+    }
+
+    /// The text as last applied of the scene that keeps edits of the playing copy, or else of the
+    /// open scene.
+    pub(crate) fn edited_file(cx: &Context) -> Option<&SceneFile> {
+        match cx.keeper_made() {
+            Some(Keeper::Kept(at)) => Some(cx.dev.kept[at].file()),
+            _ => open_file(cx),
+        }
     }
 
     /// The edited world, its scene files and open scene.
@@ -1197,7 +1261,7 @@ mod open_scene {
     }
 
     /// The live entities of [`claimed`]'s IDs, in ID order.
-    pub(super) fn owned(world: &World, files: &[SceneFile], open: &Open) -> Vec<Entity> {
+    pub(crate) fn owned(world: &World, files: &[SceneFile], open: &Open) -> Vec<Entity> {
         let ids = claimed(files, open).into_iter();
         ids.filter_map(|id| world.entity(id)).collect()
     }
@@ -1416,7 +1480,100 @@ mod open_scene {
         }
     }
 
-    /// Saves the edited world's open scene (the tool API's `scene save`).
+    /// Saves every scene with unsaved edits (the tool API's `scene save`): the open scene and those
+    /// kept as a copy played them ([`KeptScene`]).
+    ///
+    /// The open scene is saved ([`save_open`]) where it has unsaved edits, where `to` or `sent`
+    /// asks for it, and where no kept scene has any. So a save of another scene's edits alone
+    /// doesn't rewrite its file.
+    ///
+    /// Each kept scene goes to its own file. Its entities that stream go there too, because it
+    /// holds none of its cells. A `sent` save writes the open scene alone.
+    ///
+    /// Fails, changing nothing:
+    ///
+    /// - when `save_open` fails;
+    /// - with `scene.watched` for a `to` that is a kept scene's file with unsaved edits;
+    /// - with `scene.bad_path`, `scene.changed` or `scene.file` for a kept scene's file, as
+    ///   `save_open` refuses the open scene's;
+    /// - when [`World::save_entities`] fails for a kept scene.
+    ///
+    /// A kept scene's file that can't be written fails after the scenes before it are saved. The
+    /// others keep their unsaved edits.
+    pub(crate) fn save(cx: &mut Context, to: Option<(PathBuf, String)>, sent: bool) -> Result<()> {
+        let mut over = None;
+        if let Some((path, _)) = &to
+            && let Some(at) = (cx.dev.kept.iter()).position(|k| same_file(path, &k.file().path))
+        {
+            if cx.dev.kept[at].unsaved() {
+                let message = format!(
+                    "{} has unsaved edits of its own, made as the game played it, which the open \
+                     scene saved there would lose: a save without a path writes them",
+                    path.display()
+                );
+                return Err(Error::new(codes::SCENE_WATCHED, message));
+            }
+            over = Some(at);
+        }
+        let mut saves = Vec::new();
+        for (at, kept) in cx.dev.kept.iter_mut().enumerate().filter(|_| !sent) {
+            if !kept.unsaved() {
+                continue;
+            }
+            let file = kept.file();
+            let folders = &cx.dev.folders;
+            if !in_folders(folders, &super::canonical(&file.path)) {
+                let root = cx.project.root.as_deref();
+                return Err(outside_folders(root, folders, &file.path));
+            }
+            crate::ecs::check_scene_save(&file.path)?;
+            unchanged(&file.path, &file.text)?;
+            let owned = owned(&kept.world, std::slice::from_ref(kept.file()), &kept.open);
+            saves.push((at, kept.world.save_entities_noting(&owned)?));
+        }
+        if to.is_some() || sent || saves.is_empty() || unsaved(cx, cx.dev.sim.tick) {
+            save_open(cx, to, sent)?;
+        }
+        for (at, (text, gone)) in saves {
+            let kept = &mut cx.dev.kept[at];
+            let file = kept.file();
+            let saved = SceneFile::new(file.path.clone(), file.author.clone(), text);
+            crate::ecs::write_scenes(&saved.path, &saved.text, std::iter::empty())?;
+            for gone in gone {
+                let (component, saved_as) = (&*gone.component, gone.saved_as());
+                warn_gone(&saved.path, gone.entity, component, gone.to, saved_as);
+            }
+            let entities = World::scene_ids(&saved.text).map_or(0, |ids| ids.len());
+            info!(
+                code = codes::SCENE_SAVED.as_str(),
+                path = %saved.path.display(),
+                entities,
+                cells = 0,
+                "Saved a scene edited as the game played to its file"
+            );
+            let files = std::slice::from_ref(file);
+            let mut gone = claimed(files, &kept.open);
+            gone.retain(|&id| kept.world.entity(id).is_none());
+            kept.saved(saved.clone(), gone);
+            // The copy may play it, and scene changes read its text.
+            if let Some(file) =
+                (cx.scene.scenes.files.iter_mut()).find(|file| file.author == saved.author)
+            {
+                file.clone_from(&saved);
+            }
+            if let Some(edited) = &mut cx.dev.edited {
+                super::cache(&mut edited.cached, saved.clone());
+            }
+            cx.scene.scenes.cache(saved);
+            cx.scene.scenes.changed();
+        }
+        if let Some(over) = over {
+            cx.dev.kept.remove(over);
+        }
+        Ok(())
+    }
+
+    /// Saves the edited world's open scene.
     ///
     /// It saves to `to`, a path and author from [`resolve`], or else to the scene's own file. `to`
     /// replaces the scene's file, which is then unwatched. It writes exactly the entities the
@@ -1453,7 +1610,7 @@ mod open_scene {
     /// applied would part from its joiner's, and the next save of the file would apply
     /// differently on each. Such a save goes only to the open scene's own file, because another
     /// file isn't watched. It is refused with `scene.watched` otherwise.
-    pub(crate) fn save(cx: &mut Context, to: Option<(PathBuf, String)>, sent: bool) -> Result<()> {
+    fn save_open(cx: &mut Context, to: Option<(PathBuf, String)>, sent: bool) -> Result<()> {
         let _zone = gg_core::zone!();
         let cached = cached_as_edited(cx);
         let (world, files, open) = as_edited(cx);
@@ -1505,16 +1662,12 @@ mod open_scene {
             .map(|(_, file)| (file.path.as_path(), &*file.text));
         crate::ecs::write_scenes(&path, &text, changes)?;
         for gone in gone {
-            let (entity, component, to) = (gone.entity, &gone.component, gone.to);
-            warn!(
-                code = gg_world::codes::SCENE_GONE_REFERENCE.as_str(),
-                path = %path.display(),
-                %entity,
-                component,
-                "{}: entity {entity}'s `{component}` refers to entity {to}, which was despawned, \
-                 so the file {}",
-                path.display(),
-                gone.saved_as()
+            warn_gone(
+                &path,
+                gone.entity,
+                &gone.component,
+                gone.to,
+                gone.saved_as(),
             );
         }
         if sent {
@@ -1540,7 +1693,10 @@ mod open_scene {
                 follow(&mut edited.scenes, &mut edited.open, old, &saved);
                 edited.open.made = made;
                 edited.open.edited = false;
-                follow(&mut scenes.files, &mut scenes.open, old, &saved);
+                // A copy that plays another scene holds nothing of this one.
+                if scenes.open.author.as_deref() == old {
+                    follow(&mut scenes.files, &mut scenes.open, old, &saved);
+                }
                 for file in written() {
                     super::cache(&mut edited.cached, file.clone());
                 }
@@ -1582,6 +1738,19 @@ mod open_scene {
         Ok(())
     }
 
+    /// Warns that a save to `path` left out a reference, to `to`, an entity gone.
+    fn warn_gone(path: &Path, entity: EntityId, component: &str, to: Entity, saved_as: &str) {
+        warn!(
+            code = gg_world::codes::SCENE_GONE_REFERENCE.as_str(),
+            path = %path.display(),
+            %entity,
+            component,
+            "{}: entity {entity}'s `{component}` refers to entity {to}, which was despawned, so \
+             the file {saved_as}",
+            path.display()
+        );
+    }
+
     /// Has `files` and `open` hold `saved`, the open scene's file as just saved.
     ///
     /// `saved` replaces the file whose author is `old`, or goes after the others if there's none.
@@ -1609,7 +1778,7 @@ mod open_scene {
     }
 
     /// Refuses `scene new` and `scene open` while the open scene has unsaved edits, unless
-    /// `discard`.
+    /// `discard`. Both leave the kept scenes ([`KeptScene`]) and their unsaved edits.
     ///
     /// [`unsaved`] finds the edits, at `ticks` unless a copy plays.
     ///
@@ -1657,6 +1826,8 @@ mod open_scene {
         path: PathBuf,
         author: String,
         text: String,
+        /// The kept scene's file, open scene and undo history, where `text` is one's as edited.
+        kept: Option<(SceneFile, Open, Option<SavedWorld>)>,
         started: Instant,
     }
 
@@ -1664,7 +1835,8 @@ mod open_scene {
     /// before anything changes.
     ///
     /// `file` is a path and author from [`resolve`]. The edited world is at `ticks` unless a copy
-    /// plays.
+    /// plays. A kept scene ([`KeptScene`]) opens as edited, whether `discard` or not, because
+    /// `discard` is for the open scene's edits.
     ///
     /// Fails:
     ///
@@ -1693,7 +1865,18 @@ mod open_scene {
         if let Some(other) = others.find(|other| same_file(&path, &other.path)) {
             return Err(watched(other));
         }
-        let text = crate::ecs::read_scene(&path)?;
+        let kept = cx.dev.kept.iter().find(|kept| kept.name() == author);
+        let (text, kept) = match kept {
+            Some(kept) => {
+                let kept_as = (
+                    kept.file().clone(),
+                    kept.open.clone(),
+                    kept.history(MOST_BYTES),
+                );
+                (kept.text()?, Some(kept_as))
+            }
+            None => (crate::ecs::read_scene(&path)?, None),
+        };
         // Load what it names first, as a scene's load does.
         #[expect(
             clippy::let_underscore_must_use,
@@ -1722,6 +1905,7 @@ mod open_scene {
             path,
             author,
             text,
+            kept,
             started,
         })
     }
@@ -1733,7 +1917,8 @@ mod open_scene {
     /// the file's entities ([`World::scene_edit`]) once the deleted ones are gone. Like `new`, it
     /// empties the cells and starts every author's edits afresh ([`Stack::rewrite`]). The file
     /// becomes the open scene's, watched from the next look, and the old file is unwatched. The
-    /// open scene's own file opens again as on disk, reverting the scene. Cells come in from their
+    /// open scene's own file opens again as on disk, reverting the scene. A kept scene opens as
+    /// edited, unsaved, with its authors' history, and is kept no more. Cells come in from their
     /// files as [`Context::stream_stopped`] does. Logs `scene.opened`, with the time since the
     /// check, asset loads included.
     ///
@@ -1744,6 +1929,7 @@ mod open_scene {
             path,
             author,
             text,
+            kept,
             started,
         } = opening;
         let (scenes, world) = (&cx.scene.scenes, cx.world());
@@ -1774,10 +1960,23 @@ mod open_scene {
         cx.empty_cells();
         close(cx);
         let entities = World::scene_ids(&text).map_or(0, |ids| ids.len());
-        let file = SceneFile::new(path.clone(), author.clone(), text);
+        let file = match kept {
+            Some((file, open, history)) => {
+                cx.dev.kept.retain(|kept| kept.name() != author);
+                let gone = |id: &EntityId| cx.world().entity(*id).is_none();
+                let made = open.made.into_iter().filter(|id| !gone(id)).collect();
+                cx.scene.scenes.open = Open { made, ..open };
+                if let Some(history) = history {
+                    cx.take_history(history, &author);
+                }
+                file
+            }
+            None => SceneFile::new(path.clone(), author.clone(), text),
+        };
         cx.scene.scenes.cache(file.clone());
         cx.scene.scenes.loaded(file);
         cx.scene.scenes.open.author = Some(author);
+        cx.scene.scenes.changed();
         info!(
             code = codes::SCENE_OPENED.as_str(),
             path = %path.display(),
@@ -1893,6 +2092,57 @@ mod open_scene {
         cx.scene.scenes.dev.unsaved = Some((ticks, unsaved));
         cx.scene.scenes.dev.unsaved_cells = cells;
         unsaved
+    }
+
+    /// The kept scenes with unsaved edits, by path from the asset root ([`KeptScene`]).
+    pub(crate) fn kept_unsaved(cx: &mut Context) -> Vec<String> {
+        let kept = cx.dev.kept.iter_mut();
+        let unsaved = kept.filter_map(|kept| kept.unsaved().then(|| kept.name().to_owned()));
+        unsaved.collect()
+    }
+
+    /// Scene `scene`'s text as its authors edited it, while a copy plays, if they did since it was
+    /// saved.
+    ///
+    /// `None` otherwise, and for a scene that can't be saved, having warned. Its cells' edits stay
+    /// out, because cells come in from their files' texts.
+    pub(crate) fn text_as_edited(cx: &mut Context, scene: &str) -> Option<String> {
+        let edited = cx.dev.edited.as_ref()?;
+        let text = if edited.open.author.as_deref() == Some(scene) {
+            // A save of its file clears the flag, and leaves the edits that the file lacks, undone
+            // ones too. What the layers' attach changed isn't an edit, and goes as it does in a
+            // shipped game.
+            let mut logs = edited.authors.logs(&edited.world);
+            let logged = logs.any(|(name, log)| {
+                name != scene && (log.undoable().is_some() || log.redoable().is_some())
+            });
+            if !edited.open.edited && !logged {
+                return None;
+            }
+            let (world, files, open) = as_edited(cx);
+            let made = made_for(cx, world);
+            let (mut owned, under) = held(world, files, (cached_as_edited(cx), made), open);
+            owned.retain(|entity| !under.contains(entity));
+            world.save_entities(&owned)
+        } else {
+            let kept = cx.dev.kept.iter_mut().find(|kept| kept.name() == scene)?;
+            if !kept.unsaved() {
+                return None;
+            }
+            kept.text()
+        };
+        match text {
+            Ok(text) => Some(text),
+            Err(error) => {
+                gg_core::log_warn!(
+                    error,
+                    scene,
+                    "{scene} plays as its file has it, without its unsaved edits, which don't \
+                     save: {error:#}"
+                );
+                None
+            }
+        }
     }
 
     /// The cells whose files a save would write, or is refused, in order, as [`unsaved`] finds
@@ -2227,6 +2477,16 @@ mod open_scene {
     }
 
     impl super::OpenTracker {
+        /// Whether a kept scene's `world` differs from its `file`: its cells never came in.
+        pub(crate) fn kept_unsaved(
+            &mut self,
+            world: &World,
+            file: &SceneFile,
+            open: &Open,
+        ) -> bool {
+            self.check(world, Some(file), open, None, world.take_change_tick())
+        }
+
         pub(super) fn check(
             &mut self,
             world: &World,
@@ -2502,8 +2762,8 @@ mod open_scene {
 
 #[cfg(feature = "dev")]
 pub(crate) use open_scene::{
-    check_open, check_unsaved, new, no_project, open, open_file, resolve, save, title, unsaved,
-    unsaved_cells,
+    check_open, check_unsaved, edited_file, in_scenes_folders, kept_unsaved, new, no_project, open,
+    owned, resolve, save, text_as_edited, title, unsaved, unsaved_cells,
 };
 
 #[cfg(all(test, feature = "dev"))]

@@ -538,6 +538,9 @@ a game built with another CARGO_TARGET_DIR is under that directory, which gg the
 - `unsaved`: whether the scene, as the world holds it now, differs from its file. A game playing
   from its start changes it as it ticks, so it's true once anything moves.
 - `edited`: whether authors edited it since it was saved or opened, which ticks never set.
+- `playing_scene`: the scene the game changed to as it played, where it isn't `scene`. Edits go to
+  it.
+- `also_unsaved`: the scenes other than `scene` with unsaved edits, made as the game played them.
 - `cells`: in a world of cells, how many are in, and how many out keep what they held.
 - `cursor_grabbed`: whether the game wants the cursor grabbed, so it looks about by `motion`.
 - `held`: what `input` holds down, as `KeyR` or `mouse left`, until an event lets go of it.
@@ -708,7 +711,8 @@ edit in `attach` (`gg.attach_changed`). The world's state, and the edits made to
 Each peer checks for unsaved edits at its final save, including edits made during the build.
 Use `gg scene save` to keep them. Only `--fresh --discard` skips the final save and check.
 Peers start afresh together. Fails with:
-- `scene.unsaved`, for `--fresh` without `--discard` while the open scene has unsaved edits;
+- `scene.unsaved`, for `--fresh` without `--discard` while the open scene, or one edited as the game
+  played it, has unsaved edits;
 - `api.ungranted`, under `--grant` without `patch`, or without `scene` for `--fresh --discard`;
 - `gg.build_failed` if the build or a final snapshot fails. The game runs on as it was.
 - `gg.crashed` or `gg.hung`, as `gg wait` does;
@@ -740,6 +744,12 @@ A game already playing is left as it is. A project's game under `gg run` starts 
 the world its layers' `attach` built. Edits and scene files' saves while a copy plays apply to both
 worlds; its ticks change the copy alone, as do `set --play` and `apply --play`. `undo` and `redo`
 in the copy step on into the edits made before the `play`, in both worlds.
+
+A game may change scene as it plays. Edits then go to the scene it plays, and are kept as that
+scene's unsaved edits: the answers' `kept_in` names it. The game shows them whenever it comes back
+to the scene. An undo of an edit made before the change is refused (`ops.scene_changed`) until
+`stop`. Three kinds of edits aren't kept: of what the game's code spawned, of a cell's entity in such
+a scene, and of a scene outside the project's scenes folders.
 ",
             },
             Help {
@@ -749,8 +759,9 @@ in the copy step on into the edits made before the `play`, in both worlds.
                 details: "\
 Only edits, scene files' saves, `scene open` and `scene new` change the world as edited. While a copy
 plays, `stop` brings the world as edited back, with the edits made meanwhile; what the copy's ticks
-did goes. `play` then plays it again from there, its first tick applying again what the layers
-queued for it, as their `attach` does. Recorded runs and lockstep peers refuse it.
+did goes. Edits of other scenes the copy played stay unsaved (`also_unsaved` in `gg status`).
+`play` then plays it again from there, its first tick applying again what the layers queued for it,
+as their `attach` does. Recorded runs and lockstep peers refuse it.
 ",
             },
             Help {
@@ -791,6 +802,12 @@ steps or holds in flight. A reload, lost subject or competing change can interru
 `open` and `new` are refused while the scene has unsaved edits (`scene.unsaved`), unless
 `--discard`. They start every author's edits afresh. A game playing a copy plays one of the new
 scene.
+
+Scenes edited as the game played them have unsaved edits too (`also_unsaved` in `gg status`):
+- `save` writes each to its own file. It leaves the open scene's file alone if only they have edits.
+- `open` of one shows it as edited, still unsaved, and `undo` steps its edits.
+- `--discard` drops the open scene's edits alone. To drop another's, open it, then open it again
+  with `--discard`.
 ",
             },
             Help {
@@ -1384,8 +1401,9 @@ shows it, a field left out taking its default; `types` describes each type's fie
   to its prefab's.
 The answer's `pid` and `edit` identify a nonempty edit if a later `wait` reports a crash or hang.
 Prints the ticks, the IDs its creates and duplicates spawned and, without `--play`, a `note`
-whether the world as edited keeps the edit. It doesn't where it refused what the playing copy took,
-as an edit of an entity the copy's code spawned: `not_kept` then says why. A kinematic platform:
+whether the scene as edited keeps the edit. It doesn't where it refused what the playing copy took,
+as an edit of an entity the copy's code spawned: `not_kept` then says why. `kept_in` names the scene
+that keeps it once the game has changed scene (`gg help play`). A kinematic platform:
   gg apply '[{\"create\":{\"components\":{\"Name\":\"Lift\",
     \"Transform\":{\"translation\":[5,1,0],\"scale\":[3,0.5,1]},
     \"RigidBody2D\":{\"body_type\":\"Kinematic\"},\"BoxCollider2D\":{}}}}]'
@@ -1405,7 +1423,7 @@ copy plays, it's any edit. Fails with `api.stopped` while the game is stopped.
 Writes the prefab and its ID file at PATH, in a folder under the asset root that its scan reaches,
 made if missing, or in `prefabs` named after the entity, writing over nothing; and links ENTITY to
 it as one edit, which `undo` unlinks, leaving the file. Its entities keep their IDs. While a copy
-plays, it saves them as the world as edited has them. Prints the prefab's path and name. ENTITY is
+plays, it saves them as its scene as edited has them. Prints the prefab's path and name. ENTITY is
 an ID or a name, as `entity` takes it. The run that saves it has it loaded; a run started afresh has
 it only where code loads it (`Context::add_prefab`) or a scene names it, as a script's spawn needs.
 ",
@@ -1449,6 +1467,8 @@ undo. `gg edits` lists authors, including scene files by path and the game's Ins
 `inspector`. An undo that would change what another author set since is refused and
 kept (`ops.overwrites`), naming them: undo theirs first, or `--force` it over theirs. What the
 game's ticks changed refuses nothing.
+While a copy plays, `not_kept` says that only the copy took the step, and `kept_in` names the scene
+that took it, where that isn't the open scene. Once stopped, undo a scene's edits by opening it.
 Local restarts keep each author's undo and redo, deletions too. The answer's `changed` says what
 came back otherwise than it was taken, such as without a component the code no longer has. An
 edit the restart couldn't keep fails (`ops.lost`) and is dropped, and those before it stay.
@@ -1467,7 +1487,8 @@ Damaged histories and those over 8 MiB in total are dropped. `snapshot.changed` 
                 summary: "Each author's edits, or NAME's: those to undo and those to redo",
                 details: "\
 The last N (20) of each, those `undo` and `redo` step first; `done_more` and `undone_more` count
-the rest. A log keeps an author's last 1,000 edits.
+the rest. A log keeps an author's last 1,000 edits. Once stopped, it lists the open scene's edits:
+those of another scene in `also_unsaved` (`gg help status`) come back as it opens.
 ",
             },
             Help {

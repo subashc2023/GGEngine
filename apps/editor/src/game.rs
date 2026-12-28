@@ -364,6 +364,10 @@ struct Game {
     /// no game serves, because `gg run` restarts the game.
     scene: Option<String>,
     unsaved: bool,
+    /// The other scenes with unsaved edits, made as the game played them.
+    ///
+    /// A save writes them and a close loses them. New and Open leave them.
+    also_unsaved: Vec<String>,
     scene_generation: Option<u64>,
     /// The last reload's diagnostic if it left this scene's prior values in use.
     reload_error: Option<String>,
@@ -485,6 +489,7 @@ impl Game {
             served: false,
             scene: None,
             unsaved: false,
+            also_unsaved: Vec::new(),
             scene_generation: None,
             reload_error: None,
             streams: false,
@@ -735,6 +740,10 @@ impl Layer for Game {
                     "{tip}\n[{code}] Reload failed. The last applied scene is still in use."
                 ),
                 None => tip,
+            };
+            let tip = match self.also_unsaved.is_empty() {
+                true => tip,
+                false => format!("{tip}\nAlso unsaved: {}", self.also_unsaved.join(", ")),
             };
             (scene, tip)
         });

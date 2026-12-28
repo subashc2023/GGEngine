@@ -315,8 +315,9 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "status",
         description: "The game's ticks, pause and stop state, frames, entities, view size, open \
-                      scene's file (`scene`) and whether it's `unsaved` or `edited`, and what \
-                      your `input` holds down (`held`).",
+                      scene's file (`scene`) and whether it's `unsaved` or `edited`, the other \
+                      scenes edited in play (`also_unsaved`), and what your `input` holds down \
+                      (`held`).",
         properties: || json!({}),
         required: &[],
     },
@@ -443,7 +444,8 @@ const TOOLS: &[Tool] = &[
         name: "scene",
         description: "Saves, opens or empties the open scene, the scene file `status` names, and \
                       answers the status. A save writes the world as edited, never the entities \
-                      the game's code made. `open` and `new` can't be undone.",
+                      the game's code made, and every other scene edited in play. `open` and \
+                      `new` can't be undone.",
         properties: || {
             json!({
                 "action": {

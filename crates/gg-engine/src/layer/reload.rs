@@ -326,6 +326,9 @@ impl Context {
             if let Some(edited) = &mut self.dev.edited {
                 edited.world.fit_model(model, &was);
             }
+            for kept in &mut self.dev.kept {
+                kept.world.fit_model(model, &was);
+            }
             self.dev.advance_edit(true);
         }
         info!(
@@ -338,8 +341,8 @@ impl Context {
 
     /// Puts `text` in place of what `prefab` held, logging `Prefab reloaded`.
     ///
-    /// `text` is `prefab`'s file read again from `path`. Every instance, in the world and the
-    /// world as edited, takes what changed ([`World::refit_prefab`]).
+    /// `text` is `prefab`'s file read again from `path`. Every instance, in the world, the world as
+    /// edited and the kept scenes, takes what changed ([`World::refit_prefab`]).
     ///
     /// - Where the run is `recorded`, in a lockstep session or follows another, the prefab keeps
     ///   what it held, warning `asset.prefab_changed`.
@@ -378,13 +381,18 @@ impl Context {
         )]
         let _ = self.load_scene_assets(&text);
         let text: Arc<str> = text.into();
-        // Find each world's refits before either takes them, so both take the text or neither.
+        // Find each world's refits before any takes them, so all take the text or none.
         let refits = self.world.refits(prefab, &text).and_then(|refits| {
             let edited = self.dev.edited.as_ref();
             let edited = edited.map(|edited| edited.world.refits(prefab, &text));
-            Ok((refits, edited.transpose()?))
+            let kept = (self.dev.kept.iter()).map(|kept| kept.world.refits(prefab, &text));
+            Ok((
+                refits,
+                edited.transpose()?,
+                kept.collect::<Result<Vec<_>, _>>()?,
+            ))
         });
-        let (refits, edited_refits) = match refits {
+        let (refits, edited_refits, kept_refits) = match refits {
             Ok(refits) => refits,
             Err(error) => {
                 gg_core::log_warn!(
@@ -398,6 +406,9 @@ impl Context {
         self.world.refit_prefab(refits);
         if let (Some(edited), Some(refits)) = (&mut self.dev.edited, edited_refits) {
             edited.world.refit_prefab(refits);
+        }
+        for (kept, refits) in self.dev.kept.iter_mut().zip(kept_refits) {
+            kept.world.refit_prefab(refits);
         }
         self.add_assets(|assets| assets.set_prefab_text(prefab, text));
         self.dev.advance_edit(true);

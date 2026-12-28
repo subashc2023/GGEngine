@@ -8,6 +8,8 @@ mod display;
 mod folders;
 mod frame;
 mod here;
+#[cfg(feature = "dev")]
+mod kept;
 mod named;
 mod queued;
 mod ray;
@@ -29,6 +31,8 @@ pub(crate) use adds::cells_beside;
 #[cfg(all(test, feature = "dev"))]
 pub(crate) use adds::model_types;
 pub use folders::UiFolder;
+#[cfg(feature = "dev")]
+pub(crate) use kept::{Keeper, KeptScene};
 pub(crate) use queued::PLAYER_INPUT;
 #[cfg(feature = "dev")]
 pub(crate) use stack::Offered;
@@ -972,6 +976,10 @@ pub(crate) struct Dev {
     prefab_folders: Vec<folders::Added>,
     /// The world as edited, while a copy plays in its place ([`Stack::play`]).
     pub(crate) edited: Option<Edited>,
+    /// The other scenes authors edited as a copy played them, in the order first edited.
+    ///
+    /// None is the open scene. They outlive the copy.
+    pub(crate) kept: Vec<KeptScene>,
     /// The edits the game's own Inspectors made. The run applies them as a frame starts.
     pub(crate) authored: crate::edits::Authored,
     /// Another process's game's frames, as [`show_frame_times`](Context::show_frame_times) gave
@@ -1025,6 +1033,7 @@ impl Dev {
             sound_folders: Vec::new(),
             prefab_folders: Vec::new(),
             edited: None,
+            kept: Vec::new(),
             authored: crate::edits::Authored::default(),
             game_perf: None,
             window_size: [1280, 720],
