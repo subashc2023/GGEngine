@@ -134,8 +134,8 @@ pub use bounce_light::BounceLight;
 pub use circle::Circle;
 pub use color_grading::ColorGrading;
 pub use data::{
-    DEFAULT_UPLOAD_BUDGET, DrawCounts, Pixels, RenderData, Settings, Streaming, Tracing, Uploads,
-    Viewport,
+    DEFAULT_STAND_IN_AFTER, DEFAULT_UPLOAD_BUDGET, DrawCounts, Pixels, RenderData, Settings,
+    Streaming, Tracing, Uploads, Viewport,
 };
 pub use depth_of_field::{DepthOfField, TiltShift};
 pub use display::{ColorVision, DisplayOutput, Hdr, Tells};
@@ -973,9 +973,13 @@ impl Renderer {
     }
 
     /// What's still streaming after the last [`Renderer::render`]. Empty once every mesh and
-    /// texture added is drawable or removed. A test renders until then.
+    /// texture added is drawable or removed, and that render drew everything by its own shader. A
+    /// test renders until then.
     pub fn streaming(&self) -> Streaming {
-        self.passes.meshes.streaming()
+        Streaming {
+            pipelines: self.passes.meshes.asked(),
+            ..self.passes.meshes.streaming()
+        }
     }
 
     /// Whether the last [`Renderer::render`] took bounce light whose probes settle still.

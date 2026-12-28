@@ -58,6 +58,7 @@ pub(crate) fn settings(uploads: Option<UploadPath>) -> Settings<'static> {
         reflection_rays: None,
         upload_budget: DEFAULT_UPLOAD_BUDGET,
         shaders: &[],
+        stand_in_after: None,
         pipeline_cache: None,
         pipeline_cache_file: None,
         capture: None,

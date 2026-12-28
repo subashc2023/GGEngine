@@ -95,8 +95,8 @@ pub struct Capture {
 ///   the world as the last tick left it.
 ///
 /// A capture waits up to 10 s for a frame in which every texture and mesh added before it is on
-/// the GPU, rather than their stand-ins. Then it takes the next frame all the same, and
-/// `streaming` says so.
+/// the GPU, rather than their stand-ins, and up to 25 s while a material's shader compiles. Then it
+/// takes the next frame all the same, and `streaming` says so.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Captured {
     /// `None` exactly when [`Capture::at`] was given without a `path`.
@@ -113,9 +113,9 @@ pub struct Captured {
     pub pixel: Option<[u8; 4]>,
     pub ticks: u64,
     /// Whether textures or meshes were still decoding or streaming to the GPU in the frame it
-    /// shows.
+    /// shows, or a material's shader compiling.
     ///
-    /// That frame shows a stand-in for a texture, or nothing for a mesh.
+    /// That frame shows a stand-in for a texture or a shader, or nothing for a mesh.
     #[serde(default)]
     pub streaming: bool,
     /// How many paths each pixel had taken, where the view shows [`ViewMode::PathTraced`]: what
@@ -139,7 +139,7 @@ pub const MOST_FRAMES_BYTES: u64 = 1 << 30;
 /// `frame-0001.png`, `frame-0002.png` and on, over any files of those names there.
 ///
 /// The first is the frame after one comes back with nothing on its way to the GPU, as `capture`
-/// waits for, or after 10 s all the same. Each frame says whether it showed what was on its way.
+/// waits for, or after as long all the same. Each frame says whether it showed what was on its way.
 /// They show the view as shown, with the viewport's settings, or what `view_mode` says in place of
 /// its light. They come from frames not published to a view's memory.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -173,8 +173,8 @@ pub struct Framed {
 
 /// A frame `frames` captured.
 ///
-/// It has its PNG and size, the ticks run in it, whether textures or meshes were still on their way
-/// to the GPU ([`Captured::streaming`]), and its viewpoint.
+/// It has its PNG and size, the ticks run in it, whether textures, meshes or shaders were still on
+/// their way to the GPU ([`Captured::streaming`]), and its viewpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameShot {
     pub path: PathBuf,

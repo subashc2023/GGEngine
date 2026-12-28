@@ -20,11 +20,11 @@ use gg_core::math::Vec4;
 use gg_gpu::harness;
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, AutoExposure, Births, Blend, Bursts, Circle,
-    DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fog, Grid, GridLines, Line, Lod, Lods,
-    Material, MeshDraw, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, Panel, Particles,
-    PixelPick, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer,
-    Sampled, Sampler, Settings, Shaders, SkinVertex, SkyImage, Sprite, Texture, ViewCallback,
-    ViewMode, Viewpoint, Viewport, Wrap, codes,
+    Clearcoat, DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fog, Grid, GridLines, Line,
+    Lod, Lods, Material, MeshDraw, Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, Panel,
+    Particles, PixelPick, Pixels, Projection, Reflections, RenderData, RenderLight,
+    RenderLightKind, Renderer, Sampled, Sampler, Settings, Shaders, SkinVertex, SkyImage, Sprite,
+    Texture, ViewCallback, ViewMode, Viewpoint, Viewport, Wrap, codes,
 };
 
 use crate::support::*;
@@ -2989,6 +2989,111 @@ pub(crate) fn pipelines_made_at_the_start_draw_alike() {
     assert!(pixels.iter().any(|&pixel| pixel != pixels[0]), "drawn");
     let early = drawn(&["panel", "model", "model masked", "model blended"]);
     assert!(early == late, "the frames differ");
+}
+
+/// A renderer that waits for nothing draws a material with layers by the plain shader at first,
+/// saying that pipelines are on their way. Once they're made, it draws as one that waited for them.
+///
+/// The balls draw from the visibility buffer; by indices over their own depth, with holes, for which
+/// the opaque shader stands in too; and by indices as they blend.
+pub(crate) fn layers_draw_plain_until_their_pipelines_are_made() {
+    const SIZE: u32 = 64;
+    const LONGEST: Duration = Duration::from_secs(60);
+    let drawn = |stand_in_after: Duration| {
+        let settings = Settings {
+            stand_in_after: Some(stand_in_after),
+            ..settings(None)
+        };
+        let mut renderer =
+            Renderer::headless_on(&harness::instance(), &settings, SIZE, SIZE).expect("a renderer");
+        let mut stores = Stores::default();
+        stores.shaders.add_model_shaders();
+        stores.lights.push(sun(Vec3::new(0.0, -0.4, -1.0), None));
+        stores.sky = Some(SkyImage {
+            texture: sky_texture(&mut stores.textures, [64, 32], |_, _| [0.5; 3]),
+            luminance: 0.2,
+            rotation: 0.0,
+        });
+        // Its depth draws first, and it's too weak for its noise to show.
+        stores.ambient_occlusion = Some(AmbientOcclusion {
+            strength: 0.01,
+            ..AmbientOcclusion::default()
+        });
+        let texels: Vec<u8> = (0..64)
+            .flat_map(|i| [255, 255, 255, if (i + i / 8) % 2 == 0 { 255 } else { 0 }])
+            .collect();
+        let holed = (stores.textures).add("holed", [8, 8], &texels, Mipmaps::None);
+        let holed = holed.expect("a texture");
+        let mut ball = |meshlets: bool| {
+            let cut = CUT_MESHLETS.swap(meshlets, Ordering::Relaxed);
+            let ball = sphere(&mut stores.meshes, 0.6, 24, 48);
+            CUT_MESHLETS.store(cut, Ordering::Relaxed);
+            ball
+        };
+        let balls = [
+            (ball(true), AlphaMode::Opaque, None, -1.3),
+            (
+                ball(false),
+                AlphaMode::Mask { cutoff: 0.5 },
+                Some(holed),
+                0.0,
+            ),
+            (ball(false), AlphaMode::Blend, None, 1.3),
+        ];
+        let mut balls = |clearcoat: Option<Clearcoat>| {
+            let mut draws = Draws::default();
+            for (ball, alpha, texture, x) in balls {
+                let material = stores.materials.add(&Material {
+                    base_color: Vec4::new(0.8, 0.1, 0.1, 0.9),
+                    base_color_texture: texture.map_or(Sampled::WHITE, Sampled::of),
+                    alpha,
+                    workflow: metallic(0.0, 0.8),
+                    clearcoat,
+                    ..Material::default()
+                });
+                let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+                let draw = MeshDraw::with_material(ball, material, materials, shaders);
+                draws.push_draw(Mat4::from_translation(Vec3::X * x), &draw, 0);
+            }
+            draws
+        };
+        let (plain, coated) = (balls(None), balls(Some(Clearcoat::default())));
+        let view = filling([SIZE, SIZE]);
+        let viewpoint = Viewpoint {
+            position: DVec3::new(0.0, 0.0, 5.0),
+            rotation: Quat::IDENTITY,
+            projection: Projection::Perspective {
+                fov: 0.9,
+                near: 0.1,
+            },
+        };
+        let mut draw = |draws: &Draws, until_streamed: bool| {
+            let started = Instant::now();
+            loop {
+                render_without_ui(&mut renderer, stores.data(view, viewpoint, draws));
+                if !until_streamed || renderer.streaming().is_empty() {
+                    break;
+                }
+                assert!(started.elapsed() < LONGEST, "{:?}", renderer.streaming());
+            }
+            (frame_pixels(&mut renderer), renderer.streaming().pipelines)
+        };
+        // The sky shows only in the frame after its texture is there.
+        draw(&plain, true);
+        let (plain, _) = draw(&plain, true);
+        let (first, making) = draw(&coated, false);
+        let (last, _) = draw(&coated, true);
+        shut_down(renderer);
+        (plain, first, making, last)
+    };
+    let (plain, coated, making, _) = drawn(LONGEST);
+    assert_eq!(making, 0, "a frame that waits leaves nothing to make");
+    assert!(apart(&plain, &coated) > 40, "the coat shows");
+    let (_, first, making, last) = drawn(Duration::ZERO);
+    assert!(making > 0, "the first frame says what it lacks");
+    let (first, last) = (apart(&first, &plain), apart(&last, &coated));
+    assert!(first <= 1, "the first frame is {first} from plain");
+    assert!(last <= 1, "the last is {last} from coated");
 }
 
 /// A renderer asked to capture doesn't start without RenderDoc's layer.

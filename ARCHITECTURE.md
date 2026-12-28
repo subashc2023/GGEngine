@@ -4854,6 +4854,20 @@ Pipelines are made on their own threads, `gg-pipelines`, which start and end wit
   format and shader variant the planned frame needs, plus streaming-asset anticipation for 3D views
   whose models or sky are still uploading, and builds all missing pipelines together in one
   `thread::scope`.
+- A frame doesn't wait for a model shader that another stands in for, because a freeze is worse than
+  paint without its lacquer for a moment. A Mac's driver takes about 2 s over a shader with layers.
+  - Materials with layers draw as if they had none, and masked ones by the opaque shader where the
+    depth drawn first has their holes. A frame waits for the stand-in's pipeline if that's missing
+    too, 0.65 s on a Mac.
+  - The frame that first lacks a pipeline gives it 16 ms, so a stand-in doesn't flash by where
+    `gg-ahead` made the pipeline. The pipeline cache gives those in microseconds.
+  - Each missing pipeline is made on a thread of its own, and the first frame to start with it made
+    changes over, as if the material had changed.
+  - `Renderer::streaming` counts them, so loading curtains and captures wait. `Settings` turns this
+    on for a game's renderer, and baking and tests wait in the frame.
+  - Nothing stands in for the first glass, blended model or shader of a game's own, so a frame waits
+    for those that weren't made ahead. Drawing nothing meanwhile would hide a foe that can hit.
+  - One that can't be made is made again by the next frame that needs it, which fails as it says.
 - Shaders compile per variant on first use rather than when registered; hot-reloaded replacement
   shaders rebuild only their already-built variants and keep old pipelines on error.
 - Drivers compile shaders as pipelines are made, and Metal compiles each anew the first time an app

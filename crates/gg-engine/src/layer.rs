@@ -363,8 +363,8 @@ pub struct Loading {
     ///
     /// A text missing a glyph draws nothing until all its glyphs are baked.
     pub glyphs: u32,
-    /// What the renderer was still streaming to the GPU after the last frame it handed back, and
-    /// the bytes left to copy.
+    /// What the renderer was still streaming to the GPU after the last frame it handed back, the
+    /// bytes left to copy, and the pipelines that other shaders stood in for in it.
     pub streaming: Streaming,
 }
 
@@ -372,9 +372,9 @@ impl Loading {
     /// Whether nothing is on its way.
     ///
     /// Nothing is on its way when no image is decoding, the last frame's texts waited for no
-    /// glyph, and every texture and mesh added before the renderer's last handed-back frame was
-    /// drawable in it. Later additions count once a frame has taken them, but images count as they
-    /// decode.
+    /// glyph, and the renderer's last handed-back frame drew every texture and mesh added before it,
+    /// each material by its own shader. Later additions count once a frame has taken them, but images
+    /// count as they decode.
     pub fn is_empty(&self) -> bool {
         self.decoding == 0 && self.glyphs == 0 && self.streaming.is_empty()
     }

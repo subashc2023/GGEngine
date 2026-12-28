@@ -32,11 +32,18 @@ use crate::{
     Context, Entity, EntityId, Event, Key, MouseButton, Pad, Scroll, WorldPhysics, bounds,
 };
 
-/// The longest a `capture` waits for a frame that shows every texture and mesh added before it.
+/// The longest a `capture` waits for a frame that shows every texture and mesh added before it,
+/// each material by its own shader.
 ///
-/// None of them may still be decoding or streaming. After this wait, the capture takes the next
-/// frame anyway, saying so.
+/// None of them may still be decoding, streaming or compiling. After this wait, the capture takes
+/// the next frame anyway, saying so, unless a shader compiles ([`COMPILE_WAIT`]).
 pub(super) const CAPTURE_WAIT: Duration = Duration::from_secs(10);
+
+/// The longest a `capture` waits while a material's shader compiles, which another stands in for.
+///
+/// The driver of a busy Mac takes up to 14 s over one, and the stand-in's picture looks finished.
+/// It is under gg's 30 s for an answer.
+pub(super) const COMPILE_WAIT: Duration = Duration::from_secs(25);
 
 /// The longest a `capture` of paths traced waits for every pixel's [`gg_api::PATH_SAMPLES`].
 ///
@@ -320,8 +327,9 @@ impl Api {
     ///
     /// - Takes the view read back, if the view rode with captures and rendered. A thread writes
     ///   each capture's PNG and answers. This happens only if every texture and mesh added before
-    ///   is there, none decoding or streaming, and (except for path-traced views) bounce light has
-    ///   settled. Otherwise it happens only for captures that waited [`CAPTURE_WAIT`], saying so.
+    ///   is there, none decoding or streaming, no shader stands in for another, and (except for
+    ///   path-traced views) bounce light has settled. Otherwise it happens only for captures that
+    ///   waited [`CAPTURE_WAIT`], or [`COMPILE_WAIT`] for a shader, saying so.
     ///   A view showing paths traced is taken only once every pixel has taken the paths the
     ///   capture asks. Captures that waited [`TRACE_WAIT`] fail with `api.path_traced`. The rest
     ///   ride on with the next frame.
@@ -383,6 +391,10 @@ impl Api {
             ViewMode::traces(frame.dev.view_mode.as_ref()) || frame.dev.path_traced.is_some();
         let lamps_settling = self.lamps_wait.settle(frame);
         let settling = (frame.bounce_light_settling || lamps_settling) && !path_traced;
+        let most = match frame.streaming.pipelines {
+            0 => CAPTURE_WAIT,
+            _ => COMPILE_WAIT,
+        };
         self.film_back(back.as_ref(), streaming, settling, frame.viewpoint);
         // What it read back is the view's light for captures of light, else the view.
         let back = match (back, lit) {
@@ -426,7 +438,7 @@ impl Api {
                     let waits =
                         streaming || (settling && !ViewMode::traces(capturing.view_mode.as_ref()));
                     let short = paths.is_some_and(|taken| capturing.traced(taken, now));
-                    !short && (!waits || now.duration_since(capturing.since) >= CAPTURE_WAIT)
+                    !short && (!waits || now.duration_since(capturing.since) >= most)
                 });
                 for Capturing {
                     reply,
@@ -661,7 +673,7 @@ impl Api {
                 .iter()
                 .any(|capturing| !ViewMode::traces(capturing.view_mode.as_ref()));
         self.warn_stuck(came_back, streaming, settling_riding, tracing);
-        let filming = self.film_hands(streaming, settling, ticks);
+        let filming = self.film_hands(streaming, settling, most, ticks);
         frame.dev.capture = !self.riding.is_empty() || filming;
         frame.dev.light = light;
         let publishing = frame.dev.publish.as_ref().is_some_and(|p| !p.skip);
@@ -711,7 +723,7 @@ impl Api {
         } else if tracing {
             "the view's paths traced are short of their samples"
         } else if streaming {
-            "textures or meshes are still on their way"
+            "textures, meshes or shaders are still on their way"
         } else if settling {
             "bounce light is still settling"
         } else {
@@ -795,14 +807,14 @@ impl Api {
     ///
     /// It does only for a frame made as the film's ([`serve`](Self::serve)), once the film starts.
     /// The film starts at the first frame back neither `streaming` nor `settling` (for
-    /// non-path-traced views), or after [`CAPTURE_WAIT`].
-    fn film_hands(&mut self, streaming: bool, settling: bool, ticks: u64) -> bool {
+    /// non-path-traced views), or after `most`.
+    fn film_hands(&mut self, streaming: bool, settling: bool, most: Duration, ticks: u64) -> bool {
         let film = (self.films.first_mut()).filter(|_| self.film_frame);
         let Some(film) = film else {
             return false;
         };
         let waits = streaming || (settling && !ViewMode::traces(film.view_mode.as_ref()));
-        film.started |= !waits || film.since.elapsed() >= CAPTURE_WAIT;
+        film.started |= !waits || film.since.elapsed() >= most;
         if film.started {
             film.handed.push(ticks);
         }

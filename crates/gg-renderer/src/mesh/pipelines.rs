@@ -58,6 +58,22 @@ pub(crate) enum Variant {
 impl Variant {
     pub(crate) const COUNT: usize = 32;
 
+    /// Whether it shades, or finds normals, only where the depth drawn before it is as near, as
+    /// [`make_variant`] makes it.
+    pub(super) fn shades_nearest(self) -> bool {
+        matches!(
+            self,
+            Self::ShadedEqual
+                | Self::ShadedEqualScaled
+                | Self::Normals
+                | Self::NormalsScaled
+                | Self::MeshletShadedEqual
+                | Self::MeshletShadedEqualScaled
+                | Self::MeshletNormals
+                | Self::MeshletNormalsScaled
+        )
+    }
+
     fn from_index(index: u8) -> Self {
         match index {
             0 => Self::Shaded,

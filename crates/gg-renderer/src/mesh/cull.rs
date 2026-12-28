@@ -620,8 +620,9 @@ pub(crate) struct Bounds {
     cascade_meshlets: bool,
     /// Whether any run exceeded the culling instance or byte budget and must draw unculled.
     has_unculled: bool,
-    /// Whether any run drawn by its meshlets has a shader for materials with layers.
-    layered: bool,
+    /// Whether any run drawn by its meshlets has a shader for materials with layers, unless they
+    /// shade as if they had none ([`MeshPass::stand_in_for_layers`]).
+    pub(super) layered: bool,
 }
 
 impl Bounds {

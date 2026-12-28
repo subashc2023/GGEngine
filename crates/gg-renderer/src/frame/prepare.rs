@@ -633,6 +633,8 @@ impl Preparer<'_> {
             }
         }
 
+        (self.passes.meshes).stand_in(&mut self.passes.missing_variants);
+
         // Fast path: steady-state frames allocate nothing and spawn no threads.
         if need.is_empty()
             && tonemap_formats.is_empty()

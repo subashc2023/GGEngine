@@ -100,23 +100,20 @@ impl Passes {
         format: Format,
         settings: &Settings<'_>,
     ) -> Result<Box<Self>> {
-        let upload_budget = settings.upload_budget;
         let traces = settings.traces();
         // Without ray queries, the path tracer and bounce light build each mesh's hierarchy from
         // what the mesh pass keeps of it.
         let keeps_sources = traces && !device.ray_query();
-        let shaders = settings.shaders;
-        let (meshes, traced, tonemap) = if shaders.is_empty() && !traces {
+        let (meshes, traced, tonemap) = if settings.shaders.is_empty() && !traces {
             (
-                MeshPass::new(device, upload_budget, shaders, keeps_sources)?,
+                MeshPass::new(device, settings, keeps_sources)?,
                 None,
                 TonemapPass::new(device, format)?,
             )
         } else {
             thread::scope(|scope| {
-                let meshes = parallel::make(scope, || {
-                    MeshPass::new(device, upload_budget, shaders, keeps_sources)
-                });
+                let meshes =
+                    parallel::make(scope, || MeshPass::new(device, settings, keeps_sources));
                 let traced = traces.then(|| parallel::make(scope, || TracedScene::new(device)));
                 let tonemap = parallel::make(scope, || TonemapPass::new(device, format));
                 Ok::<_, gg_core::Error>((

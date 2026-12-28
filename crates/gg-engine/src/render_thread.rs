@@ -130,7 +130,7 @@ pub(crate) struct Extracted {
     /// Whether some of `loading` are such textures.
     pub(crate) decoding: bool,
     /// What the renderer was still streaming to the GPU after the frame ([`Renderer::streaming`]).
-    /// Empty once everything added before is drawable.
+    /// Empty once everything added before is drawable, by its own shader.
     pub(crate) streaming: Streaming,
     /// Whether bounce light's probes were still settling after the frame
     /// ([`Renderer::bounce_light_settling`]).

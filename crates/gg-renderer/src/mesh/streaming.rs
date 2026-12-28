@@ -2232,8 +2232,11 @@ impl MeshPass {
         self.streaming_paused_warned || self.streaming.iter().any(|item| item.warned)
     }
 
+    /// The meshes and textures on their way. [`Renderer::streaming`](crate::Renderer::streaming)
+    /// adds the pipelines.
     pub(crate) fn streaming(&self) -> Streaming {
         Streaming {
+            pipelines: 0,
             assets: self.streaming.len(),
             bytes: (self.streaming.iter())
                 .map(|item| item.total - self.copied(item))

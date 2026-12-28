@@ -405,6 +405,7 @@ fn main() -> ExitCode {
         views_misc::pipelines_go_through_the_cache,
         views_misc::what_shows_next_has_its_pipelines_made,
         views_misc::pipelines_made_at_the_start_draw_alike,
+        views_misc::layers_draw_plain_until_their_pipelines_are_made,
         views_misc::capturing_needs_renderdoc,
         views_misc::forward_equal_depth_reuse_shares_depth_and_handles_discards,
         views_misc::interleaved_mirrored_opaque_draws_coalesce_into_two_draws,

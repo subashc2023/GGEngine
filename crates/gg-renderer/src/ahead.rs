@@ -1,6 +1,7 @@
 //! Makes the pipelines that play could need next, before a frame needs them.
 //!
-//! A frame waits for the pipelines it lacks, which a driver compiles in a tenth of a second to a
+//! A frame waits for the pipelines it lacks, unless another shader stands in
+//! ([`crate::Settings::stand_in_after`]). A driver compiles one in a tenth of a second to a
 //! second: a freeze, the first time a kind of thing shows in play. So once a scene has loaded, a
 //! thread makes them through the device's pipeline cache, and drops them. A frame that then needs
 //! one has it from the cache at once, and the driver holds only the pipelines that draw.

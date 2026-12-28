@@ -1301,6 +1301,7 @@ impl Renderer {
                 return skipped(&mut self.frames, skips, most, number, error);
             }
         };
+        let installed = self.passes.meshes.install_asked();
         self.carried.bounce.stirred(self.passes.meshes.stirred());
         if self.passes.meshes.scene_replaced() {
             self.carried.bounce.elsewhere();
@@ -1323,6 +1324,7 @@ impl Renderer {
             self.carried.bounce.forget_places();
         }
         let changed = shader_or_scene_changed
+            || installed
             || had_uploads
             || !data.uploads.is_empty()
             || !self.passes.meshes.streaming().is_empty();
@@ -2370,7 +2372,10 @@ impl Renderer {
                 early,
                 depth_shared,
             };
-            let loads = had_uploads_assets || !streaming_empty_after || self.bounce_settling;
+            let loads = had_uploads_assets
+                || !streaming_empty_after
+                || self.passes.meshes.asked() > 0
+                || self.bounce_settling;
             (self.ahead).drew(&self.device, &self.passes.meshes, drawing, loads);
         }
         self.waited = self.frames.waited();

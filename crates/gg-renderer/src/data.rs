@@ -195,20 +195,29 @@ impl Uploads {
 /// staging allocation.
 pub const DEFAULT_UPLOAD_BUDGET: u64 = 16 << 20;
 
+/// The [`Settings::stand_in_after`] of a game: about a frame at 60 a second.
+///
+/// A pipeline made ahead comes from the pipeline cache in microseconds, and one that the driver
+/// compiles takes longer than this.
+pub const DEFAULT_STAND_IN_AFTER: Duration = Duration::from_millis(16);
+
 /// What's streaming to the GPU, reported by [`Renderer::streaming`].
 ///
 /// `assets` counts the meshes and textures queued, being copied, or copied but not yet drawable.
-/// `bytes` is what's left to copy.
+/// `bytes` is what's left to copy. `pipelines` counts those being made while other shaders stand
+/// in for theirs ([`Settings::stand_in_after`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Streaming {
     pub assets: usize,
     pub bytes: u64,
+    pub pipelines: usize,
 }
 
 impl Streaming {
-    /// Whether every mesh and texture added is drawable or removed.
+    /// Whether every mesh and texture added is drawable or removed, and everything draws by its
+    /// own shader.
     pub fn is_empty(&self) -> bool {
-        self.assets == 0
+        self.assets == 0 && self.pipelines == 0
     }
 }
 
@@ -636,6 +645,15 @@ pub struct Settings<'a> {
     /// Empty builds no shader pipelines at startup. Every other shader builds each variant lazily
     /// on the first frame that draws with it. A name that isn't an engine shader's panics.
     pub shaders: &'a [&'a str],
+    /// How long a frame waits for a material's model shader to compile, before one like it draws the
+    /// material meanwhile: one with layers (a clearcoat, a sheen, light let through) as if it had
+    /// none.
+    ///
+    /// For games, whose play a driver's compiler would stop for a second or two
+    /// ([`DEFAULT_STAND_IN_AFTER`]). [`Renderer::streaming`] counts what's compiling. With `None`, a
+    /// frame waits for as long as it takes and shows just what it was given, as baking and tests
+    /// want.
+    pub stand_in_after: Option<Duration>,
     /// Make every pipeline through a pipeline cache holding this.
     ///
     /// If [`Renderer::pipeline_cache`] gave it on the same GPU and driver, its pipelines are made

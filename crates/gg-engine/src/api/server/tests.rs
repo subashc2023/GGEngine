@@ -24,7 +24,7 @@ use super::connection::{
 };
 use super::files::{engine_named, prune};
 use super::parse::{Among, METHODS, MOST_STEPS, parse};
-use super::view::{CAPTURE_WAIT, TRACE_WAIT};
+use super::view::{CAPTURE_WAIT, COMPILE_WAIT, TRACE_WAIT};
 use super::world::{Subject, listed};
 use crate::api::Waiting;
 use crate::args::Net;
@@ -5774,7 +5774,8 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
 /// streaming, until one shows everything.
 ///
 /// That capture says nothing was on its way. A capture that has waited past its bound takes the
-/// next frame that brings the view back, saying something was.
+/// next frame that brings the view back, saying something was. Its bound is longer while a pipeline
+/// is being made, because what stands in looks finished.
 #[test]
 fn a_capture_waits_within_its_bound_for_assets_to_stream() {
     let (mut api, _) = started("Api Streaming Captures");
@@ -5784,11 +5785,12 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
     let dir = Scratch::new("api-streaming-capture");
     fs::create_dir_all(&dir.0).expect("a directory");
     let (to, answers) = mpsc::channel();
-    let past = CAPTURE_WAIT + Duration::from_secs(1);
-    let long_ago = Instant::now()
-        .checked_sub(past)
-        .expect("a time that long ago");
-    for (id, since) in [(1, long_ago), (2, Instant::now())] {
+    let past = |bound: Duration| {
+        let long_ago = Instant::now().checked_sub(bound + Duration::from_secs(1));
+        long_ago.expect("a time that long ago")
+    };
+    let asked = [past(COMPILE_WAIT), past(CAPTURE_WAIT), Instant::now()];
+    for (id, since) in (1..).zip(asked) {
         api.asked.push(Capturing {
             connection: 1,
             probe: None,
@@ -5812,31 +5814,35 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
         let id = answer["id"].as_u64().expect("its ID");
         Some((id, answer["result"]["streaming"].as_bool()))
     };
-    // As the renderer reads back each frame riding with captures: three with a texture decoding or
-    // meshes streaming, then one with nothing on its way.
-    for (loading, streaming) in [(1, 0), (0, 2), (1, 2), (0, 0)] {
-        api.serve(&mut cx, &mut Stack::default(), &mut stepper);
-        api.frame_back(&mut frame, &cx, &stepper);
+    // As the renderer reads back each frame riding with captures: three with a pipeline being made,
+    // a texture decoding or meshes streaming, then one with nothing on its way.
+    api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+    api.frame_back(&mut frame, &cx, &stepper);
+    for (pipelines, loading, streaming, answered) in [
+        (1, 0, 0, Some((1, Some(true)))),
+        (0, 1, 0, Some((2, Some(true)))),
+        (0, 0, 2, None),
+        (0, 0, 0, Some((3, Some(false)))),
+    ] {
         assert!(frame.dev.capture, "a capture rides with the frame");
         frame.loading = loading;
         frame.streaming = Streaming {
             assets: streaming,
             bytes: 64 * streaming as u64,
+            pipelines,
         };
         frame.dev.captured = Some(Ok(Shot {
             size: [1, 1],
             pixels: vec![0; 4],
         }));
+        api.serve(&mut cx, &mut Stack::default(), &mut stepper);
+        api.frame_back(&mut frame, &cx, &stepper);
+        if answered.is_some() {
+            assert_eq!(answer(DEADLINE), answered);
+        }
+        assert_eq!(answer(Duration::from_millis(30)), None, "the rest wait");
     }
-    assert_eq!(answer(DEADLINE), Some((1, Some(true))), "past its bound");
-    assert_eq!(answer(Duration::from_millis(30)), None, "waiting still");
-    api.frame_back(&mut frame, &cx, &stepper);
-    assert_eq!(
-        answer(DEADLINE),
-        Some((2, Some(false))),
-        "once nothing is on its way"
-    );
-    assert!(!frame.dev.capture, "nothing rides once both are answered");
+    assert!(!frame.dev.capture, "nothing rides once all are answered");
 }
 
 /// A non-path-traced capture waits for bounce light to settle within [`CAPTURE_WAIT`], while

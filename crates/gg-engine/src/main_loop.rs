@@ -1206,6 +1206,7 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
         upload_budget: gg_renderer::DEFAULT_UPLOAD_BUDGET,
         // Shaders compile lazily per variant on first use, so startup builds only Tier 0.
         shaders: &[],
+        stand_in_after: Some(gg_renderer::DEFAULT_STAND_IN_AFTER),
         pipeline_cache: None,
         pipeline_cache_file: None,
         capture: args.capture,

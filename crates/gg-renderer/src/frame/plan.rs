@@ -369,8 +369,11 @@ impl Planner<'_> {
             });
             views.sum::<usize>() + usize::from(shadowed.passing)
         }) + usize::from(cover.is_some());
-        let cull = (passes.meshes.cull_bounds(data.draws, &viewing.lod))
-            .map(|bounds| CullPlan::new(graph, bounds, drawn));
+        let mut bounds = passes.meshes.cull_bounds(data.draws, &viewing.lod);
+        if let Some(bounds) = bounds.as_mut().filter(|_| viewing.visibility_buffer) {
+            passes.meshes.stand_in_for_layers(bounds);
+        }
+        let cull = bounds.map(|bounds| CullPlan::new(graph, bounds, drawn));
         graph.stage("probes");
         let runs_rt_reflections = viewing.rt_reflections && cull.is_some();
         let traced = (viewing.bounce.is_some() || runs_rt_reflections).then(|| {

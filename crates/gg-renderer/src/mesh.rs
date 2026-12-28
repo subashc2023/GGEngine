@@ -5,6 +5,7 @@ use std::ffi::CString;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use gg_core::Result;
 use gg_core::math::{Mat4, Vec3, Vec4};
@@ -15,8 +16,9 @@ use tracing::warn;
 
 use crate::ggx_coat::CoatTables;
 use crate::traced::Source;
-use crate::{Draws, codes, model, shader};
+use crate::{Draws, Settings, codes, model, shader};
 
+mod asked;
 mod casters;
 mod cull;
 mod draw;
@@ -250,6 +252,10 @@ pub(crate) struct MeshPass {
     /// By handle. `None` for a removed shader.
     shaders: Vec<Option<GpuShader>>,
     early: Early,
+    /// The pipelines being made while frames draw without them.
+    asked: asked::Asked,
+    /// From [`Settings::stand_in_after`].
+    stand_in_after: Option<Duration>,
     /// By handle, once drawable.
     meshes: Vec<Held<GpuMesh>>,
     /// By monotonic handle.
@@ -623,22 +629,6 @@ impl GpuShader {
             Variant::Through
         })
     }
-
-    /// Returns the compiled [`Pipeline`] for `variant`.
-    ///
-    /// # Panics
-    ///
-    /// - If `variant` was not prepared before the frame began.
-    pub(super) fn pipeline(&self, variant: Variant) -> &Pipeline {
-        self.pipelines[variant as usize]
-            .as_ref()
-            .unwrap_or_else(|| {
-                panic!(
-                    "shader {:?} variant {variant:?} was not prepared before frame",
-                    self.source.name
-                )
-            })
-    }
 }
 
 struct GpuMesh {
@@ -687,23 +677,25 @@ impl<T> Held<T> {
 }
 
 impl MeshPass {
-    /// A pass copying at most `budget` bytes a frame, with the pipelines of `shaders` made
-    /// ([`Settings::shaders`](crate::Settings::shaders)).
+    /// A pass copying at most [`Settings::upload_budget`] bytes a frame, with the pipelines of
+    /// [`Settings::shaders`] made.
     ///
     /// With `keeps_sources`, each model mesh keeps its [`Source`] from when it streams
     /// until [`drop_traced_source`](Self::drop_traced_source): for a renderer that traces paths
     /// without ray queries.
     pub(crate) fn new(
         device: &Arc<Device>,
-        budget: u64,
-        shaders: &[&str],
+        settings: &Settings<'_>,
         keeps_sources: bool,
     ) -> Result<Self> {
-        let early = Early::new(device, shaders)?;
+        let budget = settings.upload_budget;
+        let early = Early::new(device, settings.shaders)?;
         Ok(Self {
             device: device.clone(),
             shaders: Vec::new(),
             early,
+            asked: asked::Asked::default(),
+            stand_in_after: settings.stand_in_after,
             meshes: Vec::new(),
             textures: Vec::new(),
             free_gpu_textures: Vec::new(),

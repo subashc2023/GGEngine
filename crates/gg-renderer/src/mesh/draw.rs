@@ -284,7 +284,7 @@ impl MeshPass {
             let Some(variant) = shader.variant_for(way, by_meshlets, biased, depth_equal) else {
                 continue;
             };
-            let pipeline = shader.pipeline(variant);
+            let pipeline = self.pipeline(shader, variant);
             if bound != Some((shader_index, variant)) {
                 pass.set_pipeline(pipeline);
                 bound = Some((shader_index, variant));
@@ -356,7 +356,7 @@ impl MeshPass {
             // Where it shades, a shader with a through pipeline multiplies what's behind it by what
             // passes through first.
             if let Some(through) = shader.through_variant(way, by_meshlets, biased) {
-                pass.set_pipeline(shader.pipeline(through));
+                pass.set_pipeline(self.pipeline(shader, through));
                 drawn += draw_once(pass);
                 pass.set_pipeline(pipeline);
             }

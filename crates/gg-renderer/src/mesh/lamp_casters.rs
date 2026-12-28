@@ -367,7 +367,7 @@ impl MeshPass {
                 Variant::Shadow
             };
             if bound != Some((draw.shader, variant)) {
-                pass.set_pipeline(shader.pipeline(variant));
+                pass.set_pipeline(self.pipeline(shader, variant));
                 bound = Some((draw.shader, variant));
             }
             let transforms = lamps.transforms + u64::from(draw.first) * size_of::<Mat4>() as u64;
