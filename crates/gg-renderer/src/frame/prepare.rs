@@ -32,7 +32,7 @@ use crate::shadow::TILES;
 use crate::skin::{SkinPipelines, Skinning};
 use crate::sky::SkyPass;
 use crate::smaa::SmaaPass;
-use crate::taa::TaaPass;
+use crate::taa::{ResolvePipelines, TaaPass};
 use crate::trace::TracePass;
 use crate::traced::{EmitterPipelines, TracedScene};
 use crate::upscale::{self, UpscalePass};
@@ -465,7 +465,7 @@ impl Preparer<'_> {
                                 need.set(Need::BEHIND_DOWN);
                             }
                         }
-                        if full.post.taa.is_some() && !self.passes.taa.has_pipeline() {
+                        if full.post.taa.is_some() && !self.passes.taa.has_pipelines() {
                             need.set(Need::TAA);
                         }
                         if full.post.coc.is_some() && !self.passes.depth_of_field.has_coc() {
@@ -714,7 +714,7 @@ impl Preparer<'_> {
                 .then(|| parallel::make(scope, || TracePass::new(device, uses_queries)));
             let taa = need
                 .has(Need::TAA)
-                .then(|| parallel::make(scope, || TaaPass::make_pipeline(device)));
+                .then(|| parallel::make(scope, || TaaPass::make_pipelines(device)));
             let fog = need
                 .has(Need::FOG)
                 .then(|| parallel::make(scope, || FogPass::make_fog(device)));
@@ -931,7 +931,7 @@ impl Preparer<'_> {
             self.passes.trace = Some(pass);
         }
         if let Some(p) = built.taa {
-            self.passes.taa.install_pipeline(p);
+            self.passes.taa.install_pipelines(p);
         }
         if let Some(p) = built.fog {
             self.passes.fog.install_fog(p);
@@ -1168,7 +1168,7 @@ struct BuiltPipelines {
     smaa: Option<SmaaPass>,
     view_mode: Option<ViewModePass>,
     trace: Option<TracePass>,
-    taa: Option<gg_gpu::ComputePipeline>,
+    taa: Option<ResolvePipelines>,
     fog: Option<gg_gpu::ComputePipeline>,
     fog_volume: Option<crate::fog::FogVolume>,
     lighting: Option<gg_gpu::ComputePipeline>,

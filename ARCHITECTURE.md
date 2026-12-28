@@ -2917,7 +2917,7 @@ A render scale below 1 draws the view at that share of its pixels each way
 - The canvas, tonemap, outline, picks and captures keep the view's own pixels.
 - Retina screens make it worth having. At 3024×1890 on an M5 Max, a settled Bistro with traced
   reflections takes 36 ms at a scale of 1, 24 at 0.75 and 16 at 0.5. About 10 ms doesn't go with the
-  scale: its probes take 2 ms at each, and TAA's resolve and what follows 2.7 at 1 and 3.5 at 0.5.
+  scale: its probes take 2 ms at each, and TAA's resolve and what follows 2.4 at 1 and 3.2 at 0.5.
 
 A view may be held to a time by drawing it smaller while the GPU takes longer
 (`RenderData::frame_time`, [`dynamic_scale.rs`](crates/gg-renderer/src/dynamic_scale.rs)).
@@ -3865,8 +3865,9 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     Middles that lean back toward the eye keep them. But the finest cascade then reaches less of what the
     view shows: the render lab's window room comes out 2.6 points further off, and a walk down a gallery
     ends 2.0% uneven, not 1.4%.
-  - A probe in open air turns on once a ray finds something near it, and then stays on. Few rays find a
-    lamp's cord, so one that turned off again would go on and off for good, and its light never settle.
+  - A probe in open air turns on once a ray finds something near it. It turns off again if its rays find
+    nothing near, but only while it warms, or once its cascade is no longer the coarsest. Few rays find a
+    lamp's cord. So a warm probe that turned off would go on and off for good, and its light never settle.
   - Probes are the world's, not the view's. So a cut within a world keeps those that the new view stands
     among, and its first frame shows their light. In a test hall the typical block is then within 4% of
     where it ends. Probes that start over show black for some ten frames.

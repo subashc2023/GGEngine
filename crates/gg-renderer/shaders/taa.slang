@@ -1,8 +1,8 @@
 // Temporal antialiasing's resolve, a pixel a thread. Each frame draws the view at another
 // sub-pixel offset and blends it with the history, so each pixel averages what's drawn across it.
 //
-// A view drawn below its size resolves at its size (`scaled`): each shown pixel gathers the drawn
-// pixels' samples that land near it over the offsets.
+// A view drawn below its size resolves at its size (`resolve_scaled_main`): each shown pixel gathers
+// the drawn pixels' samples that land near it over the offsets.
 // - The 3 by 3 drawn pixels round the drawn pixel under the shown pixel's center give the clip box,
 //   the coverage, the alpha, and the nearest depth for velocity dilation so moving silhouettes stay
 //   aligned with their clip box.
@@ -562,6 +562,12 @@ Neighborhood around(int2 at, uint t, float depths[9], int2 last, float2 drawn_of
 // than `min_cov_depth` (reversed-Z).
 Neighborhood around_scaled(int2 under, uint t, float depths[9], float2 q, float2 per_drawn,
                            int2 last, float2 drawn_off, float min_cov_depth) {
+    // The Gaussian's weights by column and by row, whose products weigh the samples.
+    float2 middle = float2(under) + 0.5 + drawn_off - q;
+    float3 across = (middle.x + float3(-1.0, 0.0, 1.0)) * per_drawn.x;
+    float3 down = (middle.y + float3(-1.0, 0.0, 1.0)) * per_drawn.y;
+    across = exp(-FALLOFF * across * across);
+    down = exp(-FALLOFF * down * down);
     Neighborhood n;
     n.current = float3(0.0);
     n.weights = 0.0;
@@ -589,9 +595,7 @@ Neighborhood around_scaled(int2 under, uint t, float depths[9], float2 q, float2
             n.most = max(n.most, c);
             n.rgb_least = min(n.rgb_least, drawn.rgb);
             n.rgb_most = max(n.rgb_most, drawn.rgb);
-            float2 off = float2(i) + 0.5 + drawn_off - q;
-            float2 shown = off * per_drawn;
-            float weight = exp(-FALLOFF * dot(shown, shown));
+            float weight = across[x + 1] * down[y + 1];
             n.current += c * weight;
             n.weights += weight;
             float depth = depths[(y + 1) * 3 + x + 1];
@@ -645,16 +649,26 @@ float3 rounded(float3 light, uint2 pixel, uint frame) {
     return min(floor(light / step + u) * step, BRIGHTEST);
 }
 
+// The resolve of a view drawn at its size.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadID) {
+    resolve_view<false>(pixel, local);
+}
+
+// The resolve of a view drawn below its size. In one kernel, each kind held registers for the other.
+[shader("compute")]
+[numthreads(GROUP, GROUP, 1)]
+void resolve_scaled_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadID) {
+    resolve_view<true>(pixel, local);
+}
+
+void resolve_view<let SCALED : bool>(uint3 pixel, uint3 local) {
     // Read through, each field where it's used, as shading.slang's `lit` reads the frame. Loaded
     // whole, it held registers through the resolve: 0.1 ms more at 3024×1890 on an M5 Max. It holds
     // no address, which AMD's driver miscompiles read through an address.
     Resolve* resolve = push.resolve;
     int2 at = int2(pixel.xy);
-    // Whether the view was drawn below its size, the same for every thread.
-    bool scaled = any(resolve->drawn_size != resolve->size);
     int2 last = int2(resolve->drawn_size) - 1;
     Texture2D colors = textures[resolve->colors];
     Texture2D motions = textures[resolve->motion];
@@ -664,8 +678,8 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     // The tile, clamped to the view, filled before any thread leaves. Scaled, it starts a pixel
     // before the drawn pixel under the workgroup's corner.
     int2 group = at - int2(local.xy);
-    uint side = scaled ? TILE_SCALED : TILE;
-    int2 corner = scaled ? int2(floor(float2(group) * per_shown)) - 1 : group - 1;
+    uint side = SCALED ? TILE_SCALED : TILE;
+    int2 corner = SCALED ? int2(floor(float2(group) * per_shown)) - 1 : group - 1;
     for (uint i = local.y * GROUP + local.x; i < side * side; i += GROUP * GROUP) {
         int2 p = clamp(corner + int2(i % side, i / side), int2(0, 0), last);
         float3 color = finite(colors.Load(int3(p, 0)).rgb);
@@ -679,7 +693,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     }
     // The pixel's center in drawn pixels, and the drawn pixel under it.
     float2 q = (float2(at) + 0.5) * per_shown;
-    int2 under = scaled ? min(int2(q), last) : at;
+    int2 under = SCALED ? min(int2(q), last) : at;
     float4 drawn = colors.Load(int3(under, 0));
     // Axial neighbor depths from the shared tile: reused for depth-aware reactive dilation,
     // disocclusion rejection, and same-surface neighbor flicker consensus so depth discontinuities
@@ -712,7 +726,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     // size.
     float confidence = 1.0;
     float usual = 1.0;
-    if (scaled) {
+    if (SCALED) {
         n = around_scaled(under, tc, depths, q, per_drawn, last, drawn_off, min_cov_depth);
         confidence = min(n.weights, 1.0);
         usual = CONFIDENCE * per_shown.x * per_shown.y;
@@ -774,15 +788,24 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                 Texture2D prev_depths = textures[resolve->prev_depth];
                 float expected_z = before.z / before.w;
                 float2 prev_size = float2(resolve->previous_drawn_size);
-                int2 prev_last = int2(resolve->previous_drawn_size) - 1;
                 float2 prev_drawn_off = -resolve->prev_jitter * prev_size * 0.5;
                 float2 prev_q = uv * prev_size - prev_drawn_off;
-                int2 p0 = int2(floor(prev_q - 0.5));
-                float d00 = prev_depths.Load(int3(clamp(p0, int2(0, 0), prev_last), 0)).r;
-                float d10 = prev_depths.Load(int3(clamp(p0 + int2(1, 0), int2(0, 0), prev_last), 0)).r;
-                float d01 = prev_depths.Load(int3(clamp(p0 + int2(0, 1), int2(0, 0), prev_last), 0)).r;
-                float d11 = prev_depths.Load(int3(clamp(p0 + int2(1, 1), int2(0, 0), prev_last), 0)).r;
-                float d_min = min(min(d00, d10), min(d01, d11));
+                // The 2 by 2 pixels round it, gathered from the corner they share. The image is as big
+                // as the most the view is drawn at, and what's past `prev_size` in it is older.
+                float2 shared = floor(prev_q + 0.5);
+                float2 corner = clamp(shared, float2(0.0), prev_size - 1.0);
+                uint2 held;
+                prev_depths.GetDimensions(held.x, held.y);
+                // Not every device filters depth, so by a sampler that doesn't.
+                float4 behind = prev_depths.GatherRed(samplers[NEAREST_CLAMP], corner / float2(held));
+                // Past the far edges, only the last column or row is round it.
+                if (shared.x >= prev_size.x) {
+                    behind.wx = behind.zy;
+                }
+                if (shared.y >= prev_size.y) {
+                    behind.wz = behind.xy;
+                }
+                float d_min = min(min(behind.x, behind.y), min(behind.z, behind.w));
                 float tol = max(0.05 * expected_z, 1.0e-3) + 2.0 * (dz_x + dz_y);
                 disoccluded = d_min > expected_z + tol;
             }
@@ -820,25 +843,33 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
             float nb_swing_sum = 0.0;
             float nb_tried_sum = 0.0;
             float nb_weight_sum = 0.0;
+            float4 nbs[4];
             [ForceUnroll]
             for (uint k = 0u; k < 4u; k++) {
-                float2 nb_uv = nb_center + nb_offs[k];
-                if (all(nb_uv >= 0.0) && all(nb_uv <= 1.0)
-                    && abs(nb_depths[k] - d_c) <= nb_depth_tol) {
-                    float4 nb = flicker_tex.SampleLevel(clamp_, nb_uv, 0.0);
-                    if (all(isfinite(nb)) && nb.w >= FLICKERS_FROM) {
-                        nb = rescale_flicker(nb, resolve->history_scale);
-                        float ev = nb.w;
-                        if (ev >= ev1) {
-                            ev2 = ev1;
-                            ev1 = ev;
-                        } else if (ev > ev2) {
-                            ev2 = ev;
+                nbs[k] = flicker_tex.SampleLevel(clamp_, nb_center + nb_offs[k], 0.0);
+            }
+            // Few pixels have a neighbor that flickers.
+            if (max(max(nbs[0].w, nbs[1].w), max(nbs[2].w, nbs[3].w)) >= FLICKERS_FROM) {
+                [ForceUnroll]
+                for (uint k = 0u; k < 4u; k++) {
+                    float2 nb_uv = nb_center + nb_offs[k];
+                    if (all(nb_uv >= 0.0) && all(nb_uv <= 1.0)
+                        && abs(nb_depths[k] - d_c) <= nb_depth_tol) {
+                        float4 nb = nbs[k];
+                        if (all(isfinite(nb)) && nb.w >= FLICKERS_FROM) {
+                            nb = rescale_flicker(nb, resolve->history_scale);
+                            float ev = nb.w;
+                            if (ev >= ev1) {
+                                ev2 = ev1;
+                                ev1 = ev;
+                            } else if (ev > ev2) {
+                                ev2 = ev;
+                            }
+                            nb_swing_sum += nb.z * ev;
+                            nb_tried_sum += nb.x * ev;
+                            nb_weight_sum += ev;
+                            nb_count += 1u;
                         }
-                        nb_swing_sum += nb.z * ev;
-                        nb_tried_sum += nb.x * ev;
-                        nb_weight_sum += ev;
-                        nb_count += 1u;
                     }
                 }
             }
@@ -846,7 +877,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
             // too, so it reaches 2-3 pixels along the same depth surface for strongly confirmed
             // flickering ones (`ev >= FLICKERS_BY`). Looking round every calm pixel took a quarter
             // of the resolve.
-            if (nb_count < 2u && !scaled && weight < SHORT) {
+            if (nb_count < 2u && !SCALED && weight < SHORT) {
                 int2 view_max = int2(resolve->size) - 1;
                 int2 ext_dirs[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
                 [ForceUnroll]
@@ -988,7 +1019,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
                 known += uint(pair.x != 0.0) + uint(pair.y != 0.0);
                 least_drawn = min(least_drawn, min(abs(pair.x), abs(pair.y)));
                 most_drawn = max(most_drawn, max(abs(pair.x), abs(pair.y)));
-                if (scaled) {
+                if (SCALED) {
                     // Only a pixel whose offsets are all known shows their mean.
                     if (known == base + 2u * ch + 2u) {
                         // Each offset weighed by how near its samples land, or the mean blurs to
@@ -1016,7 +1047,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
             could_match = min(resolve->stopped + 1u - resolve->offsets, resolve->offsets);
         }
         repeats = !changed && known == resolve->offsets && matched >= could_match;
-        if (scaled) {
+        if (SCALED) {
             mean_drawn = weighted_sum / max(weight_total, 1.0e-30) - KEPT_BLACK;
         } else {
             mean_drawn = (weighted_sum - float(resolve->offsets) * KEPT_BLACK)
@@ -1160,7 +1191,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
             taking = lerp(taking, min(taking, flickering), settled);
             resolved = lerp(kept, current, taking);
         }
-    } else if (scaled) {
+    } else if (SCALED) {
         // Cut or disoccluded pixel under TAAU: filter the drawn colors in `weighed` space by the
         // 12-tap (4x4 less corners) Catmull-Rom kernel at the jittered sample position, clamped to
         // the 2 by 2 nearest drawn texels so cuts aren't blocky and HDR edges don't bloom or ring.

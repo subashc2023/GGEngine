@@ -7,9 +7,8 @@
 // - Down: 13 bilinear taps over the 6 by 6 texels round the 2 by 2 under a texel, as four corner
 //   boxes of 2 by 2 taps, an eighth each, and a middle one, a half, so small bright things don't
 //   shimmer as they move.
-// - The first level reads the view texel by texel, as light, as its colors can be infinite or NaN.
-//   It weighs each box by Karis's average, 1 over 1 plus its luminance, so a firefly doesn't bloom
-//   into a blot.
+// - The first level takes its taps as light, as the view's colors can be infinite or NaN. It weighs
+//   each box by Karis's average, 1 over 1 plus its luminance, so a firefly doesn't bloom into a blot.
 // - Up, from the smallest: each level lerps by its share toward a 3 by 3 tent of the level below,
 //   bilinear taps a texel of it apart, so it holds a weighted mean of itself and every level
 //   below, the weights summing to 1. tent.slang takes the nine taps as four.
@@ -40,15 +39,19 @@ struct Push {
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
-// The view's color at `at`, clamped to its edges, as light.
-float3 drawn(int2 at) {
-    at = clamp(at, int2(0, 0), int2(push.source_size) - 1);
-    return finite(textures[push.source].Load(int3(at, 0)).rgb);
+// A bilinear tap of what's read, at `at` in its texels from its top left.
+float3 sampled(float2 at) {
+    float2 uv = at / float2(push.source_size);
+    return textures[push.source].SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0).rgb;
 }
 
-// The mean of the view's 2 by 2 pixels from `at`: a bilinear tap between them.
+// The mean of the view's 2 by 2 pixels from `at`, as light: a bilinear tap between them.
+// - Where one of the four is infinite, so is the mean. Karis's average weighs it as little as the
+//   brightest of the four.
+// - Where one is NaN, the mean is 0.
+// - Loaded one by one, a texel's 52 pixels took the first level 2.5 times as long on an M5 Max.
 float3 tap(int2 at) {
-    return 0.25 * (drawn(at) + drawn(at + int2(1, 0)) + drawn(at + int2(0, 1)) + drawn(at + int2(1, 1)));
+    return finite(sampled(float2(at) + 1.0));
 }
 
 // Four taps' mean, weighed by Karis's average, the weight in `w`.
@@ -58,7 +61,7 @@ float3 box(float3 a, float3 b, float3 c, float3 d, out float w) {
     return mean * w;
 }
 
-// The first level, from the view's colors, texel by texel.
+// The first level, from the view's colors.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void first_main(uint3 thread: SV_DispatchThreadID) {
@@ -78,12 +81,6 @@ void first_main(uint3 thread: SV_DispatchThreadID) {
         + 0.125 * box(g, h, l, m, w4);
     float weight = 0.5 * w0 + 0.125 * (w1 + w2 + w3 + w4);
     storage[push.target][uint3(thread.xy, 0)] = float4(sum / weight, 1.0);
-}
-
-// The level before's bilinear tap at `at`, in its texels from its top left.
-float3 sampled(float2 at) {
-    float2 uv = at / float2(push.source_size);
-    return textures[push.source].SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0).rgb;
 }
 
 // Each later level from the one before, by bilinear taps between its texels.

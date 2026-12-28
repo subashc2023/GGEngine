@@ -693,7 +693,8 @@ pub(crate) fn the_rasters_solid_glass_absorbs_the_sunlight_it_passes() {
 /// ([`ramped_floor`]). Each pixel of the pane whose mirror way meets the wall where the view shows
 /// it is within 2% of what the pane's slab reflects there of the wall's light, and their mean within
 /// 0.5%: what paths traced find by the pane's reflection, which is a delta. The view's copy before
-/// glass gives the reflection (`found_shown` in refraction.slang).
+/// glass gives the reflection (`found_shown` in refraction.slang). The view shows the wall's top,
+/// which steps too far apart pass over, and no ray finds what they miss.
 pub(crate) fn the_rasters_glass_reflects_what_the_view_shows() {
     const SIZE: u32 = 96;
     let eye = Vec3::new(0.0, 2.5, 3.0);
@@ -740,11 +741,10 @@ pub(crate) fn the_rasters_glass_reflects_what_the_view_shows() {
     let pane = MeshDraw::with_material(square, pane, &stores.materials, &mut stores.shaders);
     let mut draws = Draws::default();
     draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
-    // The ramp stood up at z = -3.5, facing +Z, from 0.6 over the floor: its point x, z at x,
-    // 4.6 - z. So the pane lets through only the floor.
+    // The ramp stood up at z = -3.5, its top 2.2 over the floor: its point x, z at x, z - 1.8.
     let standing = Mat4::from_rotation_translation(
-        Quat::from_rotation_x(FRAC_PI_2),
-        Vec3::new(0.0, 4.6, -3.5),
+        Quat::from_rotation_x(-FRAC_PI_2),
+        Vec3::new(0.0, -1.8, -3.5),
     );
     draws.push_draw(standing, &wall, 0);
     // From x -2 to 2 and z -3 to 1.
@@ -759,10 +759,10 @@ pub(crate) fn the_rasters_glass_reflects_what_the_view_shows() {
         let [x, y] = [at % SIZE, at / SIZE].map(|side| (side as f32 + 0.5) / SIZE as f32);
         let far = world_from_clip.project_point3(Vec3::new(2.0 * x - 1.0, 2.0 * y - 1.0, 0.5));
         let way = (far - eye).normalize();
-        // Where it meets the pane, well inside its sides.
+        // Where it meets the pane, well inside its sides, and lets through only the floor.
         let t = (0.5 - eye.y) / way.y;
         let on = eye + t * way;
-        if !(t > 0.0 && on.x.abs() < 1.6 && on.z > -2.6 && on.z < 0.6) {
+        if !(t > 0.0 && on.x.abs() < 1.6 && on.z > -2.1 && on.z < 0.6) {
             continue;
         }
         // Where its mirror way meets the wall, which the view must show away from its edges.
@@ -770,12 +770,12 @@ pub(crate) fn the_rasters_glass_reflects_what_the_view_shows() {
         let met = on + (-3.5 - on.z) / mirrored.z * mirrored;
         let shown = clip_from_world.project_point3(met);
         let inside = shown.truncate().abs().max_element() < 0.8;
-        if !(mirrored.z < 0.0 && met.x.abs() < 3.5 && met.y > 0.8 && met.y < 8.0 && inside) {
+        if !(mirrored.z < 0.0 && met.x.abs() < 3.5 && met.y > 0.8 && met.y < 2.2 && inside) {
             continue;
         }
         let color = DVec3::new(
             f64::from((met.x / 4.0 + 1.0) / 2.0),
-            f64::from(((4.6 - met.y) / 4.0 + 1.0) / 2.0),
+            f64::from(((met.y + 1.8) / 4.0 + 1.0) / 2.0),
             0.25,
         );
         let expected = slab_reflects(f64::from(-way.y), 1.5, DVec3::ONE) * color;

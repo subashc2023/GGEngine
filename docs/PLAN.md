@@ -365,14 +365,33 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Bistro at 60 frames a second at a render scale of 0.75**: a settled view at 3024×1890 on an M5 Max
   takes 24 ms there, a Retina screen's default. So dynamic resolution draws it at 0.5, in 16.4 ms.
   Without reflections it takes 16.6 ms at 0.75, and 23 at 1.
-  - The 24 ms are shading 6.6, reflections 5.9, fog and glass 3.9, antialiasing 2.3, probes' updates 2,
-    occlusion 1.5, and culling, visibility, shadow maps and what comes after 1.8.
-  - About 10 ms doesn't shrink with the render scale.
+  - The 24 ms are shading 6.6, reflections 5.9, fog and glass 3.9, antialiasing 2.2, probes' updates 2,
+    occlusion 1.5, and culling, visibility, shadow maps and what comes after 1.7.
+  - About 10 ms doesn't shrink with the render scale. Antialiasing takes more at a lower scale, the
+    probes' rays keep taking 1.7 ms, and glass's shading keeps 1 of its 2.1.
+  - Of antialiasing's time, a quarter goes to the images of what each offset drew. Not writing what an
+    offset drew alike a cycle before took nothing off.
+  - Of occlusion's stage, its own pass takes 0.6 ms, the back faces that reflections read 0.45 and the
+    normals 0.4.
+  - Five ways to do less were tried, and each costs the picture more than its time is worth:
+    - One lamp's penumbra a pixel a frame, for all that show: 0.9 ms less, but grain that stays
+      ([DEFECTS.md](DEFECTS.md)).
+    - A third of the reflected rays averaged where a reflection is under a fifth of the light shown: 0.3
+      ms less. But 32 frames after a view stops, the lab's foliage is a tenth farther off.
+    - A stop of the probes' updates in a still view ([DEFECTS.md](DEFECTS.md)).
+    - Half the steps through the view's depth for what glass reflects: up to 0.3 ms less. But it tears the
+      reflections of what no ray finds, such as cut sprites and meshes that a game shades itself.
+    - One probe in place of eight for occlusion: 0.1 ms less, but the lab's window room strays 1.7%
+      farther.
   - Of shading and glass, all lights take about 5.5 ms, 3.6 of it their shadows
     ([DEFECTS.md](DEFECTS.md) has a fix). The sky's and bounce light take about 4, 1.4 of it the
     look-ups in probes. Those at half the view's size would save under 0.5 ms, by estimate.
-  - Reflections' rays end at a roughness of 0.5. At 0.4 they would save another 1 ms, for light 1.5%
+  - Reflections' rays end at a roughness of 0.5. At 0.42 they would save another 0.7 ms, for light 1%
     farther from the paths'.
+  - Rays could end at 0.33 where a surface shows little of what it reflects, as a dielectric does seen
+    head-on. That would save 1.3 ms, still or walking, for light 0.4% farther. But the render lab's
+    Glossy hall would stray 5% farther, as its oak loses the windows' sheen. So it needs a setting of
+    its own in `Reflections`, or rays that end where a reflection is a small share of the light shown.
 - **Skin in the paths**: a random walk below the surface, held to Cycles in a box. A first try's kernel
   lost writes on KosmicKrisp in 1 or 2 of 3,000 images. The raster's follows it.
 - **Reviews left**: lights of a size in the raster, clearcoats and sheens in the raster, and the light

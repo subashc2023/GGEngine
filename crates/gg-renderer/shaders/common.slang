@@ -18,9 +18,10 @@ static const float FARTHEST = 1.0e30;
 // surface may show one, and 0 where there's no normal.
 static const float UNREFLECTING = 0.5;
 
-// Sampler indices in the bindless set: `Sampler::LinearClamp`, `Sampler::LinearRepeat`,
-// `Sampler::NearestRepeat` and `COMPARISON_SAMPLER` in gg-gpu's bindless.rs.
+// Sampler indices in the bindless set: `Sampler::LinearClamp`, `Sampler::NearestClamp`,
+// `Sampler::LinearRepeat`, `Sampler::NearestRepeat` and `COMPARISON_SAMPLER` in gg-gpu's bindless.rs.
 static const uint LINEAR_CLAMP = 0;
+static const uint NEAREST_CLAMP = 1;
 static const uint LINEAR_REPEAT = 2;
 static const uint NEAREST_REPEAT = 3;
 static const uint COMPARISON_SAMPLER = 9;

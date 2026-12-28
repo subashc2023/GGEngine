@@ -137,7 +137,7 @@ const COMPUTE: [(&str, &[&str]); 34] = [
     ("pose", &["pose_triangles_main", "pose_nodes_main"]),
     ("skin", &["skin_main"]),
     ("smaa", &["edges_main", "weights_main", "blend_main"]),
-    ("taa", &["resolve_main"]),
+    ("taa", &["resolve_main", "resolve_scaled_main"]),
     (
         "trace",
         &[

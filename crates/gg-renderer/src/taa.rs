@@ -23,6 +23,7 @@
 use std::iter;
 use std::mem::offset_of;
 use std::sync::Arc;
+use std::thread;
 
 use bytemuck::NoUninit;
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
@@ -33,6 +34,7 @@ use gg_gpu::{
 };
 
 use crate::exposure::rescale;
+use crate::parallel;
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/taa.spv"));
 
@@ -243,11 +245,17 @@ struct Resolved {
     resized: u32,
 }
 
+/// The resolve of a view drawn at its size, and of one drawn below it.
+pub(crate) struct ResolvePipelines {
+    whole: ComputePipeline,
+    scaled: ComputePipeline,
+}
+
 /// The resolve, the count of resolving frames, and the last resolving frame.
 ///
 /// The offsets follow the count.
 pub(crate) struct TaaPass {
-    resolve: Option<ComputePipeline>,
+    resolve: Option<ResolvePipelines>,
     resolved: u64,
     /// Resolving frames whose unjittered camera moved from the previous resolved frame.
     moving: u64,
@@ -527,15 +535,23 @@ impl TaaPass {
         }
     }
 
-    pub(crate) fn has_pipeline(&self) -> bool {
+    pub(crate) fn has_pipelines(&self) -> bool {
         self.resolve.is_some()
     }
 
-    pub(crate) fn make_pipeline(device: &Arc<Device>) -> Result<ComputePipeline> {
-        ComputePipeline::new(device, "taa resolve", SPIRV, c"resolve_main")
+    pub(crate) fn make_pipelines(device: &Arc<Device>) -> Result<ResolvePipelines> {
+        thread::scope(|scope| {
+            let scaled = parallel::make(scope, || {
+                ComputePipeline::new(device, "taa resolve scaled", SPIRV, c"resolve_scaled_main")
+            });
+            Ok(ResolvePipelines {
+                whole: ComputePipeline::new(device, "taa resolve", SPIRV, c"resolve_main")?,
+                scaled: scaled.made()?,
+            })
+        })
     }
 
-    pub(crate) fn install_pipeline(&mut self, resolve: ComputePipeline) {
+    pub(crate) fn install_pipelines(&mut self, resolve: ResolvePipelines) {
         self.resolve = Some(resolve);
     }
 
@@ -723,11 +739,15 @@ impl TaaPass {
         let push = ResolvePush {
             resolve: pass.upload(bytemuck::bytes_of(&resolve))?.address(),
         };
-        let pipeline = self
+        let pipelines = self
             .resolve
             .as_ref()
-            .expect("TAA resolve pipeline prepared before frame");
-        pass.set_pipeline(pipeline);
+            .expect("TAA resolve pipelines prepared before frame");
+        pass.set_pipeline(if plan.drawn_size == plan.size {
+            &pipelines.whole
+        } else {
+            &pipelines.scaled
+        });
         pass.push_constants(bytemuck::bytes_of(&push));
         let [across, down] = plan.size.map(|side| side.div_ceil(GROUP));
         pass.dispatch([across, down, 1]);
