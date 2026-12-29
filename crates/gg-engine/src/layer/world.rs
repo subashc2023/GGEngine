@@ -226,7 +226,8 @@ impl Context {
     ///
     /// `scene` is the file's path from the asset root, with `/` between parts. This is
     /// [`World::change_scene`], and the text is [`scene_text`](Self::scene_text)'s. While a copy
-    /// plays, a scene with unsaved edits goes in as edited.
+    /// plays, a scene with unsaved edits goes in as edited. In a lockstep session it goes in as its
+    /// file has it, warning `scene.as_saved`, because the joiner has only the file.
     ///
     /// Models and prefabs the scene names that no layer has added load first, and none stands in.
     /// Then textures and fonts load, standing in if they can't load. So whether the scene goes in
@@ -256,7 +257,24 @@ impl Context {
         let text = self.scene_text(scene)?;
         // A playing copy plays the scene as its authors edited it.
         #[cfg(feature = "dev")]
-        let text = scene_files::text_as_edited(self, scene).unwrap_or(text);
+        let text = match scene_files::text_as_edited(self, scene) {
+            // Every peer and client puts in the same text.
+            Some(edited)
+                if self.session.networked && (!self.session.served || self.session.client) =>
+            {
+                if edited != text && !self.session.follows {
+                    warn!(
+                        code = codes::SCENE_AS_SAVED.as_str(),
+                        scene,
+                        "{scene} plays as its file has it, without its unsaved edits, because \
+                         the session's joiner has only the file: `scene save` lets both play them"
+                    );
+                }
+                text
+            }
+            Some(edited) => edited,
+            None => text,
+        };
         self.load_assets_of(scene, &text)?;
         let old_folder = self
             .world

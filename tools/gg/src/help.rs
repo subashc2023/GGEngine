@@ -750,9 +750,10 @@ in the copy step on into the edits made before the `play`, in both worlds.
 
 A game may change scene as it plays. Edits then go to the scene it plays, and are kept as that
 scene's unsaved edits: the answers' `kept_in` names it. The game shows them whenever it comes back
-to the scene. An undo of an edit made before the change is refused (`ops.scene_changed`) until
-`stop`. Three kinds of edits aren't kept: of what the game's code spawned, of a cell's entity in such
-a scene, and of a scene outside the project's scenes folders.
+to the scene, but in a lockstep session only once they're saved (`scene.as_saved`). An undo of an
+edit made before the change is refused (`ops.scene_changed`) until `stop`. Three kinds of edits
+aren't kept: of what the game's code spawned, of a cell's entity in such a scene, and of a scene
+outside the project's scenes folders.
 ",
             },
             Help {

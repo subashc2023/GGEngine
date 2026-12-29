@@ -1413,10 +1413,20 @@ impl Lockstep {
         self.tickets
     }
 
-    /// Has the edit offered with `ticket` change only this peer's playing copy, if one plays.
+    /// Has the edit just offered with `ticket` change only this peer's playing copy, if one plays.
+    ///
+    /// A host's gesture of the copy alone goes out under another number than its gesture of both
+    /// worlds. So where one turns into the other, both peers' logs start an entry, as a recording's
+    /// replay does. A joiner's gesture of the host's number doesn't join it either.
     #[cfg(feature = "dev")]
     pub(crate) fn keep_to_copy(&mut self, ticket: Ticket) {
+        const COPYS: u64 = 1 << 63;
         self.copy_only.push(ticket);
+        if self.hosts()
+            && let Some((_, Outside::Edit(Edit::Amend { gesture, .. }))) = self.offered.last_mut()
+        {
+            *gesture ^= COPYS;
+        }
     }
 
     /// Whether the edit offered with `ticket` changes only this peer's playing copy.

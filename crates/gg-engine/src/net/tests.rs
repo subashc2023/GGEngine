@@ -8484,6 +8484,131 @@ fn an_offered_undo_queued_across_a_join_does_not_desync() {
     }
 }
 
+/// A gesture that turns from the host's playing copy alone to both its worlds is two edits on the
+/// joiner too, so an undo parts nothing.
+///
+/// So are a gesture of each peer's with one number, because each run's own Inspector numbers its
+/// gestures from 1.
+#[cfg(feature = "dev")]
+#[test]
+fn a_gesture_that_turns_from_the_hosts_copy_splits_on_both_peers() {
+    let _real_time = crate::testing::real_time();
+    for by_joiner in [false, true] {
+        let logged = crate::testing::logged();
+        let mut host = Peer::host(Context::seeded(1), Game::default(), 0);
+        host.stack.play(&mut host.cx, 0);
+        let mut joiner = Peer::joiner(&mut host);
+        join(&mut host, &mut joiner);
+        for (points, play) in [(100, true), (200, false)] {
+            let peer = if by_joiner && !play {
+                &mut joiner
+            } else {
+                &mut host
+            };
+            let Edit::Apply { author, operations } = peer.set("inspector", 0, points) else {
+                unreachable!("a set");
+            };
+            let gesture = 1;
+            let edit = Edit::Amend {
+                author,
+                gesture,
+                operations,
+            };
+            peer.stack.offer(&mut peer.cx, edit, play);
+            until(&mut host, &mut joiner, |host, joiner| {
+                [host.score(), joiner.score()] == [[points, 0]; 2]
+            });
+        }
+        let kept = |host: &Peer| {
+            let edited = &host.cx.dev.edited.as_ref().expect("a copy plays").world;
+            edited.query::<&Score>().next().expect("a score").points
+        };
+        assert_eq!(kept(&host), [200, 0]);
+        let undo = Edit::Undo {
+            author: "inspector".to_owned(),
+            force: false,
+        };
+        host.stack.offer(&mut host.cx, undo, false);
+        until(&mut host, &mut joiner, |host, _| host.score() != [200, 0]);
+        // Until each has compared its hash with the other's.
+        let at = host.next.max(joiner.next) + 20;
+        meet(&mut host, &mut joiner, at);
+        assert_eq!([host.score(), joiner.score()], [[100, 0]; 2]);
+        assert_eq!(kept(&host), [0, 0]);
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
+    }
+}
+
+/// A scene with unsaved edits that the peers' ticks change to plays as its file has it on both,
+/// though the host's copy alone would play it as edited. Its edits stay the host's to save.
+#[cfg(feature = "dev")]
+#[test]
+fn peers_change_to_a_scene_with_the_hosts_unsaved_edits_alike() {
+    use crate::Transform;
+    use crate::dirs::tests::Scratch;
+    use crate::scene_files::tests::{project, set_x};
+
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let dir = Scratch::new("net-scene-change-edited");
+    let (_, ids) = project(&dir.0, 1);
+    std::fs::write(dir.0.join("scenes/menu.ron"), "(entities: {})\n").expect("the menu");
+    let peer = |net: &Net, seed: u64| {
+        let mut stack = Stack::default();
+        stack.push_layer(Stager);
+        let cx = Context::seeded(seed).project(&dir.0).expect("the project");
+        Peer::of(stack, net, cx, false, None)
+    };
+    let mut host = peer(&Net::Host(crate::args::Listen::at("127.0.0.1:0")), 1);
+    host.stack.play(&mut host.cx, 0);
+    let address = host.net().listening.expect("listening").to_string();
+    let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), 2);
+    join(&mut host, &mut joiner);
+    let x = |world: &crate::World| {
+        let entity = world.entity(ids[0])?;
+        Some(
+            world
+                .get::<Transform>(entity)
+                .expect("placed")
+                .translation
+                .x,
+        )
+    };
+    let enter = |host: &mut Peer, joiner: &mut Peer| {
+        let changes = host.cx.world().scene_changes();
+        let queue = host.stack.commands_of(0).expect("it queues commands");
+        let main = Stage("scenes/main.ron".to_owned());
+        queue.push(&main.to_value()).expect("queued");
+        until(host, joiner, |host, joiner| {
+            [&*host, &*joiner]
+                .iter()
+                .all(|peer| peer.cx.world().scene_changes() > changes)
+        });
+    };
+    enter(&mut host, &mut joiner);
+    let edit = Edit::Apply {
+        author: "gg".to_owned(),
+        operations: vec![set_x(ids[0], 5.0)],
+    };
+    host.stack.offer(&mut host.cx, edit, false);
+    until(&mut host, &mut joiner, |host, joiner| {
+        [&*host, &*joiner]
+            .iter()
+            .all(|peer| x(peer.cx.world()) == Some(5.0))
+    });
+    enter(&mut host, &mut joiner);
+    let at = host.next.max(joiner.next) + 20;
+    meet(&mut host, &mut joiner, at);
+    assert_eq!(
+        [&host, &joiner].map(|peer| x(peer.cx.world())),
+        [Some(0.0); 2]
+    );
+    assert_eq!(x(&host.cx.dev.kept[0].world), Some(5.0));
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
+}
+
 /// A host defers a resync (`Turn::Send`) while an announced patch is in flight until the host has
 /// applied that patch at its chosen tick, then resyncs cleanly.
 #[cfg(feature = "dev")]

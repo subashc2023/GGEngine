@@ -155,7 +155,8 @@
 //!   Once those ticks change scene, a project's game keeps edits as the new scene's, apart from the
 //!   world as edited, and the copy shows them whenever it plays that scene. They stay unsaved
 //!   across a stop ([`Status::also_unsaved`]). Such a scene takes no edit of its cells' entities. One
-//!   outside the project's scenes folders takes none.
+//!   outside the project's scenes folders takes none. In a lockstep session, a scene the ticks
+//!   change to shows only saved edits, and the game warns `scene.as_saved` of others.
 //!
 //!   A project's game that can stop starts by playing a copy of the world its layers attached. Any
 //!   other game plays from its start, with no world as edited. `stop` stops that game where it is,

@@ -249,8 +249,8 @@ impl Authors {
 
     /// Has `author`'s next edit in its gesture start an entry of its own.
     ///
-    /// Unlike [`seal`](Self::seal), it leaves what that edit does to the world, because a lockstep
-    /// host's joiner doesn't split the gesture.
+    /// Unlike [`seal`](Self::seal), it leaves what that edit does to the world, so a stroke still
+    /// draws on the rows as it last gave them.
     #[cfg(feature = "dev")]
     pub(crate) fn split(&mut self, author: &str) {
         if let Some(author) = self.logs.iter_mut().find(|a| a.name == author) {

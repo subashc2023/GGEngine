@@ -66,10 +66,8 @@ impl Through {
     /// Notes the copy's log before it takes `edit`.
     ///
     /// Returns `None` while no copy plays, and for an edit no author makes. `play` marks an edit of
-    /// only the copy. If an amend or append switches between the copy alone and both worlds, this
-    /// splits the gesture or converts the append into a standalone apply so it doesn't merge
-    /// into an entry belonging to only one side.
-    pub(crate) fn before(cx: &mut Context, edit: &mut Edit, play: bool) -> Option<Self> {
+    /// only the copy.
+    pub(crate) fn before(cx: &Context, edit: &mut Edit, play: bool) -> Option<Self> {
         cx.dev.edited.as_ref()?;
         if matches!(edit, Edit::Script { .. } | Edit::Scene { .. } | Edit::Renew) {
             return None;
@@ -90,26 +88,6 @@ impl Through {
             let done = log.first() + log.edits().len();
             (done, done + log.undone().len())
         });
-        let top_played = done.checked_sub(1).is_some_and(|at| {
-            let played = &cx.dev.edited.as_ref().expect("a copy plays").played;
-            played.iter().any(|(by, on)| by == author && *on == at)
-        });
-        if done > 0 && top_played != play {
-            match edit {
-                Edit::Amend { author, .. } => {
-                    cx.scene.authors.split(author);
-                    cx.seal_kept(author);
-                }
-                Edit::Append { author, operations } => {
-                    *edit = Edit::Apply {
-                        author: mem::take(author),
-                        operations: mem::take(operations),
-                    };
-                }
-                _ => {}
-            }
-        }
-        let author = edit.author();
         let log = log_of(cx, author);
         let rows = match &*edit {
             Edit::Amend {
@@ -135,6 +113,42 @@ impl Through {
             play,
             rows,
         })
+    }
+
+    /// Keeps `edit` out of an entry of only one side, where it switches between the copy alone and
+    /// both worlds: an amend starts an entry of its own, and an append becomes an apply.
+    ///
+    /// It isn't for a lockstep host, whose joiner's log would go on with the one entry. There the
+    /// gesture's number parts the two ([`Lockstep::keep_to_copy`]).
+    ///
+    /// [`Lockstep::keep_to_copy`]: crate::net::Lockstep::keep_to_copy
+    pub(crate) fn split(cx: &mut Context, edit: &mut Edit, play: bool) {
+        let Some(edited) = &cx.dev.edited else {
+            return;
+        };
+        let author = edit.author();
+        let log = log_of(cx, author);
+        let done = log.map_or(0, |log| log.first() + log.edits().len());
+        let Some(top) = done.checked_sub(1) else {
+            return;
+        };
+        let mut played = edited.played.iter();
+        if played.any(|(by, on)| by == author && *on == top) == play {
+            return;
+        }
+        match edit {
+            Edit::Amend { author, .. } => {
+                cx.scene.authors.split(author);
+                cx.seal_kept(author);
+            }
+            Edit::Append { author, operations } => {
+                *edit = Edit::Apply {
+                    author: mem::take(author),
+                    operations: mem::take(operations),
+                };
+            }
+            _ => {}
+        }
     }
 
     /// Like [`pass`](Self::pass), and says whether a world keeps the edit.

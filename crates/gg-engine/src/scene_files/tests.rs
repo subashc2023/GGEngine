@@ -72,7 +72,7 @@ fn create() -> Operation {
     }
 }
 
-fn set_x(id: EntityId, x: f32) -> Operation {
+pub(crate) fn set_x(id: EntityId, x: f32) -> Operation {
     Operation::Set {
         entity: id,
         component: "Transform".into(),

@@ -603,6 +603,8 @@ port the OS picks. Clients can:
     - Those edits outlast the copy as that scene's unsaved edits, and a restart keeps them.
     - The copy shows a scene as edited whenever it changes to it. So a level that restarts keeps an
       author's change.
+    - In a lockstep session a scene plays as its file has it (`scene.as_saved`). A joiner has only
+      the file, so the peers' worlds would part otherwise. The host's save gives both the edits.
     - A stop brings back the open scene. The view and `undo` stay with it. Opening another scene
       shows its edits and its authors' history.
   - An edit `play` marks (`gg set --play`) changes only the copy, like ticks do. So a test's setup

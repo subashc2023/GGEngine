@@ -921,6 +921,7 @@ impl Stack {
             ))),
             Some(Session::Server(_)) | None => {
                 let mut edit = edit;
+                Through::split(cx, &mut edit, play);
                 let through = Through::before(cx, &mut edit, play);
                 let apply = |cx: &mut Context, edit| self.edit(cx, edit);
                 let done = scene_files::client_edit(cx, edit, apply);
