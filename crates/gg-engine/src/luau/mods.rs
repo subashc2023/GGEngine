@@ -1147,7 +1147,6 @@ impl RunMods {
         applied
     }
 
-    /// What holds each of the run's loaded mods.
     /// Whether a mod of the run is off, its calls in a tick past their deadline ([`Held::late`]).
     pub(crate) fn any_off(&self) -> bool {
         any_off(&self.sets)

@@ -820,12 +820,10 @@ mod watch {
             .map(|file| (file.author.as_str(), file.path.as_path(), file.dev.read_at));
         hot_reload.sync_scenes(watch_gen, desired);
         let desired_cells = cells_watch.as_ref().map(|(folder, root, path)| {
-            (
-                folder.as_str(),
-                root.as_path(),
-                path.clone(),
-                SystemTime::now(),
-            )
+            // The folder may have changed since it was listed, as in a session, which doesn't watch
+            // it. So the watch lists it once as it starts.
+            let listed_at = SystemTime::UNIX_EPOCH;
+            (folder.as_str(), root.as_path(), path.clone(), listed_at)
         });
         hot_reload.sync_cells(desired_cells);
     }

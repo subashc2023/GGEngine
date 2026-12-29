@@ -4427,6 +4427,31 @@ fn hot_reload_watches_ron_scenes_and_cells_with_single_shared_text() {
     cx.stream_stopped();
     cx.stream_stopped();
     assert_eq!(xs(cx.world()), [0, 1, 2, 3]);
+
+    // A cell's file that goes while the folder isn't watched, as in a session, is unlisted once it
+    // is again.
+    let hot_reload = cx.dev.hot_reload.as_mut().expect("the watch");
+    hot_reload.sync_cells(None);
+    fs::remove_file(&three).expect("a file to remove");
+    for file in fs::read_dir(scenes.join("cells")).expect("the folder") {
+        let file = File::options()
+            .write(true)
+            .open(file.expect("listed").path());
+        let long_ago = SystemTime::now() - Duration::from_secs(3600);
+        let stamped = file.expect("opened").set_modified(long_ago);
+        stamped.expect("stamped");
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        sync_watch(&mut cx, &mut stack);
+        cx.take_reloaded(false);
+        let (_, cells) = &cx.scene.cells.listed[0];
+        if cells.iter().all(|cell| cell.0.x != 3) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the folder isn't listed again");
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// A local snapshot preserves external scene files' paths while rooting project scenes under the
