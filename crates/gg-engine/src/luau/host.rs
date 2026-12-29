@@ -461,8 +461,14 @@ impl Host {
     /// Loads again each script that requires the module at `path`, directly or not, in their
     /// components' order. Returns how many there are.
     ///
-    /// A script that fails warns why, and runs as it did.
-    pub(super) fn reload_requiring(&mut self, world: &mut World, path: &str) -> usize {
+    /// A script that fails warns why, and runs as it did. One that `saves` names, or that requires
+    /// a module it names, doesn't warn, because the text saved for either reloads next.
+    pub(super) fn reload_requiring(
+        &mut self,
+        world: &mut World,
+        path: &str,
+        saves: &HashSet<String>,
+    ) -> usize {
         let mut requiring = 0;
         for at in 0..self.scripts.len() {
             if !self.scripts[at]
@@ -473,8 +479,19 @@ impl Host {
                 continue;
             }
             requiring += 1;
-            let (script, text) = (self.scripts[at].path.clone(), self.scripts[at].text.clone());
-            if let Err(error) = self.reload_at(world, at, text) {
+            let loaded = &self.scripts[at];
+            let (script, text) = (loaded.path.clone(), loaded.text.clone());
+            let next =
+                saves.contains(&script) || loaded.requires.iter().any(|it| saves.contains(it));
+            if let Err(error) = self.reload_at(world, at, text, false) {
+                if next {
+                    debug!(
+                        script,
+                        module = path,
+                        "{error:#}; the text saved with the module loads next"
+                    );
+                    continue;
+                }
                 gg_core::log_warn!(
                     error,
                     script,
@@ -960,18 +977,19 @@ impl Host {
         self.collect(false);
     }
 
-    /// Reloads the script at `path` with `text`; see [`Hosts::reload`]. Unchanged text changes
-    /// nothing.
+    /// Reloads the script at `path` with `text`, or makes it a module; see [`Hosts::reload`].
+    /// Unchanged text changes nothing.
     pub(super) fn reload(&mut self, world: &mut World, path: &str, text: String) -> Result<()> {
         let at = self.loaded(path).expect("the script at `path` has loaded");
         if self.scripts[at].text == text {
             return Ok(());
         }
-        self.reload_at(world, at, text)
+        self.reload_at(world, at, text, true)
     }
 
-    /// Reloads the script `at` with `text`, changed or not, as [`reload`](Self::reload) does.
-    fn reload_at(&mut self, world: &mut World, at: usize, text: String) -> Result<()> {
+    /// Reloads the script `at` with `text`, changed or not, as [`reload`](Self::reload) does. Only
+    /// a text just `saved` makes it a module.
+    fn reload_at(&mut self, world: &mut World, at: usize, text: String, saved: bool) -> Result<()> {
         let path = self.scripts[at].path.clone();
         let path = &*path;
         let declared = self.scripts[at].component.clone();
@@ -979,7 +997,13 @@ impl Host {
         // Handles found again, as the chunk ran, and the fields as they are now.
         self.resolve(world);
         self.collect(true);
-        let chunk = chunk?.ok_or_else(|| no_component(path))?;
+        let Some(chunk) = chunk? else {
+            // A layer that loads it by its own path takes only a script.
+            return match saved && self.holds(path) {
+                true => self.turn_module(world, path, text),
+                false => Err(no_component(path)),
+            };
+        };
         #[cfg(feature = "dev")]
         self.shared.hooked.loaded(path, chunk.function);
         let loaded = &mut self.scripts[at];
@@ -1004,6 +1028,24 @@ impl Host {
             code = gg_core::codes::SCRIPT_RELOADED.as_str(),
             script = path,
             "Script reloaded"
+        );
+        Ok(())
+    }
+
+    /// Makes the script at `path` the module its `text` is now. If it fails as one, the script stays
+    /// as it was. Its type stays in the world, as a script's [taken out](Self::unload) does.
+    fn turn_module(&mut self, world: &mut World, path: &str, text: String) -> Result<()> {
+        let store = self.shared.store.borrow().clone();
+        store.borrow_mut().insert(path.to_owned(), text);
+        if let Err(error) = self.check_module(world, path, false) {
+            store.borrow_mut().remove(path);
+            return Err(error);
+        }
+        self.scripts.retain(|loaded| loaded.path != path);
+        info!(
+            script = path,
+            "The script is a module now, because it declares no component: the entities that have \
+             its component keep it, without its hooks"
         );
         Ok(())
     }
@@ -1042,7 +1084,9 @@ impl Host {
     ///
     /// The chunk may declare its component in `world`, or declare it again with other fields. On a
     /// reload, `before` is the component it declared before. The text is compiled unless it's
-    /// `ready`. Returns `None` for a chunk that ran and declared no component, as a module's.
+    /// `ready`. Returns `None` for a chunk that ran and declared no component, as a module's. On a
+    /// reload, one that returned nothing fails, because a module returns what scripts share: its
+    /// file may be read as it's written.
     fn run_chunk(
         &mut self,
         world: &mut World,
@@ -1093,7 +1137,10 @@ impl Host {
             on,
         }) = loading.declared
         else {
-            return Ok(None);
+            return match before.is_some() && returned.is_nil() {
+                true => Err(no_component(path)),
+                false => Ok(None),
+            };
         };
         let mut requires = loading.required;
         requires.sort();

@@ -675,6 +675,8 @@ pub(crate) struct Hosts {
     /// As a run restores, its snapshot's scripts and modules (path, text), for a file whose text
     /// fails to load. Empty otherwise.
     kept: BTreeMap<String, String>,
+    /// The scripts and modules saved together that haven't reloaded yet ([`saves`](Self::saves)).
+    saves: RefCell<HashSet<String>>,
     #[cfg(feature = "dev")]
     debugger: Option<Arc<Debugger>>,
 }
@@ -1755,7 +1757,8 @@ impl Hosts {
     /// asks.
     ///
     /// - A script: the host that loaded it reloads it. It runs from the next tick, and fields
-    ///   change as [`Scripts`] says. Logs `Script reloaded`.
+    ///   change as [`Scripts`] says. Logs `Script reloaded`. One in a loaded folder becomes a
+    ///   module once `text` declares no component and returns something.
     /// - A module: each script that requires it reloads, in every host ([`reload_module`]). One
     ///   that nothing requires, in a loaded folder, becomes a script once `text` declares a
     ///   component.
@@ -1774,6 +1777,7 @@ impl Hosts {
     /// [`reload_module`]: Self::reload_module
     /// [`add_module`]: Self::add_module
     pub(crate) fn reload(&self, world: &mut World, path: &str, text: String) -> Result<()> {
+        self.saves.borrow_mut().remove(path);
         let host = self
             .hosts()
             .find(|host| host.borrow().loaded(path).is_some());
@@ -1870,7 +1874,8 @@ impl Hosts {
         }
         let mut scripts = 0;
         for host in self.hosts() {
-            scripts += host.borrow_mut().reload_requiring(world, path);
+            let saves = self.saves.borrow();
+            scripts += host.borrow_mut().reload_requiring(world, path, &saves);
         }
         info!(script = path, scripts, "Module reloaded");
         Ok(())
@@ -1908,6 +1913,14 @@ impl Hosts {
         for host in self.hosts() {
             host.borrow_mut().migrate(world);
         }
+    }
+
+    /// Notes that the scripts and modules `saves` names, saved together, reload next, each by an
+    /// edit of its own. So a module's reload doesn't warn that a script's old text fails with it
+    /// when the script's new one comes next.
+    #[cfg(feature = "dev")]
+    pub(crate) fn saves(&self, saves: impl Iterator<Item = String>) {
+        *self.saves.borrow_mut() = saves.collect();
     }
 
     /// The text the script or module at `path` loaded with, if one did.
@@ -2012,7 +2025,8 @@ impl Hosts {
             }
             for (idx, host) in hosts.iter().enumerate() {
                 if had_before {
-                    host.borrow_mut().reload_requiring(world, &module);
+                    let saves = self.saves.borrow();
+                    (host.borrow_mut()).reload_requiring(world, &module, &saves);
                 } else {
                     host.borrow_mut().rollback_requiring_removed_module(
                         world,
@@ -2033,8 +2047,8 @@ impl Hosts {
     /// component in another file. A run that `joins` warns `net.scripts_differ` of it. A host
     /// restarted in place doesn't, because its next look loads the file on both peers.
     ///
-    /// - It also drops what no reload changes into the host's: a script where the host has a module
-    ///   or another component's script, and a module where the host has a script.
+    /// - It also drops what a reload may not change into the host's: a script where the host has a
+    ///   module or another component's script, and a module where the host has a script.
     /// - A script that a layer loaded by its own path stays, with the modules it requires. Both
     ///   peers run the same code, so both load it, even one that a restart in place brought.
     pub(crate) fn drop_others(&self, scripts: &[(String, String)], joins: bool) -> Vec<String> {

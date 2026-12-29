@@ -357,6 +357,8 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
             (name, text)
         })
         .collect();
+    let names = saves.iter().map(|(name, _)| name.clone());
+    cx.script.hosts.saves(names);
     for (path, text) in saves {
         stack.offer_script(cx, path, text);
     }

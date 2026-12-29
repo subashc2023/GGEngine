@@ -162,7 +162,9 @@ local Critter = gg.declare("Critter", { speed = Tuning.speed })
 - **Where modules load from.** A script loads the modules it requires, and those they require,
   before its chunk runs. A folder of scripts may hold modules too: `Scripts::load_folder` loads a
   file that declares no component as a module. It becomes a script at a save that declares one,
-  unless a script or another module requires it.
+  unless a script or another module requires it. A script there becomes a module at a save that
+  declares no component and returns something. Entities keep the component it had, without its
+  hooks.
 - **The chunk.** A module's chunk runs like a script's, with the same refusals, once a VM until its
   text changes.
   - Calling `gg.declare` is `script.bad`.

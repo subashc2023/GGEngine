@@ -4785,6 +4785,24 @@ fn a_folder_s_modules_load_beside_its_scripts_and_one_added_loads_through_an_edi
     save(&mut cx, "scripts/foe.luau", foe).expect("a script");
     assert_eq!(text(&cx), (foe.to_owned(), 0));
     assert!(cx.world().component_named("Foe").is_some());
+    // A script becomes a module at a save that returns something and declares none. Its file read
+    // as it's written, which returns nothing, leaves it a script.
+    let entity = cx.world_mut().spawn(());
+    cx.world_mut().add_default(entity, "Foe").expect("added");
+    let cut = save(&mut cx, "scripts/foe.luau", "").expect_err("cut short");
+    assert_eq!(cut.code(), "script.bad");
+    let counts = "local hits = 0\nreturn function() hits += 1 end\n";
+    save(&mut cx, "scripts/foe.luau", counts).expect_err("a module keeps no state");
+    assert_eq!(text(&cx), (foe.to_owned(), 0), "a script as it was");
+    let module = "return { more = 1 }\n";
+    save(&mut cx, "scripts/foe.luau", module).expect("a module");
+    assert_eq!(text(&cx), (module.to_owned(), 0));
+    save(&mut cx, "scripts/more.luau", "return require(\"./foe\")\n").expect("it's required");
+    save(&mut cx, "scripts/more.luau", module).expect("reloaded");
+    save(&mut cx, "scripts/foe.luau", foe).expect("a script again");
+    assert_eq!(text(&cx), (foe.to_owned(), 0));
+    let health = cx.world().get_field(entity, "Foe", "health").expect("kept");
+    assert_eq!(health, crate::reflect::Value::F64(3.0));
     let uses = TUNED.replace("./tuning", "../shared/more");
     let uses = uses.replace("Tuning.step(entity[Mover.steps])", "Tuning.more");
     save(&mut cx, "scripts/tuned.luau", uses).expect("reloaded");
@@ -4868,10 +4886,12 @@ fn a_module_a_saved_script_requires_loads_with_it() {
 }
 
 /// Files saved together in a loaded folder load in the order they need each other, by modules and
-/// by components. One refused for what another file lacked loads as that file is saved.
+/// by components. One refused for what another file lacked loads as that file is saved. A module's
+/// reload doesn't warn of a script's old text when the script's new one is saved with it.
 #[cfg(feature = "dev")]
 #[test]
 fn files_saved_in_a_folder_load_after_what_they_need() {
+    let logged = crate::testing::logged();
     let dir = Scratch::new("luau-folder-watch");
     let (mut cx, _) = loaded(&dir, &[]);
     let scripts = dir.0.join("scripts");
@@ -4964,6 +4984,22 @@ fn files_saved_in_a_folder_load_after_what_they_need() {
     assert_eq!(stepped(&mut cx), 100, "its module's module saved");
     assert_eq!(text(&cx, "rune"), None, "its file is gone");
     assert_eq!(text(&cx, "glyph").as_deref(), Some(rune));
+
+    // The script's old text fails with the module saved with its new one.
+    let bad = || {
+        logged
+            .codes
+            .try_iter()
+            .filter(|code| code == "script.bad")
+            .count()
+    };
+    assert!(bad() > 0);
+    let runes = rune.replace(".rune", ".runes");
+    write("tuning.luau", "return { fresh = 5, runes = 2 }\n");
+    write("glyph.luau", &runes);
+    stepped(&mut cx);
+    assert_eq!(text(&cx, "glyph"), Some(runes));
+    assert_eq!(bad(), 0);
 }
 
 /// A restored run loads a script whose module's file fails as its snapshot held them, warning
