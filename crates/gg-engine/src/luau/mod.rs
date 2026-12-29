@@ -1767,7 +1767,9 @@ impl Hosts {
     ///
     /// - A script: the host that loaded it reloads it. It runs from the next tick, and fields
     ///   change as [`Scripts`] says. Logs `Script reloaded`.
-    /// - A module: each script that requires it reloads, in every host ([`reload_module`]).
+    /// - A module: each script that requires it reloads, in every host ([`reload_module`]). One
+    ///   that nothing requires, in a loaded folder, becomes a script once `text` declares a
+    ///   component.
     /// - Neither: the host that loaded a folder holding `path` adds it there, as a script or a
     ///   module. Outside such folders, it's added as a module ([`add_module`]).
     ///
@@ -1790,7 +1792,10 @@ impl Hosts {
         let folder = || self.hosts().find(|host| host.borrow().holds(path));
         let reloaded = match host {
             Some(host) => host.borrow_mut().reload(world, path, text),
-            None if module => self.reload_module(world, path, text),
+            None if module => match self.as_script(path, &text) {
+                Some(host) => self.turn_script(world, &host, path, text),
+                None => self.reload_module(world, path, text),
+            },
             None => match folder() {
                 Some(host) => host.borrow_mut().add(world, path, text),
                 None => self.add_module(world, path, text),
@@ -1804,6 +1809,47 @@ impl Hosts {
             gg_core::log_warn!(error, script = path, "{error:#}; {then}");
         }
         reloaded
+    }
+
+    /// The host to load the module at `path` as a script, now that its `text` declares a component:
+    /// the one that loaded a folder holding it.
+    ///
+    /// `None` while a script or another module requires it, because that takes a module. A file
+    /// saved first without a component, such as an empty one, is a module until then.
+    fn as_script(&self, path: &str, text: &str) -> Option<Common<Host>> {
+        compile::scan_components(text).0?;
+        let required = |(from, text): (&String, &String)| {
+            let mut required = modules::required(from, text).into_iter();
+            required.any(|(_, module)| module == path)
+        };
+        if self.hosts().any(|host| host.borrow().requires(path))
+            || self.store.borrow().iter().any(required)
+        {
+            return None;
+        }
+        self.hosts().find(|host| host.borrow().holds(path))
+    }
+
+    /// Loads the module at `path` in `host` as the script its `text` is now. If it fails, it stays
+    /// the module it was.
+    fn turn_script(
+        &self,
+        world: &mut World,
+        host: &Common<Host>,
+        path: &str,
+        text: String,
+    ) -> Result<()> {
+        let before = self.store.borrow_mut().remove(path);
+        for host in self.hosts() {
+            host.borrow().forget(path);
+        }
+        let added = host.borrow_mut().add(world, path, text);
+        if added.is_err()
+            && let Some(before) = before
+        {
+            self.store.borrow_mut().insert(path.to_owned(), before);
+        }
+        added
     }
 
     /// Changes the module at `path` to `text`, and reloads each script that requires it.
@@ -1873,6 +1919,17 @@ impl Hosts {
         for host in self.hosts() {
             host.borrow_mut().migrate(world);
         }
+    }
+
+    /// The text the script or module at `path` loaded with, if one did.
+    #[cfg(feature = "dev")]
+    pub(crate) fn text(&self, path: &str) -> Option<String> {
+        let script = self.hosts().find_map(|host| {
+            let host = host.borrow();
+            let at = host.loaded(path)?;
+            Some(host.scripts[at].text.clone())
+        });
+        script.or_else(|| self.store.borrow().get(path).cloned())
     }
 
     /// Each script loaded: its path and its text as last applied. A lockstep host sends them with

@@ -3,6 +3,7 @@
 //! The watch reloads a script as it's saved, through an edit, like scene files. It loads a script
 //! added to a folder whose scripts load through the same edit.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, mem};
@@ -88,13 +89,13 @@ impl Files {
     }
 }
 
-/// Watches each script found in the watched folders that isn't watched yet, and adds it to
-/// `saves` (a path and text) unless it fails to compile.
+/// Watches each script found in the watched folders that isn't watched yet, and adds its name to
+/// `saves` unless it fails to compile.
 ///
 /// The scripts go in the order [`Scripts::load_folder`](super::Scripts::load_folder) loads them.
 /// Returns whether every folder and new script could be read. A script that couldn't is found again
 /// by a later look.
-fn added(files: &mut Files, saves: &mut Vec<(String, String)>, appeared: &mut Vec<String>) -> bool {
+fn added(files: &mut Files, saves: &mut Vec<String>) -> bool {
     let mut read_all = true;
     for (folder, at) in &files.folders {
         let Ok(found) = crate::assets::files_in(at, super::is_script) else {
@@ -119,13 +120,12 @@ fn added(files: &mut Files, saves: &mut Vec<(String, String)>, appeared: &mut Ve
                 read_all = false;
                 continue;
             };
-            appeared.push(name.clone());
             let compiles = super::compiles(&name, &text);
             files.files.push(File {
                 name: name.clone(),
                 path,
                 stamp,
-                text: text.clone(),
+                text,
                 missing: false,
             });
             if let Err(error) = compiles {
@@ -136,85 +136,145 @@ fn added(files: &mut Files, saves: &mut Vec<(String, String)>, appeared: &mut Ve
                 );
                 continue;
             }
-            saves.push((name, text));
+            saves.push(name);
         }
     }
     read_all
 }
 
-/// Puts before each of `saves` (a path and text) the modules it requires that aren't watched
-/// yet, and those they require, read from the disk. Watches each.
+/// Adds to `saves` the modules each requires that aren't watched yet, and those they require, read
+/// from the disk. Watches each.
 ///
 /// A module that can't be read is watched as missing, so it's offered as it's saved. One that
 /// doesn't [`compile`](super::compiles) warns, and is offered once it's saved and compiles.
-fn with_modules(files: &mut Files, saves: Vec<(String, String)>) -> Vec<(String, String)> {
-    let mut ordered = Vec::with_capacity(saves.len());
-    for (name, text) in saves {
-        let path = files.files.iter().find(|file| file.name == name);
-        if let Some(path) = path.map(|file| file.path.clone()) {
-            modules(files, &name, &path, &text, &mut ordered);
+fn with_modules(files: &mut Files, saves: &mut Vec<String>) {
+    let mut next = 0;
+    while let Some(name) = saves.get(next) {
+        next += 1;
+        let file = files.files.iter().find(|file| file.name == *name);
+        let file = file.expect("a file saved is watched");
+        let from = file.path.clone();
+        for (spec, module) in super::modules::required(name, &file.text) {
+            if files.files.iter().any(|file| file.name == module) {
+                continue;
+            }
+            let path = super::modules::path_of(&from, &spec);
+            let stamp = stamp(&path);
+            let read = fs::read_to_string(&path);
+            let missing = read.is_err();
+            let text = read.unwrap_or_default();
+            let compiles = super::compiles(&module, &text);
+            files.files.push(File {
+                name: module.clone(),
+                path,
+                stamp: stamp.filter(|_| !missing),
+                text,
+                missing,
+            });
+            if missing {
+                continue;
+            }
+            if let Err(error) = compiles {
+                gg_core::log_warn!(
+                    error,
+                    script = module,
+                    "{error:#}; the module loads once it's saved and compiles"
+                );
+                continue;
+            }
+            saves.push(module);
         }
-        ordered.push((name, text));
+    }
+}
+
+/// What each watched file's text needs of the others, by their names.
+struct Needs<'a> {
+    /// The modules it requires.
+    modules: HashMap<&'a str, Vec<String>>,
+    /// Those modules, and the scripts that declare the components it names.
+    all: HashMap<&'a str, Vec<String>>,
+}
+
+impl<'a> Needs<'a> {
+    fn of(files: &'a Files) -> Self {
+        let scanned: Vec<(Option<String>, Vec<String>)> = (files.files.iter())
+            .map(|file| super::compile::scan_components(&file.text))
+            .collect();
+        let mut needs = Self {
+            modules: HashMap::new(),
+            all: HashMap::new(),
+        };
+        for (file, (_, uses)) in files.files.iter().zip(&scanned) {
+            let required = super::modules::required(&file.name, &file.text).into_iter();
+            let modules: Vec<String> = required.map(|(_, module)| module).collect();
+            let declarers = (files.files.iter().zip(&scanned))
+                .filter(|(_, (declares, _))| declares.as_ref().is_some_and(|it| uses.contains(it)))
+                .map(|(declarer, _)| declarer.name.clone());
+            let all = declarers.chain(modules.iter().cloned()).collect();
+            needs.modules.insert(&file.name, modules);
+            needs.all.insert(&file.name, all);
+        }
+        needs
+    }
+
+    /// The files among `saves`, other than `name`, that `name` needs by `needs`, directly or
+    /// through any others.
+    fn among(needs: &HashMap<&str, Vec<String>>, name: &str, saves: &[String]) -> HashSet<String> {
+        let mut reached = HashSet::from([name]);
+        let mut left = vec![name];
+        while let Some(from) = left.pop() {
+            for need in needs.get(from).into_iter().flatten() {
+                if reached.insert(need) {
+                    left.push(need);
+                }
+            }
+        }
+        reached.remove(name);
+        let saved = saves.iter().filter(|save| reached.contains(&***save));
+        saved.cloned().collect()
+    }
+}
+
+/// Adds to `saves` each other watched file that needs one of them and doesn't run its text: a save
+/// refused earlier, which may load now. One that doesn't compile stays out.
+fn refused(files: &Files, needs: &Needs, hosts: &super::Hosts, saves: &mut Vec<String>) {
+    let mut again = Vec::new();
+    for file in &files.files {
+        if !file.missing
+            && !saves.contains(&file.name)
+            && hosts.text(&file.name).as_ref() != Some(&file.text)
+            && !Needs::among(&needs.all, &file.name, saves).is_empty()
+            && super::compiles(&file.name, &file.text).is_ok()
+        {
+            again.push(file.name.clone());
+        }
+    }
+    saves.append(&mut again);
+}
+
+/// Puts each of `saves` after those it needs. Of files that need each other, a module goes before
+/// what requires it, and the rest go in the order given.
+fn ordered(needs: &Needs, saves: &[String]) -> Vec<String> {
+    let mut left: Vec<_> = (saves.iter())
+        .map(|name| {
+            let [modules, all] =
+                [&needs.modules, &needs.all].map(|needs| Needs::among(needs, name, saves));
+            (name, modules, all)
+        })
+        .collect();
+    let mut ordered = Vec::with_capacity(left.len());
+    while !left.is_empty() {
+        let at = (left.iter().position(|(_, _, all)| all.is_empty()))
+            .or_else(|| left.iter().position(|(_, modules, _)| modules.is_empty()))
+            .unwrap_or(0);
+        let (name, ..) = left.remove(at);
+        for (_, modules, all) in &mut left {
+            modules.remove(name);
+            all.remove(name);
+        }
+        ordered.push(name.clone());
     }
     ordered
-}
-
-/// Adds to `ordered` the modules the text `text`, of the file named `name` at `path`, requires
-/// that aren't watched yet, as [`with_modules`] says.
-fn modules(
-    files: &mut Files,
-    name: &str,
-    path: &Path,
-    text: &str,
-    ordered: &mut Vec<(String, String)>,
-) {
-    for (spec, module) in super::modules::required(name, text) {
-        if files.files.iter().any(|file| file.name == module) {
-            continue;
-        }
-        let at = super::modules::path_of(path, &spec);
-        let stamp = stamp(&at);
-        let read = fs::read_to_string(&at);
-        let missing = read.is_err();
-        let text = read.unwrap_or_default();
-        files.files.push(File {
-            name: module.clone(),
-            path: at.clone(),
-            stamp: stamp.filter(|_| !missing),
-            text: text.clone(),
-            missing,
-        });
-        if missing {
-            continue;
-        }
-        if let Err(error) = super::compiles(&module, &text) {
-            gg_core::log_warn!(
-                error,
-                script = module,
-                "{error:#}; the module loads once it's saved and compiles"
-            );
-            continue;
-        }
-        modules(files, &module, &at, &text, ordered);
-        ordered.push((module, text));
-    }
-}
-
-/// Puts after `saves` each watched file not among them whose text requires one of `appeared`, the
-/// files just found. A script saved before the module it requires was there loads so.
-fn requiring(files: &Files, saves: &mut Vec<(String, String)>, appeared: &[String]) {
-    if appeared.is_empty() {
-        return;
-    }
-    for file in &files.files {
-        if file.missing || saves.iter().any(|(name, _)| *name == file.name) {
-            continue;
-        }
-        let required = super::modules::required(&file.name, &file.text);
-        if required.iter().any(|(_, module)| appeared.contains(module)) {
-            saves.push((file.name.clone(), file.text.clone()));
-        }
-    }
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -229,6 +289,9 @@ fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
 /// the same point. A lockstep host offers the edit for a tick, and both peers apply it before that
 /// tick ([`Stack::offer_script`]). A script that doesn't [`compile`](super::compiles) warns and
 /// runs as it did. A lockstep joiner doesn't look, because it runs its host's scripts.
+///
+/// The files saved since go in the order they need each other. With them goes each file whose text
+/// was refused and that needs one of them, because what it lacked may be there now.
 pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
     let now = Instant::now();
     let files = &mut cx.dev.scripts;
@@ -242,7 +305,6 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
     let started = SystemTime::now();
     let mut read_all = true;
     let mut saves = Vec::new();
-    let mut appeared = Vec::new();
     for file in &mut files.files {
         let stamp = stamp(&file.path);
         if stamp.is_none() || stamp == file.stamp {
@@ -255,14 +317,12 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
             continue;
         };
         file.stamp = stamp;
-        if mem::take(&mut file.missing) {
-            appeared.push(file.name.clone());
-        }
-        if text == file.text {
+        let appeared = mem::take(&mut file.missing);
+        if text == file.text && !appeared {
             continue;
         }
-        file.text.clone_from(&text);
-        if let Err(error) = super::compiles(&file.name, &text) {
+        file.text = text;
+        if let Err(error) = super::compiles(&file.name, &file.text) {
             gg_core::log_warn!(
                 error,
                 script = file.name,
@@ -270,14 +330,25 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
             );
             continue;
         }
-        saves.push((file.name.clone(), text));
+        saves.push(file.name.clone());
     }
-    read_all &= added(files, &mut saves, &mut appeared);
-    let mut saves = with_modules(files, saves);
-    requiring(files, &mut saves, &appeared);
+    read_all &= added(files, &mut saves);
     if read_all {
         files.looked_at = Some(started);
     }
+    if saves.is_empty() {
+        return;
+    }
+    with_modules(files, &mut saves);
+    let needs = Needs::of(files);
+    refused(files, &needs, &cx.script.hosts, &mut saves);
+    let saves: Vec<(String, String)> = (ordered(&needs, &saves).into_iter())
+        .map(|name| {
+            let file = files.files.iter().find(|file| file.name == name);
+            let text = file.expect("a file saved is watched").text.clone();
+            (name, text)
+        })
+        .collect();
     for (path, text) in saves {
         stack.offer_script(cx, path, text);
     }

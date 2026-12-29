@@ -128,6 +128,9 @@ Lifecycle, in order:
      requires, fails, the script and its modules load as the snapshot held them, with a warning
      of the failure's code. The game then reads the files again, so a fixed file reloads as it
      would on save.
+   - Files saved together load in the order they need each other: a module before what requires it,
+     and a script before one that names its component.
+   - A save refused for what another file lacked is tried again as that file is saved.
    - A script added to a loaded folder loads the same way, between ticks. One that fails loads at
      its next save. A script taken out runs on until the game starts again.
    - So a changed default reaches only components made after the reload. A number to tune as the
@@ -157,7 +160,8 @@ local Critter = gg.declare("Critter", { speed = Tuning.speed })
   `./` or `../`. `.luau` may be left off. A module not there is `script.no_module`.
 - **Where modules load from.** A script loads the modules it requires, and those they require,
   before its chunk runs. A folder of scripts may hold modules too: `Scripts::load_folder` loads a
-  file that declares no component as a module.
+  file that declares no component as a module. It becomes a script at a save that declares one,
+  unless a script or another module requires it.
 - **The chunk.** A module's chunk runs like a script's, with the same refusals, once a VM until its
   text changes.
   - Calling `gg.declare` is `script.bad`.
@@ -167,7 +171,6 @@ local Critter = gg.declare("Critter", { speed = Tuning.speed })
 - **Reload** (development builds, on save, between ticks). Each script that requires the module,
   directly or through other modules, reloads with it from the next tick.
   - The module runs alone first. If it fails, the module and its scripts run as they did.
-  - A script saved before a module it requires is there loads once the module is saved.
 - Mods go without `require`.
 
 ## Types

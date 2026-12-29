@@ -4767,6 +4767,24 @@ fn a_folder_s_modules_load_beside_its_scripts_and_one_added_loads_through_an_edi
     let declares = stepper(1, "by = 1");
     let unknown = save(&mut cx, "shared/step.luau", declares).expect_err("a script outside");
     assert_eq!(unknown.code(), "script.unknown");
+    // A file saved empty first is a module, and a script once its text declares a component.
+    save(&mut cx, "scripts/foe.luau", "").expect("a module");
+    let foe = "return gg.declare(\"Foe\", { health = 3 })\n";
+    save(&mut cx, "scripts/more.luau", "return require(\"./foe\")\n").expect("reloaded");
+    let required = save(&mut cx, "scripts/foe.luau", foe).expect_err("a module requires it");
+    assert_eq!(required.code(), "script.bad");
+    save(&mut cx, "scripts/more.luau", "return { more = 1 }\n").expect("reloaded");
+    let broken = format!("error(\"broken\")\n{foe}");
+    save(&mut cx, "scripts/foe.luau", broken).expect_err("it fails as it runs");
+    let text = |cx: &Context| {
+        let applied = cx.script.hosts.applied().into_iter();
+        let mut texts = applied.filter(|(path, _)| path == "scripts/foe.luau");
+        (texts.next().expect("loaded").1, texts.count())
+    };
+    assert_eq!(text(&cx), (String::new(), 0), "a module as it was");
+    save(&mut cx, "scripts/foe.luau", foe).expect("a script");
+    assert_eq!(text(&cx), (foe.to_owned(), 0));
+    assert!(cx.world().component_named("Foe").is_some());
     let uses = TUNED.replace("./tuning", "../shared/more");
     let uses = uses.replace("Tuning.step(entity[Mover.steps])", "Tuning.more");
     save(&mut cx, "scripts/tuned.luau", uses).expect("reloaded");
@@ -4847,6 +4865,75 @@ fn a_module_a_saved_script_requires_loads_with_it() {
     look(&mut cx);
     host.run(cx.world_mut());
     assert_eq!(cx.world().get::<Mover>(mover).expect("a mover").steps, 106);
+}
+
+/// Files saved together in a loaded folder load in the order they need each other, by modules and
+/// by components. One refused for what another file lacked loads as that file is saved.
+#[cfg(feature = "dev")]
+#[test]
+fn files_saved_in_a_folder_load_after_what_they_need() {
+    let dir = Scratch::new("luau-folder-watch");
+    let (mut cx, _) = loaded(&dir, &[]);
+    let scripts = dir.0.join("scripts");
+    fs::create_dir_all(scripts.join("lib")).expect("a directory");
+    let write = |name: &str, text: &str| fs::write(scripts.join(name), text).expect("written");
+    write("tuned.luau", &stepper(1, "by = 1").replace("Step", "Tuned"));
+    let mut host = Scripts::new().expect("Luau starts");
+    host.load_folder(&mut cx, &scripts).expect("loaded");
+    let mover = cx.world_mut().spawn(Mover::new());
+    cx.world_mut().add_default(mover, "Tuned").expect("added");
+    let mut stack = crate::layer::Stack::default();
+    // The steps the mover takes in a tick after a look.
+    let mut stepped = |cx: &mut Context| {
+        // Past the look's least time apart, and the stamp's resolution.
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        look(cx, &mut stack);
+        let steps = |cx: &Context| cx.world().get::<Mover>(mover).expect("a mover").steps;
+        let before = steps(cx);
+        host.run(cx.world_mut());
+        steps(cx) - before
+    };
+    let names = |own: &str, other: &str| {
+        format!("local Other = gg.component(\"{other}\")\nreturn gg.declare(\"{own}\", {{}})\n")
+    };
+    let declared = |cx: &Context, name: &str| cx.world().component_named(name).is_some();
+
+    write("tuned.luau", TUNED);
+    write("tuning.luau", &tuning(3));
+    write("lib/add.luau", ADD);
+    write("ash.luau", &names("Ash", "Birch"));
+    write("birch.luau", "return gg.declare(\"Birch\", {})\n");
+    write("cedar.luau", &names("Cedar", "Elm"));
+    assert_eq!(stepped(&mut cx), 3, "a script and its new modules");
+    assert!(declared(&cx, "Ash"), "after the script it names");
+    assert!(!declared(&cx, "Cedar"), "names a component not there");
+
+    // The script's chunk fails until its module has `fresh`. The module names the script's
+    // component, which the script declared before.
+    let fresh = TUNED.replace("local Mover", "local fresh = Tuning.fresh * 2\nlocal Mover");
+    write(
+        "tuned.luau",
+        &fresh.replace(
+            "Tuning.step(entity[Mover.steps])",
+            "entity[Mover.steps] + fresh",
+        ),
+    );
+    assert_eq!(stepped(&mut cx), 3, "runs as it did");
+    write(
+        "tuning.luau",
+        "local _Tuned = gg.component(\"Tuned\")\nreturn { fresh = 5 }\n",
+    );
+    write("elm.luau", "return gg.declare(\"Elm\", {})\n");
+    assert_eq!(stepped(&mut cx), 10, "its module saved");
+    assert!(declared(&cx, "Cedar"), "the script it names saved");
+
+    // The script requires a new module, which requires one that fails.
+    write("tuned.luau", &TUNED.replace("./tuning", "./outer"));
+    write("outer.luau", "return require(\"./later\")\n");
+    write("later.luau", "return {\n");
+    assert_eq!(stepped(&mut cx), 10, "runs as it did");
+    write("later.luau", &tuning(100));
+    assert_eq!(stepped(&mut cx), 100, "its module's module saved");
 }
 
 /// A restored run loads a script whose module's file fails as its snapshot held them, warning
