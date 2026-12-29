@@ -438,7 +438,9 @@ fn steps(cx: &Context, keeper: Keeper, author: &str, undo: bool, operations: &[O
     let ours = log.and_then(if undo { Log::undoable } else { Log::redoable });
     ours.is_some_and(|ours| {
         let alike = |(ours, theirs): (&Operation, &Operation)| {
-            ours == theirs || (sets_rows(world, ours) && same_field(ours, theirs))
+            // A NaN isn't equal to itself, but both logs write it alike.
+            let same = || sets_rows(world, ours) || format!("{ours:?}") == format!("{theirs:?}");
+            ours == theirs || (same_field(ours, theirs) && same())
         };
         ours.len() == operations.len() && ours.iter().zip(operations).all(alike)
     })
@@ -580,6 +582,17 @@ mod tests {
         check(undo(false), false, (6.0, 0.0));
         check(undo(false), false, (0.0, 0.0));
 
+        // A NaN is no number's equal, itself included, yet the two undos are of one edit.
+        offer_now(&mut stack, &mut cx, apply("a", set_x(id, f64::NAN)), false).expect("applied");
+        offer_now(&mut stack, &mut cx, undo(false), false).expect("undone");
+        assert!(stack.take_not_kept().is_none());
+        assert_eq!(positions(&cx, id), (0.0, 0.0));
+
+        let mut check = |edit, play, expected| {
+            offer_now(&mut stack, &mut cx, edit, play).expect("applied");
+            assert_eq!(positions(&cx, id), expected);
+            assert!(stack.take_not_kept().is_none());
+        };
         check(apply("a", set_x(id, 8.0)), false, (8.0, 8.0));
         check(append(9.0), true, (9.0, 8.0));
         check(undo(false), false, (8.0, 8.0));
