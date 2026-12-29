@@ -775,6 +775,8 @@ save: a table under a name.
   (Rust's `Context::read_state`). Headless runs and tests write and read none. A run reads the file
   as it starts. A file that can't be read warns `script.bad_saves`, one that can't be written warns
   `engine.state`, and the run goes on.
+  - What the file holds outlasts the editor's Stop and a restart from an older snapshot, so
+    `gg.load` still gives it.
   - A thread writes the file, so a save never holds up a frame.
   - A rollback host waits for the tick to settle and writes the last confirmed world's saves.
   - One that can't be read is never written over. The run starts with its backup, the saves as the

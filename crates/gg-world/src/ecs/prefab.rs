@@ -161,9 +161,9 @@ pub struct Overrides {
     pub added: Vec<String>,
 }
 
-/// What instances take as their prefab's file changes, per [`World::refits`].
+/// What instances take as their prefabs' files change, per [`World::refits_all`].
 ///
-/// It holds each outermost instance as the prefab gave it and as it gives it now.
+/// It holds each outermost instance as its prefab gave it and as it gives it now.
 #[cfg(feature = "dev")]
 pub struct Refits {
     /// The serial of the only world that takes it.
@@ -658,34 +658,58 @@ impl World {
         (given, children)
     }
 
-    /// What each instance takes when `prefab`'s file holds `text` in place of what it held, for
-    /// [`refit_prefab`](Self::refit_prefab).
-    ///
-    /// It holds each outermost instance as the prefab gave it and as it gives it now. A context
-    /// checks that every world takes the text before any world does.
-    ///
-    /// Fails like `Expanding::template` for the prefab as it was or as `text` holds it. An
-    /// example is `scene.prefab_cycle` for a text that links the prefab itself.
+    /// [`refits_all`](Self::refits_all) of one prefab, whose file holds `text`.
     #[cfg(feature = "dev")]
     #[doc(hidden)]
     pub fn refits(&self, prefab: Prefab, text: &Arc<str>) -> Result<Refits> {
+        self.refits_all(&[(prefab, Arc::clone(text))])
+    }
+
+    /// What each instance takes when each prefab's file in `texts` holds its text there in place
+    /// of what it held, for [`refit_prefab`](Self::refit_prefab).
+    ///
+    /// It holds each outermost instance as its prefab gave it and as it gives it now. What it held
+    /// may be from an earlier build (`Expanding::earlier`). A context checks that every world
+    /// takes the texts before any world does.
+    ///
+    /// An instance of another prefab, whose text doesn't load as it is, takes nothing.
+    ///
+    /// Fails like `Expanding::template` for a prefab as it was or as `texts` hold it. An example
+    /// is `scene.prefab_cycle` for a text that links its own prefab.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn refits_all(&self, texts: &[(Prefab, Arc<str>)]) -> Result<Refits> {
         let _zone = gg_core::zone!();
         let mut roots: Vec<Entity> = self
             .query::<(Entity, &PrefabRoot)>()
             .map(|(e, _)| e)
             .collect();
         roots.sort_unstable_by_key(|&root| (self.depth(root), self.id(root)));
-        let mut was = Expanding::default();
-        let mut now = Expanding::with_text(prefab, Arc::clone(text));
+        let mut was = Expanding::earlier();
+        let mut now = Expanding::with_texts(texts);
         let mut claimed = HashSet::new();
+        let mut broken = HashSet::new();
         let mut instances = Vec::new();
         for root in roots {
             let id = self.id(root).expect("alive");
-            if claimed.contains(&id) {
+            let &PrefabRoot(prefab) = self.get(root).expect("a root");
+            if claimed.contains(&id) || broken.contains(&prefab) {
                 continue;
             }
-            let old = self.instance(root, &mut was)?.expect("a root");
-            let new = self.instance(root, &mut now)?.expect("a root");
+            let old = self.instance(root, &mut was);
+            let refit = old.and_then(|old| Ok((old, self.instance(root, &mut now)?)));
+            let (old, new) = match refit {
+                Ok((old, new)) => (old.expect("a root"), new.expect("a root")),
+                Err(error) => {
+                    // Its prefab's text may name what a rebuild took away, which holds up no other.
+                    let given = texts.iter().any(|&(of, _)| of == prefab);
+                    if given || self.instance(root, &mut Expanding::default()).is_ok() {
+                        return Err(error);
+                    }
+                    broken.insert(prefab);
+                    continue;
+                }
+            };
             claimed.extend(old.ids[1..].iter().copied());
             instances.push((old, new));
         }
@@ -695,8 +719,8 @@ impl World {
         })
     }
 
-    /// Has each instance take what its prefab's file holds now, per `refits` from
-    /// [`refits`](Self::refits) in this world:
+    /// Has each instance take what its prefabs' files hold now, per `refits` from
+    /// [`refits_all`](Self::refits_all) in this world:
     ///
     /// - a field still as the prefab gave it takes the new value. A differing field is kept;
     /// - a newly given component is added. A component no longer given is removed where it's as

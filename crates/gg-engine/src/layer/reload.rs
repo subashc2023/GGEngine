@@ -21,6 +21,8 @@ use crate::font::{self, Font};
 use crate::hot_reload::{Asset as HotAsset, HotReload, ReadTexture, Reloaded, Source};
 use crate::image::Image;
 use crate::model;
+#[cfg(feature = "dev")]
+use crate::snapshot::Snapshot;
 use crate::{Prefab, gltf};
 
 impl Context {
@@ -387,25 +389,13 @@ impl Context {
         {
             return;
         }
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a text that doesn't load is refused below, and warned"
-        )]
-        let _ = self.load_scene_assets(&text);
         let text: Arc<str> = text.into();
-        // Find each world's refits before any takes them, so all take the text or none.
-        let refits = self.world.refits(prefab, &text).and_then(|refits| {
-            let edited = self.dev.edited.as_ref();
-            let edited = edited.map(|edited| edited.world.refits(prefab, &text));
-            let kept = (self.dev.kept.iter()).map(|kept| kept.world.refits(prefab, &text));
-            Ok((
-                refits,
-                edited.transpose()?,
-                kept.collect::<Result<Vec<_>, _>>()?,
-            ))
-        });
-        let (refits, edited_refits, kept_refits) = match refits {
-            Ok(refits) => refits,
+        match self.refit_prefabs(&[(prefab, Arc::clone(&text))]) {
+            Ok(()) => info!(
+                code = gg_api::events::PREFAB_RELOADED,
+                prefab = &*named,
+                "Prefab reloaded"
+            ),
             Err(error) => {
                 gg_core::log_warn!(
                     error,
@@ -418,9 +408,34 @@ impl Context {
                     text: text.to_string(),
                     again: false,
                 });
-                return;
             }
-        };
+        }
+    }
+
+    /// Puts each text of `texts` in place of what its prefab held, in every world, or none of them
+    /// ([`reload_prefab`](Self::reload_prefab)).
+    ///
+    /// Fails like [`World::refits_all`], changing nothing.
+    #[cfg(feature = "dev")]
+    fn refit_prefabs(&mut self, texts: &[(Prefab, Arc<str>)]) -> gg_core::Result<()> {
+        for (_, text) in texts {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a text that doesn't load is refused below"
+            )]
+            let _ = self.load_scene_assets(text);
+        }
+        // Find each world's refits before any takes them.
+        let refits = self.world.refits_all(texts)?;
+        let edited_refits = self.dev.edited.as_ref();
+        let edited_refits = edited_refits.map(|edited| edited.world.refits_all(texts));
+        let edited_refits = edited_refits.transpose()?;
+        let kept_refits = self
+            .dev
+            .kept
+            .iter()
+            .map(|kept| kept.world.refits_all(texts));
+        let kept_refits = kept_refits.collect::<gg_core::Result<Vec<_>>>()?;
         self.world.refit_prefab(refits);
         if let (Some(edited), Some(refits)) = (&mut self.dev.edited, edited_refits) {
             edited.world.refit_prefab(refits);
@@ -428,13 +443,91 @@ impl Context {
         for (kept, refits) in self.dev.kept.iter_mut().zip(kept_refits) {
             kept.world.refit_prefab(refits);
         }
-        self.add_assets(|assets| assets.set_prefab_text(prefab, text));
+        self.add_assets(|assets| {
+            for (prefab, text) in texts {
+                assets.set_prefab_text(*prefab, Arc::clone(text));
+            }
+        });
         self.dev.advance_edit(true);
-        info!(
-            code = gg_api::events::PREFAB_RELOADED,
-            prefab = &*named,
-            "Prefab reloaded"
-        );
+        Ok(())
+    }
+
+    /// Has each loaded prefab hold what it did in `snapshot`'s run, and returns those whose files
+    /// hold another text, with that text.
+    ///
+    /// So the worlds, scenes and logs a restore reads find the prefabs that made their instances.
+    /// [`take_prefabs`](Self::take_prefabs) then has the instances take the files' texts.
+    #[cfg(feature = "dev")]
+    pub(crate) fn hold_prefabs(&mut self, snapshot: &Snapshot) -> Vec<(Prefab, Arc<str>)> {
+        let mut changed = Vec::new();
+        for (path, was) in &snapshot.prefabs {
+            let assets = &self.project.assets;
+            let Some(prefab) = assets.prefab(path) else {
+                continue;
+            };
+            let now = assets.prefab_text(prefab).filter(|now| ***now != **was);
+            if let Some(now) = now {
+                changed.push((prefab, Arc::clone(now)));
+                self.add_assets(|assets| assets.set_prefab_text(prefab, was.as_str().into()));
+            }
+        }
+        changed
+    }
+
+    /// Has instances take their prefabs' files' texts, `changed` since the snapshot restored
+    /// ([`hold_prefabs`](Self::hold_prefabs)), like [`reload_prefab`](Self::reload_prefab).
+    ///
+    /// They take all at once, because one may need another. Where one doesn't load, the others
+    /// take what they can without it, and it warns with its error's code. It keeps what the
+    /// snapshot held, even if this build can't load that, because its instances were made from it.
+    /// So they take what changed once its file loads.
+    #[cfg(feature = "dev")]
+    pub(crate) fn take_prefabs(&mut self, mut changed: Vec<(Prefab, Arc<str>)>) {
+        if changed.is_empty() {
+            return;
+        }
+        let taken = |cx: &Self, prefab| {
+            info!(
+                code = gg_api::events::PREFAB_RELOADED,
+                prefab = cx.project.assets.prefab_path(prefab),
+                "Prefab changed since the snapshot, and its instances took the change"
+            );
+        };
+        if self.refit_prefabs(&changed).is_ok() {
+            changed.iter().for_each(|&(prefab, _)| taken(self, prefab));
+            return;
+        }
+        let mut refused = Vec::new();
+        let mut before = usize::MAX;
+        while changed.len() < before {
+            before = changed.len();
+            refused.clear();
+            changed.retain(|one| match self.refit_prefabs(std::slice::from_ref(one)) {
+                Ok(()) => {
+                    taken(self, one.0);
+                    false
+                }
+                Err(error) => {
+                    refused.push(error);
+                    true
+                }
+            });
+        }
+        for ((prefab, text), error) in changed.into_iter().zip(refused) {
+            let author = self.project.assets.prefab_path(prefab);
+            gg_core::log_warn!(
+                error,
+                prefab = author,
+                "{error:#}; the prefab changed since the snapshot, and its instances stay as the \
+                 snapshot held them"
+            );
+            self.dev.refused_prefabs.push(RefusedPrefab {
+                prefab,
+                path: crate::scene_files::path_of(self.project.root.as_deref(), author),
+                text: text.to_string(),
+                again: false,
+            });
+        }
     }
 
     /// Like [`watch_texture`](Self::watch_texture), for the UI file or theme of watch `watch`

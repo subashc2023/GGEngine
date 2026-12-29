@@ -611,6 +611,16 @@ impl Context {
         }
     }
 
+    /// The world's scripts' saves, in a run that writes their file ([`follow_asks`]). They are
+    /// what the file holds.
+    ///
+    /// [`follow_asks`]: Self::follow_asks
+    #[cfg(feature = "dev")]
+    pub(crate) fn scripts_saves(&self) -> Option<&saves::Saves> {
+        let writes = self.run.state.is_some() && !self.session.took_world;
+        self.world.resource::<saves::Saves>().filter(|_| writes)
+    }
+
     /// Puts the scripts' saves that the player's data folder holds into the world, as a run
     /// starts. A run that keeps no state (headless, tests) has none.
     pub(crate) fn read_script_saves(&mut self) {
@@ -628,6 +638,71 @@ mod tests {
     use crate::Context;
     use crate::audio;
     use crate::dirs::tests::Scratch;
+
+    /// A stop keeps what the copy's scripts saved, and so does a restart from a snapshot older than
+    /// a save. So the next save's file still holds it.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn saves_outlast_the_playing_copy_and_an_older_snapshot() {
+        use crate::layer::Stack;
+        use crate::luau::saves::{self, Saves};
+        use crate::reflect::Value;
+        use crate::snapshot::{self, Run, Snapshot};
+
+        let scratch = Scratch::new("stopped-save");
+        let mut cx = Context::seeded(0);
+        cx.keep_state_in(scratch.0.clone());
+        let save = |cx: &mut Context, saved: Saves| {
+            cx.world_mut().insert_resource(saved);
+            cx.world_mut().asks().save = true;
+            cx.follow_asks();
+        };
+        let progress = |level| {
+            let level = ("level".into(), Value::F64(level));
+            Saves::of("progress", Value::Struct(vec![level]))
+        };
+        let mut stack = Stack::default();
+        stack.play(&mut cx, 0);
+        let line = |cx: &Context| saves::line(cx.world());
+        save(&mut cx, progress(1.0));
+        let saved = line(&cx).expect("saved");
+        stack.stop(&mut cx);
+        assert_eq!(line(&cx).as_ref(), Some(&saved));
+        stack.play(&mut cx, 0);
+        assert_eq!(line(&cx).as_ref(), Some(&saved));
+
+        let open = crate::scene_files::Open::default();
+        let of = snapshot::Of {
+            world: cx.world(),
+            scenes: &[],
+            cached: &[],
+            open: &open,
+            scripts: &[],
+            mods: &[],
+            seen: None,
+            took: false,
+            sent: false,
+            exposure: None,
+        };
+        let run = Run::Held {
+            world: Box::new(cx.world().clone()),
+            scenes: Vec::new(),
+            open: open.clone(),
+            ticks: 0,
+        };
+        let older = snapshot::write(&of, &run, "Tested", &[], 1).expect("written");
+        let older = Snapshot::parse(older, "older".to_owned(), "Tested").expect("read");
+        save(&mut cx, progress(2.0));
+        let saved = line(&cx).expect("saved");
+        let mut cx = Context::seeded(0);
+        cx.keep_state_in(scratch.0.clone());
+        cx.read_script_saves();
+        let mut stack = Stack::default();
+        stack.restore(&mut cx, &older, true).expect("restored");
+        assert_eq!(line(&cx).as_ref(), Some(&saved));
+        stack.stop(&mut cx).expect("it played");
+        assert_eq!(line(&cx).as_ref(), Some(&saved));
+    }
 
     /// The second predicted save is taken back after the first one reached disk.
     #[test]

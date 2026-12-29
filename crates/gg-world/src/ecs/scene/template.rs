@@ -236,16 +236,34 @@ pub(crate) struct Expanding {
     made: HashMap<Prefab, CachedTemplate>,
     /// The text to make each prefab here from, in place of the assets' text, such as a reload's.
     texts: HashMap<Prefab, Arc<str>>,
+    /// Whether an earlier build may have read the texts ([`earlier`](Self::earlier)).
+    earlier: bool,
 }
 
 impl Expanding {
-    /// Makes `prefab`'s template from `text`, and the rest from the assets.
+    /// Makes the templates of the prefabs in `texts` from those, and the rest from the assets.
     #[cfg(feature = "dev")]
-    pub(crate) fn with_text(prefab: Prefab, text: Arc<str>) -> Self {
+    pub(crate) fn with_texts(texts: &[(Prefab, Arc<str>)]) -> Self {
         Self {
-            texts: HashMap::from([(prefab, text)]),
+            texts: texts.iter().cloned().collect(),
             ..Self::default()
         }
+    }
+
+    /// Makes templates from the assets' texts as an earlier build may have read them.
+    ///
+    /// Components, fields and values the world's types don't take are left out, as a load of that
+    /// build's world leaves them out. So the templates are what its instances loaded as.
+    #[cfg(feature = "dev")]
+    pub(crate) fn earlier() -> Self {
+        Self {
+            earlier: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn is_earlier(&self) -> bool {
+        self.earlier
     }
 
     fn note_child_depth(&mut self, depth: usize) {
@@ -314,9 +332,7 @@ impl Expanding {
             self.note_child_depth(entry.depth);
             return Ok(entry.template);
         }
-        let revision = self
-            .texts
-            .is_empty()
+        let revision = (self.texts.is_empty() && !self.earlier)
             .then(|| (assets.revision(), world.components.revision()));
         if let Some(rev) = revision {
             let cached = {
@@ -637,6 +653,182 @@ mod tests {
         // Applying `refits` updates the instance spawned from `outer` to `new_inner`.
         world.refit_prefab(refits);
         assert_eq!(world.get::<Tag>(inner_root), Some(&Tag { value: 99 }));
+    }
+
+    /// The components of an earlier build, and of the one that reads its texts.
+    #[cfg(feature = "dev")]
+    mod builds {
+        use gg_core::math::Vec2;
+
+        #[derive(Clone, crate::Reflect)]
+        pub(super) enum WasFuel {
+            Oil,
+            Coal,
+        }
+
+        #[derive(Clone, crate::Reflect)]
+        pub(super) enum Fuel {
+            Oil,
+            Steam,
+        }
+
+        #[derive(Clone, crate::Reflect)]
+        pub(super) enum WasCap {
+            Off,
+            Open,
+            Shut(u8),
+        }
+
+        #[derive(Clone, crate::Reflect)]
+        pub(super) enum Cap {
+            Off,
+            Open { by: u8 },
+            Shut,
+        }
+
+        #[derive(Clone, crate::Reflect)]
+        pub(super) struct WasTank {
+            fuel: WasFuel,
+            size: u32,
+        }
+
+        #[derive(Clone, crate::Reflect)]
+        pub(super) struct Tank {
+            fuel: Fuel,
+            size: u32,
+        }
+
+        #[derive(Clone, crate::Component)]
+        #[reflect(name = "Engine")]
+        pub(super) struct WasEngine {
+            fuel: WasFuel,
+            tank: WasTank,
+            spare: Option<WasFuel>,
+            mix: Vec<WasFuel>,
+            slots: [WasFuel; 2],
+            caps: Vec<WasCap>,
+            gears: f64,
+            ratio: f64,
+            bolts: u32,
+            level: i32,
+            at: Vec2,
+        }
+
+        #[derive(Clone, crate::Component)]
+        #[reflect(name = "Engine")]
+        pub(super) struct Engine {
+            fuel: Fuel,
+            tank: Tank,
+            spare: Option<Fuel>,
+            mix: Vec<Fuel>,
+            slots: [Fuel; 3],
+            caps: Vec<Cap>,
+            gears: u8,
+            #[reflect(default = 4)]
+            ratio: i32,
+            #[reflect(default = 9)]
+            bolts: u8,
+            #[reflect(max = 5)]
+            level: i32,
+            at: String,
+        }
+
+        #[derive(Clone, crate::Component)]
+        #[reflect(name = "Grade")]
+        pub(super) enum WasGrade {
+            Low,
+            High,
+        }
+
+        #[derive(Clone, crate::Component)]
+        #[reflect(name = "Grade")]
+        pub(super) enum Grade {
+            Low,
+        }
+
+        #[derive(Clone, crate::Component)]
+        #[reflect(name = "Pair")]
+        pub(super) struct WasPair(u8, WasFuel, u8);
+
+        #[derive(Clone, crate::Component)]
+        #[reflect(name = "Pair")]
+        pub(super) struct Pair(u8, Fuel);
+
+        #[derive(Clone, crate::Component)]
+        #[reflect(name = "Mount")]
+        pub(super) struct WasMount {
+            high: bool,
+        }
+
+        #[derive(Clone, crate::Component)]
+        #[reflect(name = "Mount")]
+        pub(super) enum Mount {
+            Low,
+        }
+    }
+
+    /// A prefab's text from an earlier build gives what an instance from that build loads as, for
+    /// each value whose type the build changed. So a refit sees nothing of it as the instance's
+    /// own.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn an_earlier_builds_text_gives_what_its_instances_load_as() {
+        let text: Arc<str> = "(entities: {\"0000000000000001\": (\
+                Engine: (\
+                    fuel: Coal, tank: (fuel: Coal, size: 7), spare: Some(Coal), \
+                    mix: [Coal, Oil, Coal], slots: [Coal, Oil], caps: [Off, Open, Shut(3)], \
+                    gears: 3.0, ratio: 2.5, bolts: 300, level: 8, at: (1.0, 2.0),\
+                ), \
+                Grade: High, Mount: (high: true), Pair: (3, Coal, 4), Transform: (),\
+            )})\n"
+            .into();
+        let of = |register: &dyn Fn(&mut World)| {
+            let mut world = World::seeded(1);
+            world.register::<crate::Transform>().expect("registered");
+            world.register::<PrefabRoot>().expect("registered");
+            register(&mut world);
+            let (name, text) = ("engine.prefab", Some(Arc::clone(&text)));
+            let prefab = world
+                .assets_mut()
+                .add_prefab(name.into(), name.into(), text);
+            (world, prefab)
+        };
+        let (mut was, prefab) = of(&|world| {
+            world.register::<builds::WasEngine>().expect("registered");
+            world.register::<builds::WasGrade>().expect("registered");
+            world.register::<builds::WasMount>().expect("registered");
+            world.register::<builds::WasPair>().expect("registered");
+        });
+        let root = was.spawn_prefab(prefab, crate::Transform::IDENTITY);
+        let root = root.expect("spawned");
+        let mut saved = Vec::new();
+        was.save_packed(&mut saved, None, false).expect("saved");
+        let (mut now, prefab) = of(&|world| {
+            world.register::<builds::Engine>().expect("registered");
+            world.register::<builds::Grade>().expect("registered");
+            world.register::<builds::Mount>().expect("registered");
+            world.register::<builds::Pair>().expect("registered");
+        });
+        now.load_packed(&saved, true).expect("loaded");
+
+        let template = Expanding::earlier().template(&now, prefab).expect("read");
+        let given = template.parts[0].row.iter().map(|(component, column)| {
+            let name = now.components.name(*component);
+            (name.to_owned(), column.value(0))
+        });
+        let loaded = ["Engine", "Grade", "Mount", "Pair", "Transform"].map(|name| {
+            let value = now.get_field(root, name, "").ok();
+            value.map(|value| (name.to_owned(), value))
+        });
+        let mut given: Vec<_> = given.collect();
+        given.sort_by(|(a, _), (b, _)| a.cmp(b));
+        assert_eq!(given, loaded.into_iter().flatten().collect::<Vec<_>>());
+        assert_eq!(
+            given.len(),
+            3,
+            "a component its type doesn't take is left out"
+        );
+        assert!(Expanding::default().template(&now, prefab).is_err());
     }
 
     #[test]

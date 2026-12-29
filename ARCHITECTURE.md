@@ -578,7 +578,7 @@ port the OS picks. Clients can:
     edits, scene files' saves, and the open scene's New and Open change it.
   - `play` runs a copy. Until `stop`, it holds aside the world as edited, its scene files, authors'
     logs, and what the layers queued for its next tick. So two plays of one world, given the same
-    inputs, go alike.
+    inputs, go alike. Only the scripts' saves outlast the copy, in a run that writes their file.
   - A project's game that can stop starts so, playing a copy of the world its layers attached. So
     a scene save writes what authors made, not what play did.
   - Authors' edits and scene files' saves pass through to the world as edited, by ID, as the copy's
@@ -1164,6 +1164,8 @@ lines.
     stored separately.
   - A scene saves only the overrides. So an edit to the prefab reaches every instance, live in a
     development run.
+  - A snapshot keeps each prefab's text. So instances also take the edits a local restart finds in
+    their prefabs' files, in every scene it keeps.
   - Tools can change an instance's fields and give it components and children. They can't remove
     anything its prefab gives (`ecs.prefab_entity`).
   - Tools can unlink, link and revert an instance.

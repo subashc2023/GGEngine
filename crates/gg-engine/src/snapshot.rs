@@ -33,6 +33,9 @@
 //! - a `kept` line for each scene other than the open one that authors edited as a copy played it,
 //!   as JSON: its path, its file's text as last applied, its text and world as edited, the IDs made
 //!   and the authors' history of it;
+//! - for a local run, a `prefab` line for each prefab loaded: its path, and the text that made its
+//!   instances, written like a recording's values. A restored run that can stop has them take what
+//!   the file holds now in its place;
 //! - the scene files' texts the run keeps for scene changes
 //!   ([`Context::scene_text`](crate::Context::scene_text)), on `cached` lines: path, author and
 //!   text, written like a recording's values. A snapshot of what a server's client sees leaves
@@ -315,6 +318,12 @@ pub(crate) fn write_paused(
         }
         for scene in playback.kept {
             kept::write(&mut out, scene, room);
+        }
+        for (path, text) in world.assets().prefab_texts() {
+            let strings = [path, text].map(|string| Value::String(string.to_owned()));
+            out.push_str("prefab ");
+            crate::recording::text::write(&mut out, &Value::List(strings.into()), world);
+            out.push('\n');
         }
     }
     let folder = seen
@@ -806,6 +815,9 @@ pub(crate) struct Snapshot {
     /// The `kept` lines' bytes, read once a local run restores them.
     #[cfg(feature = "dev")]
     kept: Vec<Range<usize>>,
+    /// Prefabs: a path from the asset root and the text that made its instances.
+    #[cfg(feature = "dev")]
+    pub(crate) prefabs: Vec<(String, String)>,
     pub(crate) stopped: bool,
     /// Whether its simulation was paused. A pause lasts across a stop.
     #[cfg(feature = "dev")]
@@ -1131,6 +1143,22 @@ impl Snapshot {
             kept.push(places[world].start + "kept ".len()..places[world].end);
             world += 1;
         }
+        let mut prefabs = Vec::new();
+        while let Some(prefab) = lines
+            .get(world)
+            .and_then(|line| line.strip_prefix("prefab "))
+        {
+            let read = read_strings::<2>(prefab).map(|[path, text]| (path, text));
+            prefabs.push(read.ok_or_else(|| {
+                refused(format!(
+                    "line {}: a prefab is a list of its path and its text",
+                    world + 1
+                ))
+            })?);
+            world += 1;
+        }
+        #[cfg(not(feature = "dev"))]
+        drop(prefabs);
         // The `kind` scene files from line `at` and the next line's index.
         let read_files = |mut at: usize, kind: &str| {
             let mut scenes = Vec::new();
@@ -1279,6 +1307,8 @@ impl Snapshot {
             #[cfg(feature = "dev")]
             kept,
             #[cfg(feature = "dev")]
+            prefabs,
+            #[cfg(feature = "dev")]
             paused,
             held,
             #[cfg(feature = "dev")]
@@ -1295,8 +1325,8 @@ impl Snapshot {
     /// Its world loads within [`Budget::another_run`]. Before it indexes the lines, it refuses
     /// what this build never sends, and more lines than one sends:
     ///
-    /// - `snapshot.format` for version 2, and for a `history`, `kept`, `queued`, `stopped`,
-    ///   `edited` or `paused` line;
+    /// - `snapshot.format` for version 2, and for a `history`, `kept`, `prefab`, `queued`,
+    ///   `stopped`, `edited` or `paused` line;
     /// - `snapshot.too_large` for more than [`MOST_LINES`] lines, before they're indexed.
     ///
     /// Fails like `parse`, and with `snapshot.too_large` for a scene file's text over
@@ -1318,7 +1348,7 @@ impl Snapshot {
             let word = line.split_once(' ').map_or(line, |(word, _)| word);
             if matches!(
                 word,
-                "history" | "kept" | "queued" | "stopped" | "edited" | "paused"
+                "history" | "kept" | "prefab" | "queued" | "stopped" | "edited" | "paused"
             ) {
                 let what = format!("line {number}: no run sends another a `{word}` line");
                 return Err(refused(codes::SNAPSHOT_FORMAT, what));
@@ -1364,7 +1394,7 @@ impl Snapshot {
         &self.assets
     }
 
-    /// Repoints each texture, model and font its run named by ID to its file's current path.
+    /// Repoints each texture, model, font and prefab its run named by ID to its file's current path.
     ///
     /// It repoints an asset only where `catalog` (the restored run's database) holds that ID for
     /// another path, and the old file is gone: a rename whose ID file moved. It rewrites the
@@ -1381,6 +1411,11 @@ impl Snapshot {
         for line in &mut self.assets {
             if let Some(repointed) = repointed(line, &moved) {
                 *line = repointed;
+            }
+        }
+        for (path, _) in &mut self.prefabs {
+            if let Some(now) = moved.get(&**path) {
+                *path = now.to_string();
             }
         }
         let names = self.names.drain().map(|(path, name)| {
@@ -2718,6 +2753,8 @@ mod tests {
         let text = as_text(&file, &world, &Run::Playing);
         let named = "named List([String(\"5f3c9a1e07b2d846\"), String(\"assets/a b.png\")])\n";
         let text = text.replacen("script ", &format!("{named}script "), 1);
+        let prefab = "prefab List([String(\"a.prefab\"), String(\"(entities: {})\")])\n";
+        let text = text.replacen("cached ", &format!("{prefab}cached "), 1);
         let snapshot = Snapshot::parse(text.clone(), "a file".to_owned(), "Tested").expect("read");
         assert_eq!(
             (&snapshot.scripts[..], &snapshot.mods[..], &snapshot.open),
@@ -2727,6 +2764,8 @@ mod tests {
             (&snapshot.scenes[..], &snapshot.cached[..]),
             (&[scene.clone()][..], &[scene][..])
         );
+        let prefab = ("a.prefab".to_owned(), "(entities: {})".to_owned());
+        assert_eq!(snapshot.prefabs, [prefab]);
         let names: Vec<_> = snapshot.names.iter().collect();
         assert_eq!(names.len(), 1);
         assert_eq!(
@@ -2735,7 +2774,9 @@ mod tests {
         );
         // 100,000 values out of shape would take 4.8 MB as trees.
         let nones = format!("List([{}])", vec!["None"; 100_000].join(", "));
-        for kind in ["named", "script", "mod", "cached", "scene", "open"] {
+        for kind in [
+            "named", "script", "mod", "prefab", "cached", "scene", "open",
+        ] {
             let line = text
                 .lines()
                 .find(|line| line.starts_with(&format!("{kind} ")));

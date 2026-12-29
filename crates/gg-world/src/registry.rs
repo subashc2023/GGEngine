@@ -473,6 +473,13 @@ impl Assets {
         self.prefabs.get(prefab.index())?.text.as_ref()
     }
 
+    /// Each prefab's path and text, as its file was last read. It leaves out stand-ins.
+    #[cfg(feature = "dev")]
+    pub fn prefab_texts(&self) -> impl Iterator<Item = (&str, &str)> {
+        let prefabs = self.prefabs.iter();
+        prefabs.filter_map(|prefab| Some((&*prefab.path, &**prefab.text.as_ref()?)))
+    }
+
     /// Adds the next prefab, named `name`, from the file `path` names, with `text` (`None` for a
     /// stand-in). Each of `name` and `path` names it, unless that one names a prefab already.
     pub fn add_prefab(&mut self, path: Arc<str>, name: Arc<str>, text: Option<Arc<str>>) -> Prefab {

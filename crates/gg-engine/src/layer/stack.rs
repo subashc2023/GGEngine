@@ -1160,6 +1160,9 @@ impl Stack {
     /// world that played. It warns `snapshot.plays`, with why, if the snapshot's run was stopped
     /// or held a world as edited.
     ///
+    /// A run that can stop also takes what changed since the snapshot: the instances take their
+    /// prefabs' files' changes, as a running game does, and the scripts' saves are the file's.
+    ///
     /// Fails as a layer's [`Layer::load`] does, and like [`Snapshot::restore`].
     pub(crate) fn restore(
         &mut self,
@@ -1218,6 +1221,12 @@ impl Stack {
         }
         #[cfg(feature = "dev")]
         if serves && self.refuses_stop().is_none() {
+            // As this run read the file. The snapshot may be older than its last save, and the
+            // next save writes the file whole.
+            let saves = cx.scripts_saves().cloned();
+            // The worlds and logs come back as their prefabs were. Their instances then take what
+            // the prefabs' files hold now.
+            let prefabs = cx.hold_prefabs(snapshot);
             // The world as the layers loaded it, with their types, assets and resources. The
             // world as edited loads into it.
             let loaded = snapshot.held.as_ref().map(|held| (held, cx.world.clone()));
@@ -1261,6 +1270,13 @@ impl Stack {
                 let edited = cx.dev.edited.as_mut();
                 cx.scene.authors = snapshot.restore_history(&mut cx.world, open, edited);
                 cx.dev.kept = snapshot.restore_kept(cx);
+            }
+            cx.take_prefabs(prefabs);
+            if let Some(saves) = saves {
+                if let Some(edited) = &mut cx.dev.edited {
+                    edited.world.insert_resource(saves.clone());
+                }
+                cx.world.insert_resource(saves);
             }
             return Ok((ticks, snapshot.stopped));
         }
@@ -1367,10 +1383,13 @@ impl Stack {
     /// `stop`.
     ///
     /// It's the very world, with its scene files, open scene and authors' edits. The copy and all
-    /// done to it go, except scripts reloaded since. The world holds those scripts' components as
-    /// they declare them now ([`Scripts`](crate::Scripts)). Each layer's queue holds again what it
-    /// held as `play` began, such as what it queued as it attached. So the next `play` starts over
-    /// alike. Then each layer picks up from the world, bottom up ([`Layer::restored`]).
+    /// done to it go, except two things. Scripts reloaded since stay, and the world holds their
+    /// components as they declare them now ([`Scripts`](crate::Scripts)). So do the scripts' saves
+    /// in a run that keeps them, because the next save writes their file whole.
+    ///
+    /// Each layer's queue holds again what it held as `play` began, such as what it queued as it
+    /// attached. So the next `play` starts over alike. Then each layer picks up from the world,
+    /// bottom up ([`Layer::restored`]).
     ///
     /// If scenes edited in play are kept ([`KeptScene`](super::KeptScene)), it draws none of the IDs
     /// the copy drew. They have such IDs, or keep them for an undo.
@@ -1384,7 +1403,11 @@ impl Stack {
         if !cx.dev.kept.is_empty() {
             edited.world.draw_ids_after(&cx.world);
         }
+        let saves = cx.scripts_saves().cloned();
         cx.world = edited.world;
+        if let Some(saves) = saves {
+            cx.world.insert_resource(saves);
+        }
         cx.share_assets();
         cx.scene.authors = edited.authors;
         cx.scene.scenes.files = edited.scenes;

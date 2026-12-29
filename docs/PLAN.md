@@ -642,7 +642,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | The modeler: a glTF model as a shape's base, Luau definitions for editors | An artist brings a scan, or writes models in an editor |
 | Pixel art: normal maps for `.px` art, so a scene's lights shade it; Aseprite files read and written; a PNG turned to text; a finding for a clip whose silhouettes hardly change | A game lights its pixel art, an artist works in Aseprite, or clips stay stiff |
 | Removing shaders and fonts, and any asset through the tool API | A game swaps them as it plays, or an agent frees one |
-| Model and prefab edits taken live in recorded and lockstep runs and across restarts; nodes matched by name; retargeted images | Such edits are made |
+| Model and prefab edits taken live in recorded and lockstep runs, and models' across restarts; nodes matched by name; retargeted images | Such edits are made |
 | Renames followed for files outside the asset root, and for sounds and music | Someone moves them while their game runs |
 | IDs for shaders, scenes, sounds and music, for assets outside the root and through links | Each kind as something names it by ID |
 | A warning of a path whose case differs from its file's, and a check that a package holds every file code loads | A file fails from its package alone |

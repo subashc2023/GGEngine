@@ -548,7 +548,8 @@ impl SavedTaken {
                 })
             });
         let taken = taken.collect::<Option<Vec<Taken>>>()?;
-        let mut now = Expanding::default();
+        // The build that took them out may have had other types.
+        let mut then = Expanding::earlier();
         let mut instances = Vec::new();
         let links: HashMap<EntityId, &Row> = match self.instances[..] {
             [] => HashMap::new(),
@@ -558,7 +559,7 @@ impl SavedTaken {
             let id = EntityId::new(id)?;
             let row = links.get(&id).copied().or(root.as_ref());
             let prefab = row.and_then(|row| prefab_of(world, out(row)));
-            if let Some(template) = prefab.and_then(|prefab| now.template(world, prefab).ok()) {
+            if let Some(template) = prefab.and_then(|prefab| then.template(world, prefab).ok()) {
                 instances.push((id, template));
             }
         }

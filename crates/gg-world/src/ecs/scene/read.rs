@@ -16,6 +16,8 @@ use gg_diag::About;
 use ron::Options;
 use ron::de::SpannedError;
 use ron::extensions::Extensions;
+use ron::value::RawValue;
+use serde::Deserialize as _;
 use serde::de::{
     self, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor,
 };
@@ -26,6 +28,7 @@ use super::write::push_name;
 use super::{MAX_DEPTH, NO_HINTS, SceneName};
 use crate::codes;
 use crate::ecs::by_name::about;
+use crate::ecs::file::whole;
 use crate::ecs::hasher::Keyed;
 use crate::ecs::id::Named;
 use crate::ecs::table::{AnyColumn, ComponentId, Components as WorldComponents, Row, Table};
@@ -433,23 +436,40 @@ impl Loaded {
 /// The entities take handles in that order. With `prefab`, the text is a prefab's: its IDs are its
 /// own and it has one root. An instance's entities are its prefab's (`expanding` makes the
 /// templates), under IDs mixed from its root's. A field the text leaves out takes the prefab's
-/// ([`PrefabRoot`]).
+/// ([`PrefabRoot`]). A text that doesn't load reads past what the world's types lack where
+/// `expanding` is of texts an earlier build read ([`Expanding::earlier`]).
 pub(super) fn parse(
     world: &World,
     text: &str,
     prefab: bool,
     expanding: &mut Expanding,
 ) -> Result<ParsedScene> {
+    let mut read = staged(world, text, prefab, None);
+    if read.is_err() && expanding.is_earlier() {
+        read = staged(world, text, prefab, Some(Unknown::Drop));
+    }
+    let (load, staging) = read?;
+    resolve(world, text, load, staging, expanding)
+}
+
+/// [`parse`]'s read of the text itself, `past` saying what it does with what it doesn't know.
+fn staged<'w>(
+    world: &'w World,
+    text: &str,
+    prefab: bool,
+    past: Option<Unknown>,
+) -> Result<(Load<'w>, Staging)> {
     let mut load = Load::new(world, prefab, None, false);
+    load.unknown = past.unwrap_or(Unknown::Refuse);
     let mut staging = Staging::default();
     let mut deserializer = deserializer(text)?;
     if let Err(error) = run(&mut load, &mut staging, &mut deserializer) {
         return Err(match load.refused.take() {
-            Some((item, refusal)) => locate(world, text, prefab, None, item, refusal),
+            Some((item, refusal)) => locate(world, text, prefab, past, item, refusal),
             None => syntax(&error),
         });
     }
-    resolve(world, text, load, staging, expanding)
+    Ok((load, staging))
 }
 
 /// The textures, models, fonts and prefabs scene `text` names that no loaded one has.
@@ -588,10 +608,12 @@ fn resolve<'w>(
         mut parent_items,
         map,
         mut comp_cache,
+        unknown,
         ..
     } = load;
     let mut spawned: HashMap<u32, (usize, EntityId)> = HashMap::new();
-    let refuse = |item, error| Err(locate(world, text, prefab, None, item, error));
+    let past = (unknown != Unknown::Refuse).then_some(unknown);
+    let refuse = |item, error| Err(locate(world, text, prefab, past, item, error));
     let linked = world.component::<PrefabRoot>();
     // Each instance's root, by its index, its prefab, and the item its `PrefabRoot` is.
     let mut roots = Vec::new();
@@ -1364,6 +1386,9 @@ enum Unknown {
     Refuse,
     /// Reads past it, taking each string it holds as a name ([`SceneName::Text`]).
     PassOver,
+    /// Reads past it, past a field its type lacks, and past a value its type doesn't take
+    /// ([`Fitting`]), as a load of an earlier build's world leaves those out.
+    Drop,
 }
 
 /// What a scene parse collects in place of building staged component columns.
@@ -1609,6 +1634,30 @@ impl<'w> Load<'w> {
         self.first_items.push(item);
         self.by_id.insert(id, index);
         index
+    }
+
+    /// Reads `text`, a value, by `read`, when it reads past what doesn't fit ([`Unknown::Drop`]);
+    /// `None` for a value its type doesn't take.
+    ///
+    /// The items after it are numbered alike however far `read` got. The parse that locates a
+    /// refusal stores nothing, so it can get further.
+    fn fit<'t, T, E: de::Error>(
+        &mut self,
+        text: &'t str,
+        read: impl FnOnce(&mut Self, &mut ron::Deserializer<'t>) -> Result<T, ron::Error>,
+    ) -> Result<Option<T>, E> {
+        // No value holds as many items as three to each byte, and three.
+        let after = self.items + 3 * (text.len() as u32 + 1);
+        let mut deserializer = deserializer(text).map_err(E::custom)?;
+        let read = read(self, &mut deserializer)
+            .and_then(|value| deserializer.end().map(|()| value))
+            .ok();
+        if self.carried.is_some() {
+            return Err(E::custom(""));
+        }
+        self.refused = None;
+        self.items = after;
+        Ok(read)
     }
 
     fn key(&mut self, id: EntityId, item: u32) -> Result<usize> {
@@ -1871,9 +1920,12 @@ impl<'de> Visitor<'de> for Components<'_, '_> {
                 staging: &mut *self.staging,
                 component,
             };
-            let (entry_idx, value_item) = map
+            let staged = map
                 .next_value_seed(read)
                 .inspect_err(|_| self.load.wrap(about))?;
+            let Some((entry_idx, value_item)) = staged else {
+                continue;
+            };
             if component == parent {
                 let up = self.load.referenced;
                 self.load.entities[self.index].parent_idx = up as u32;
@@ -1893,7 +1945,7 @@ impl<'de> Visitor<'de> for Components<'_, '_> {
 enum ComponentNamed<'w> {
     /// Its type id, name and item.
     Known(ComponentId, &'w str, u32),
-    /// Its name, whose type the world doesn't know ([`Unknown::PassOver`]).
+    /// Its name, whose type the world doesn't know, and which isn't refused ([`Unknown`]).
     Unknown(String),
 }
 
@@ -2031,7 +2083,7 @@ impl<'de, 'w> DeserializeSeed<'de> for ComponentKey<'_, 'w> {
             let world = load.world;
             let types = load.types;
             let about = |error| about(error, "load", Named::Id(id), name, "");
-            if load.unknown == Unknown::PassOver && world.named(name).is_err() {
+            if load.unknown != Unknown::Refuse && world.named(name).is_err() {
                 return Ok(ComponentNamed::Unknown(name.to_owned()));
             }
             let component = world.named(name).map_err(|error| {
@@ -2078,7 +2130,8 @@ impl<'de, 'w> DeserializeSeed<'de> for ComponentKey<'_, 'w> {
     }
 }
 
-/// A component's value streamed directly into [`Staging`], returning `(entry_index, item)`.
+/// A component's value streamed directly into [`Staging`], returning `(entry_index, item)`, or
+/// `None` for one left out as its type doesn't take it ([`Unknown::Drop`]).
 struct Top<'a, 'w> {
     load: &'a mut Load<'w>,
     staging: &'a mut Staging,
@@ -2086,7 +2139,7 @@ struct Top<'a, 'w> {
 }
 
 impl<'de> DeserializeSeed<'de> for Top<'_, '_> {
-    type Value = (u32, u32);
+    type Value = Option<(u32, u32)>;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         let item = self.load.enter()?;
@@ -2110,18 +2163,39 @@ impl<'de> DeserializeSeed<'de> for Top<'_, '_> {
             } else {
                 PartsTarget::Column(self.staging.column_mut(self.component), row as usize)
             };
-            let seed = Fields {
-                load: &mut *self.load,
-                target: &mut target,
-                fields,
-                depth: 1,
+            let (load, target) = (&mut *self.load, &mut target);
+            let depth = 1;
+            let given = if load.unknown == Unknown::Drop {
+                let text = <&RawValue>::deserialize(deserializer)?.get_ron();
+                load.fit(text, |load, value| {
+                    let seed = Fields {
+                        load,
+                        target,
+                        fields,
+                        depth,
+                    };
+                    value.deserialize_struct("", &[], seed)
+                })?
+            } else {
+                let seed = Fields {
+                    load,
+                    target,
+                    fields,
+                    depth,
+                };
+                Some(deserializer.deserialize_struct("", &[], seed)?)
             };
-            let given = deserializer.deserialize_struct("", &[], seed)?;
+            let Some(given) = given else {
+                if row != u32::MAX {
+                    self.staging.column_mut(self.component).pop();
+                }
+                return Ok(None);
+            };
             let pushed_idx = self
                 .staging
                 .push_entry(self.component, row, item, given, unmakeable);
             debug_assert_eq!(pushed_idx, entry_idx);
-            return Ok((entry_idx, item));
+            return Ok(Some((entry_idx, item)));
         }
 
         let ty = world.components.ty(self.component);
@@ -2132,14 +2206,20 @@ impl<'de> DeserializeSeed<'de> for Top<'_, '_> {
                 .column_mut(self.component)
                 .row_mut(row as usize)
         };
-        Read {
+        let fits = Fitting(Read {
             load: &mut *self.load,
             target,
             ty: &ty,
             meta: &NO_HINTS,
             depth: 1,
-        }
+        })
         .deserialize(deserializer)?;
+        if !fits {
+            if row != u32::MAX {
+                self.staging.column_mut(self.component).pop();
+            }
+            return Ok(None);
+        }
         // A whole value takes none of a prefab's fields, so an unmakeable opaque type is refused
         // where it's read.
         if let Some(error) = unmakeable.take() {
@@ -2149,7 +2229,7 @@ impl<'de> DeserializeSeed<'de> for Top<'_, '_> {
             self.staging
                 .push_entry(self.component, row, item, FieldMask::Inline(0), None);
         debug_assert_eq!(pushed_idx, entry_idx);
-        Ok((entry_idx, item))
+        Ok(Some((entry_idx, item)))
     }
 }
 
@@ -2185,22 +2265,33 @@ fn set_missing_defaults<E: de::Error>(
         if given.get(i) || field.ty.is_opaque(types) {
             continue;
         }
-        let result = match target.part_mut(i as u32) {
-            Some(part) => types.set_field_default_in_place(part, field).map(drop),
-            None => types.field_default(field).map(drop),
-        };
-        if let Err(error) = result {
-            let missing = Error::new(
-                codes::REFLECT_MISSING_FIELD,
-                format!(
-                    "field `{}` isn't given, and has no default to start from: {error}",
-                    field.name
-                ),
-            );
-            return Err(load.refuse(item, missing));
-        }
+        set_default(load, item, field, target.part_mut(i as u32))?;
     }
     Ok(())
+}
+
+/// Sets `part`, if there is one, to `field`'s default at `item`.
+fn set_default<E: de::Error>(
+    load: &mut Load<'_>,
+    item: u32,
+    field: &Field,
+    part: Option<&mut dyn Reflect>,
+) -> Result<(), E> {
+    let types = load.types;
+    let result = match part {
+        Some(part) => types.set_field_default_in_place(part, field).map(drop),
+        None => types.field_default(field).map(drop),
+    };
+    result.map_err(|error| {
+        let missing = Error::new(
+            codes::REFLECT_MISSING_FIELD,
+            format!(
+                "field `{}` isn't given, and has no default to start from: {error}",
+                field.name
+            ),
+        );
+        load.refuse(item, missing)
+    })
 }
 
 /// A value of type `ty`, `depth` levels deep, with the hints `meta` of its field, written in place
@@ -2211,6 +2302,66 @@ struct Read<'m, 't, 'f, 'w> {
     ty: &'f Type,
     meta: &'f Meta,
     depth: u32,
+}
+
+/// A [`Read`] of a part, which says whether it fit.
+///
+/// It always does, or is refused, unless the parse reads past what doesn't fit
+/// ([`Unknown::Drop`]). Then whatever holds the part does what a load of an earlier build's world
+/// does: a field or an array's element takes its default, an option is none, and a list's element
+/// or a component is left out. Like that load, it takes a whole float as an integer, and a variant
+/// by its name, whether it has fields or had them.
+struct Fitting<'m, 't, 'f, 'w>(Read<'m, 't, 'f, 'w>);
+
+impl<'de> DeserializeSeed<'de> for Fitting<'_, '_, '_, '_> {
+    type Value = bool;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<bool, D::Error> {
+        if self.0.load.unknown != Unknown::Drop {
+            self.0.deserialize(deserializer)?;
+            return Ok(true);
+        }
+        let Read {
+            load,
+            mut target,
+            ty,
+            meta,
+            depth,
+        } = self.0;
+        let text = <&RawValue>::deserialize(deserializer)?.get_ron();
+        let mut fits = |load: &mut Load<'_>, text: &str| {
+            let read = load.fit::<_, D::Error>(text, |load, value| {
+                Read {
+                    load,
+                    target: target.as_deref_mut(),
+                    ty,
+                    meta,
+                    depth,
+                }
+                .deserialize(value)
+            })?;
+            Ok(read.is_some())
+        };
+        if fits(load, text)? {
+            return Ok(true);
+        }
+        let text = text.trim();
+        let now = match ty {
+            Type::Int { .. } => text.parse().ok().and_then(whole).map(|n| n.to_string()),
+            Type::Named(_) => Some(match text.split_once('(') {
+                Some((variant, _)) => variant.to_owned(),
+                None => format!("{text}()"),
+            }),
+            _ => None,
+        };
+        let Some(now) = now else {
+            return Ok(false);
+        };
+        let after = load.items;
+        let fits = fits(load, &now)?;
+        load.items = after;
+        Ok(fits)
+    }
 }
 
 /// A vector's components' type.
@@ -2386,7 +2537,9 @@ struct Leaf<'m, 't, 'f, 'w> {
 
 impl Leaf<'_, '_, '_, '_> {
     fn write_scalar<E: de::Error>(self, value: Value) -> Result<(), E> {
-        if let Err(error) = reflect::check(self.load.types, self.ty, self.meta, &value) {
+        if self.load.unknown != Unknown::Drop
+            && let Err(error) = reflect::check(self.load.types, self.ty, self.meta, &value)
+        {
             return Err(self.load.refuse(self.item, error));
         }
         if let Some(target) = self.target
@@ -2618,6 +2771,7 @@ impl Visitor<'_> for ScalarF32Visitor<'_, '_, '_> {
 
     fn visit_f32<E: de::Error>(self, x: f32) -> Result<f32, E> {
         if (self.meta.min.is_some() || self.meta.max.is_some())
+            && self.load.unknown != Unknown::Drop
             && let Err(error) = reflect::check(self.load.types, &F32, self.meta, &Value::F32(x))
         {
             return Err(self.load.refuse(self.item, error));
@@ -2661,6 +2815,7 @@ impl Visitor<'_> for ScalarF64Visitor<'_, '_, '_> {
 
     fn visit_f64<E: de::Error>(self, x: f64) -> Result<f64, E> {
         if (self.meta.min.is_some() || self.meta.max.is_some())
+            && self.load.unknown != Unknown::Drop
             && let Err(error) = reflect::check(self.load.types, &F64, self.meta, &Value::F64(x))
         {
             return Err(self.load.refuse(self.item, error));
@@ -2808,9 +2963,9 @@ impl<'de> Visitor<'de> for Optional<'_, '_, '_, '_> {
         Ok(())
     }
 
-    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+    fn visit_some<D: Deserializer<'de>>(mut self, deserializer: D) -> Result<(), D::Error> {
         let mut unmakeable = None;
-        let inner_target = match self.target {
+        let inner_target = match self.target.as_deref_mut() {
             Some(target) => match target.set_some() {
                 Ok(inner) => Some(inner),
                 Err(error) => {
@@ -2821,18 +2976,18 @@ impl<'de> Visitor<'de> for Optional<'_, '_, '_, '_> {
             None => None,
         };
         let next_item = self.load.items + 1;
-        Read {
+        let fits = Fitting(Read {
             load: &mut *self.load,
             target: inner_target,
             ty: self.inner,
             meta: self.meta,
             depth: self.depth + 1,
-        }
+        })
         .deserialize(deserializer)?;
         if let Some(error) = unmakeable {
             return Err(self.load.refuse(next_item, error));
         }
-        Ok(())
+        if fits { Ok(()) } else { self.visit_none() }
     }
 }
 
@@ -2865,22 +3020,44 @@ impl<'de> Visitor<'de> for List<'_, '_, '_, '_> {
                 } else {
                     None
                 };
-                let read = Read {
+                let read = Fitting(Read {
                     load: &mut *self.load,
                     target: elem_target,
                     ty: self.inner,
                     meta: self.meta,
                     depth: self.depth + 1,
-                };
-                match seq
+                });
+                let Some(fits) = seq
                     .next_element_seed(read)
                     .inspect_err(within!(self.load, &format!("[{count}]")))?
+                else {
+                    break;
+                };
+                if !fits
+                    && let Some(element) = self
+                        .target
+                        .as_deref_mut()
+                        .and_then(|t| t.part_mut(count as u32))
+                    && let Err(error) =
+                        (self.load.types).set_default_in_place(element, self.inner, self.meta)
                 {
-                    Some(()) => count += 1,
-                    None => break,
+                    return Err(self.load.refuse(self.item, error));
                 }
+                count += 1;
             }
-            if count != expected as usize {
+            if self.load.unknown == Unknown::Drop {
+                for at in count..expected as usize {
+                    if let Some(element) = self
+                        .target
+                        .as_deref_mut()
+                        .and_then(|t| t.part_mut(at as u32))
+                        && let Err(error) =
+                            (self.load.types).set_default_in_place(element, self.inner, self.meta)
+                    {
+                        return Err(self.load.refuse(self.item, error));
+                    }
+                }
+            } else if count != expected as usize {
                 let error = Error::new(
                     codes::REFLECT_WRONG_LENGTH,
                     format!("an array of {expected} is given {count} elements"),
@@ -2945,18 +3122,22 @@ impl<'de> DeserializeSeed<'de> for ListElement<'_, '_, '_, '_, '_> {
             None => None,
         };
         let next_item = self.load.items + 1;
-        Read {
+        let fits = Fitting(Read {
             load: &mut *self.load,
             target: elem_target,
             ty: self.ty,
             meta: self.meta,
             depth: self.depth,
-        }
+        })
         .deserialize(deserializer)?;
         if let Some(error) = push_err {
             return Err(self.load.refuse(next_item, error));
         }
         if let Some(list) = self.list {
+            if !fits {
+                list.pop();
+                return Ok(());
+            }
             list.end_element()
                 .map_err(|error| self.load.refuse(self.list_item, error))?;
         }
@@ -2988,8 +3169,13 @@ impl<'de> Visitor<'de> for Fields<'_, '_, '_, '_, '_> {
                 fields: self.fields,
                 hint: next_field,
             };
-            let Some((i, item)) = map.next_key_seed(key)? else {
-                break;
+            let (i, item) = match map.next_key_seed(key)? {
+                Some(Some(named)) => named,
+                Some(None) => {
+                    map.next_value_seed(AnyValue(&mut *self.load))?;
+                    continue;
+                }
+                None => break,
             };
             next_field = i + 1;
             let field = &self.fields[i];
@@ -3008,21 +3194,26 @@ impl<'de> Visitor<'de> for Fields<'_, '_, '_, '_, '_> {
                 );
                 return Err(self.load.refuse(item, error));
             }
-            let read = Read {
+            let read = Fitting(Read {
                 load: &mut *self.load,
                 target: self.target.part_mut(i as u32),
                 ty: &field.ty,
                 meta: &field.meta,
                 depth: self.depth + 1,
-            };
-            map.next_value_seed(read)
+            });
+            let fits = map
+                .next_value_seed(read)
                 .inspect_err(within!(self.load, &field.name))?;
+            if !fits {
+                set_default(self.load, item, field, self.target.part_mut(i as u32))?;
+            }
         }
         Ok(given)
     }
 }
 
-/// A field's name, or one of its [`aliases`](Field::aliases); returns its index and item.
+/// A field's name, or one of its [`aliases`](Field::aliases); returns its index and item. `None`
+/// for one there isn't, which isn't refused ([`Unknown::Drop`]).
 struct FieldKey<'a, 'w> {
     load: &'a mut Load<'w>,
     fields: &'a [Field],
@@ -3044,13 +3235,17 @@ pub(super) fn field_index(fields: &[Field], name: &str, hint: usize) -> Option<u
 }
 
 impl<'de> DeserializeSeed<'de> for FieldKey<'_, '_> {
-    type Value = (usize, u32);
+    type Value = Option<(usize, u32)>;
 
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(usize, u32), D::Error> {
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
         let item = self.load.enter()?;
         let (types, fields, hint) = (self.load.types, self.fields, self.hint);
+        let drops = self.load.unknown == Unknown::Drop;
         let found = deserializer.deserialize_identifier(Text(|name: &str| {
             let Some(i) = field_index(fields, name, hint) else {
+                if drops {
+                    return Ok(None);
+                }
                 let names = reflect::list(saved(types, fields).map(|(_, field)| &field.name));
                 return Err(Error::new(
                     codes::REFLECT_NO_FIELD,
@@ -3066,10 +3261,10 @@ impl<'de> DeserializeSeed<'de> for FieldKey<'_, '_> {
                     ),
                 ));
             }
-            Ok(i)
+            Ok(Some(i))
         }))?;
         let i = found.map_err(|error| self.load.refuse(item, error))?;
-        Ok((i, item))
+        Ok(i.map(|i| (i, item)))
     }
 }
 
@@ -3093,18 +3288,22 @@ impl<'de> Visitor<'de> for Parts<'_, '_, '_, '_> {
         let types = self.load.types;
         let mut given = FieldMask::new(self.fields.len());
         for (i, field) in saved(types, self.fields) {
-            let read = Read {
+            let read = Fitting(Read {
                 load: &mut *self.load,
                 target: self.target.part_mut(i as u32),
                 ty: &field.ty,
                 meta: &field.meta,
                 depth: self.depth + 1,
-            };
+            });
             match seq
                 .next_element_seed(read)
                 .inspect_err(within!(self.load, &field.name))?
             {
-                Some(()) => {
+                Some(fits) => {
+                    if !fits {
+                        let part = self.target.part_mut(i as u32);
+                        set_default(self.load, self.item, field, part)?;
+                    }
                     given.set(i);
                 }
                 // Those left out take their defaults, like a struct's fields.
@@ -3120,6 +3319,9 @@ impl<'de> Visitor<'de> for Parts<'_, '_, '_, '_> {
             }
         }
         let fields = self.fields;
+        if self.load.unknown == Unknown::Drop {
+            while (seq.next_element_seed(AnyValue(&mut *self.load))?).is_some() {}
+        }
         seq.next_element_seed(Extra(&mut *self.load, || {
             let names = reflect::list(saved(types, fields).map(|(_, field)| &field.name));
             Error::new(

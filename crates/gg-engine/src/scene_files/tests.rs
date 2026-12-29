@@ -1511,6 +1511,17 @@ mod builds {
             pub(crate) power: f64,
             pub(crate) gears: u32,
         }
+
+        #[derive(Clone, crate::Component)]
+        pub(crate) struct Tank {
+            fuel: Fuel,
+        }
+
+        #[derive(Clone, crate::Reflect)]
+        enum Fuel {
+            Oil,
+            Coal,
+        }
     }
 
     pub(super) mod now {
@@ -1518,6 +1529,17 @@ mod builds {
         pub(crate) struct Engine {
             pub(crate) power: f64,
             pub(crate) cogs: u32,
+        }
+
+        #[derive(Clone, crate::Component)]
+        pub(crate) struct Tank {
+            pub(crate) fuel: Fuel,
+        }
+
+        #[derive(Clone, Debug, PartialEq, crate::Reflect)]
+        pub(crate) enum Fuel {
+            Oil,
+            Steam,
         }
     }
 }
@@ -1576,6 +1598,151 @@ fn a_scene_edited_in_play_outlasts_a_field_that_a_rebuild_takes_away() {
     open_scene::save(&mut cx, None, false).expect("saved");
     let text = fs::read_to_string(dir.0.join("scenes/level.ron")).expect("read");
     assert!(text.contains("80.0") && !text.contains("gears"), "{text}");
+}
+
+/// A restart whose prefabs' files changed since its snapshot has the instances take what changed,
+/// in every world it keeps, as a running game does. So does one an undo then puts back.
+///
+/// - The build may lack a type or a field that the old text names, and have a type the new names.
+/// - What an instance changed stays its own, and a save writes only that.
+/// - A text that doesn't load leaves its instances as they were, and is warned of.
+#[test]
+fn a_restart_has_instances_take_what_changed_in_their_prefabs() {
+    #[derive(Clone, crate::Component)]
+    struct Shield {
+        strength: f64,
+    }
+
+    let dir = Scratch::new("scene-files-through-prefabs");
+    let engine = |engine: &str, more: &str| {
+        format!("(entities: {{\"00000000000000a1\": (Engine: ({engine}), Transform: (){more})}})\n")
+    };
+    let scene = |ids: [u64; 2]| {
+        let of = |id: u64, prefab: &str| {
+            format!("\"{id:016x}\": (PrefabRoot: (\"{prefab}\"), Transform: ())")
+        };
+        format!(
+            "(entities: {{{}, {}}})\n",
+            of(ids[0], "a.prefab"),
+            of(ids[1], "b.prefab")
+        )
+    };
+    project(&dir.0, 1);
+    let [a, b] = ["a.prefab", "b.prefab"].map(|name| dir.0.join(name));
+    for (prefab, more) in [(&a, ", Tank: (fuel: Coal)"), (&b, "")] {
+        save(prefab, &engine("power: 3.0, gears: 6", more), 0);
+    }
+    let scenes = |at| {
+        save(&dir.0.join("scenes/main.ron"), &scene([0x10, 0x11]), at);
+        save(&dir.0.join("scenes/level.ron"), &scene([0x20, 0x21]), at);
+    };
+    scenes(0);
+    let mut cx = Context::seeded(2)
+        .project(&dir.0)
+        .expect("the project reads");
+    let types = cx.world_mut().register::<builds::was::Engine>();
+    types.expect("registered");
+    let types = cx.world_mut().register::<builds::was::Tank>();
+    types.expect("registered");
+    cx.load_start_scene().expect("loaded");
+    let mut stack = Stack::default();
+    look_now(&mut cx, &mut stack);
+    stack.play(&mut cx, 0);
+    let id = |id| EntityId::new(id).expect("not zero");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(id(0x10), 7.0)]);
+    change(&mut cx, "scenes/level.ron");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(id(0x20), 8.0)]);
+    let own = Operation::Set {
+        entity: id(0x21),
+        component: "Engine".into(),
+        path: "power".to_owned(),
+        value: Value::F64(4.0),
+    };
+    apply(&mut cx, &mut stack, "gg", vec![own]);
+    let entity = id(0x20);
+    apply(
+        &mut cx,
+        &mut stack,
+        "gg",
+        vec![Operation::Delete { entity }],
+    );
+    let file = Snapshot::parse(snapshot_file(&cx), "kept".to_owned(), "Tested").expect("read");
+
+    let now = engine(
+        "power: 5.0",
+        ", Shield: (strength: 2.0), Tank: (fuel: Steam)",
+    );
+    save(&a, &now, 2);
+    save(&b, &engine("power: 6.0", ""), 2);
+    let restored = || {
+        let mut cx = Context::seeded(6).project(&dir.0).expect("the project");
+        let types = cx.world_mut().register::<builds::now::Engine>();
+        types.expect("registered");
+        let types = cx.world_mut().register::<builds::now::Tank>();
+        types.expect("registered");
+        cx.world_mut().register::<Shield>().expect("registered");
+        let mut stack = Stack::default();
+        stack.restore(&mut cx, &file, true).expect("restored");
+        client(&mut cx, &mut stack, step("gg", true));
+        assert!(stack.take_not_kept().is_none());
+        cx
+    };
+    let engines = |cx: &Context| {
+        let of = |world: &World, entity: u64| {
+            let entity = world.entity(id(entity)).expect("alive");
+            let engine = world.get::<builds::now::Engine>(entity).expect("an engine");
+            let shield = world.get::<Shield>(entity).map(|shield| shield.strength);
+            let tank = world.get::<builds::now::Tank>(entity);
+            (engine.power, shield, tank.map(|tank| tank.fuel.clone()))
+        };
+        let level = keeping(cx);
+        [
+            of(held(cx), 0x10),
+            of(held(cx), 0x11),
+            of(cx.world(), 0x20),
+            of(cx.world(), 0x21),
+            of(level, 0x20),
+            of(level, 0x21),
+        ]
+    };
+    let (other, own) = ((6.0, None, None), (4.0, None, None));
+    let all = |a: &(f64, Option<f64>, Option<builds::now::Fuel>)| {
+        [a, &other, a, &own, a, &own].map(Clone::clone)
+    };
+    let taken = all(&(5.0, Some(2.0), Some(builds::now::Fuel::Steam)));
+    let saves_only_its_own = |cx: &mut Context| {
+        open_scene::save(cx, None, false).expect("saved");
+        for (scene, own) in [("main", None), ("level", Some("power: 4.0"))] {
+            let text = fs::read_to_string(dir.0.join(format!("scenes/{scene}.ron")));
+            let text = text.expect("read");
+            assert!(!text.contains("Shield") && !text.contains("3.0"), "{text}");
+            assert!(!text.contains("Tank"), "{text}");
+            assert_eq!(text.contains("Engine"), own.is_some(), "{text}");
+            assert!(own.is_none_or(|own| text.contains(own)), "{text}");
+        }
+    };
+    let mut cx = restored();
+    assert_eq!(engines(&cx), taken);
+    saves_only_its_own(&mut cx);
+
+    // Neither text of the first prefab's loads in this build, until its file is saved again.
+    scenes(4);
+    save(&a, &engine("power: 5.0", ", Unknown: ()"), 4);
+    let logged = crate::testing::logged();
+    let mut cx = restored();
+    let was = all(&(3.0, None, Some(builds::now::Fuel::Oil)));
+    assert_eq!(engines(&cx), was);
+    assert!(
+        logged
+            .codes
+            .try_iter()
+            .any(|code| code == "reflect.unknown_type")
+    );
+    open_scene::save(&mut cx, None, false).expect_err("its prefab doesn't load");
+    let prefab = cx.world().assets().prefab("a.prefab").expect("loaded");
+    cx.reload_prefab(prefab, &a, now, false);
+    assert_eq!(engines(&cx), taken);
+    saves_only_its_own(&mut cx);
 }
 
 /// A prefab saved while a copy plays holds its entities as the scene as edited has them, in the
