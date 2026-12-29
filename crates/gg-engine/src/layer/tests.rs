@@ -2871,6 +2871,8 @@ fn a_runs_start_keeps_the_id_of_an_asset_renamed_while_none_watched() {
 ///   included.
 /// - A stand-in takes its file's image once the file comes. It is then followed by the ID the
 ///   database gives.
+/// - A texture renamed as a normal map keeps its colors and warns. A stand-in for an ID, made as
+///   colors, takes each edit of its file as colors whatever the file's name says.
 /// - A sheet's texture keeps its size and warns, because its cells would move.
 /// - A stand-in for a file outside the asset root takes no image.
 #[cfg(feature = "dev")]
@@ -2957,6 +2959,29 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
         let logged = &logged;
         move |_: &mut Context| logged.codes.try_iter().any(|logged| logged == code)
     };
+    for name in ["rock.png", "rock.png.meta"] {
+        let to = assets.join(name.replacen("rock", "rock.normal", 1));
+        std::fs::rename(assets.join(name), to).expect("renamed");
+    }
+    std::fs::write(assets.join("rock.normal.png"), png(5)).expect("an edit");
+    cx.scan_assets(false);
+    let changed = warned("asset.texture_changed");
+    reloaded_until(&mut cx, false, "it's a normal map now", changed);
+    assert_eq!(size(&cx, stone), Some([4, 1]));
+
+    let id = "8b2c3d4e5f607182";
+    cx.load_named([Asset::Texture(id)], true);
+    let map = cx.project.assets.texture(id).expect("a stand-in");
+    let meta = Meta::new(id.parse().expect("an ID"));
+    std::fs::write(assets.join("map.normal.png.meta"), meta.text()).expect("written");
+    for width in [2, 3] {
+        std::fs::write(assets.join("map.normal.png"), png(width)).expect("written");
+        cx.scan_assets(false);
+        reloaded_until(&mut cx, false, "the stand-in takes it", |cx| {
+            size(cx, map) == Some([width, 1])
+        });
+    }
+
     std::fs::write(assets.join("sheet.png"), png(7)).expect("an edit");
     let resized = warned("asset.sheet_resized");
     reloaded_until(&mut cx, false, "a sheet's texture keeps its size", resized);
@@ -3188,8 +3213,9 @@ fn a_scene_loads_the_textures_it_names_and_refuses_those_it_cant() {
 /// A scene naming a model by ID loads the model, and its root spawns the model's nodes.
 ///
 /// When the model is edited, its nodes and materials reload into the root's nodes. A recorded run
-/// keeps the old model instead, with a warning. Renamed with its ID file, the model loads by ID
-/// from where it is.
+/// keeps the old model instead, with a warning. Renamed with its ID file, the model takes edits
+/// where it is, another model at its old path takes none of them, and a later run loads it by ID
+/// from there.
 #[cfg(feature = "dev")]
 #[test]
 fn a_scene_names_a_model_by_its_id_whose_nodes_reload_as_it_changes() {
@@ -3267,11 +3293,22 @@ fn a_scene_names_a_model_by_its_id_whose_nodes_reload_as_it_changes() {
     reloaded_until(&mut cx, true, "a recorded run warns", warned);
     assert!(moved(&cx), "and keeps its nodes");
 
-    drop(cx);
     for name in ["tri.gltf", "tri.gltf.meta"] {
         let to = root.join("assets").join(name.replacen("tri", "moved", 1));
         std::fs::rename(root.join("assets").join(name), to).expect("renamed");
     }
+    cx.scan_assets(false);
+    written_long_ago(&path, gltf([1.0; 3], 1.0).as_bytes());
+    let other = cx.add_model("other", &path).expect("a new model there");
+    let was = cx.project.assets.nodes(other).expect("loaded").clone();
+    let renamed = root.join("assets/moved.gltf");
+    std::fs::write(renamed, gltf([0.0, 9.0, 0.0], 0.5)).expect("an edit");
+    reloaded_until(&mut cx, false, "the node moves again", |cx| {
+        at(cx) == DVec3::new(0.0, 9.0, 0.0)
+    });
+    assert_eq!(cx.project.assets.nodes(other), Some(&was));
+
+    drop(cx);
     let mut cx = Context::seeded(0).root(root.clone());
     cx.load_scene_file(&scene).expect("loaded");
     let model = cx.project.assets.model(id).expect("loaded by its ID");

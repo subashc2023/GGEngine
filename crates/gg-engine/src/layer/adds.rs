@@ -743,7 +743,7 @@ impl Context {
                 self.project.loaded.made.push(made);
                 if let Some(file) = file {
                     #[cfg(feature = "dev")]
-                    self.watch_model(&file, name, path, files, read_at);
+                    self.watch_model(model, &file, name, path, files, read_at);
                     self.project.loaded.models.insert(file, model);
                 }
                 #[cfg(not(feature = "dev"))]
@@ -888,10 +888,10 @@ impl Context {
             .collect();
         for file in files {
             self.project.loaded.models.remove(&file);
-            #[cfg(feature = "dev")]
-            if let Some(hot_reload) = &mut self.dev.hot_reload {
-                hot_reload.unwatch(HotAsset::Model(file));
-            }
+        }
+        #[cfg(feature = "dev")]
+        if let Some(hot_reload) = &mut self.dev.hot_reload {
+            hot_reload.unwatch(HotAsset::Model(model));
         }
         let note = format!(
             "removed model {} {}",

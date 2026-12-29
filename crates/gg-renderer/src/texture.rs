@@ -688,6 +688,24 @@ impl Textures {
         self.changes.push(Change::Removed(texture.index));
     }
 
+    /// The map `texture` was added as, or `None` for colors and data.
+    ///
+    /// A [`replace`](Self::replace) keeps to it, so a caller whose texels may have changed kind
+    /// checks this first.
+    ///
+    /// # Panics
+    ///
+    /// - If `texture` isn't one of these textures (another `Textures`' handles can be past them).
+    pub fn map(&self, texture: Texture) -> Option<Map> {
+        let Some(entry) = self.entries.get(texture.index as usize) else {
+            panic!("texture {} is one of another `Textures`", texture.index);
+        };
+        match entry.kind {
+            Kind::Map(map) => Some(map),
+            Kind::Color | Kind::Data => None,
+        }
+    }
+
     /// How many more live textures it holds, so a caller adding several can check they fit first.
     pub fn room(&self) -> u32 {
         PLACED_TEXTURES - self.live

@@ -54,7 +54,7 @@ use crate::model;
 use crate::package;
 use crate::prefab;
 use crate::sheet::{self, SheetCells};
-use crate::{Font, Music, Prefab, Sound};
+use crate::{Font, Model, Music, Prefab, Sound};
 
 /// How long the thread waits between looks. A change reads on the look after the one that sees it.
 const LOOK: Duration = Duration::from_millis(100);
@@ -87,9 +87,9 @@ pub(crate) enum Source {
         path: PathBuf,
         read_at: SystemTime,
     },
-    /// `path` resolved to `file`. `files` is what the read read, its own first.
+    /// `files` is what the read read, its own first.
     Model {
-        file: PathBuf,
+        model: Model,
         name: String,
         path: PathBuf,
         files: Vec<PathBuf>,
@@ -220,7 +220,7 @@ impl Source {
         match self {
             Self::Shader(_) | Self::Sound { .. } | Self::Music { .. } => None,
             Self::Texture { texture, .. } => Some(Asset::Texture(*texture)),
-            Self::Model { file, .. } => Some(Asset::Model(file.clone())),
+            Self::Model { model, .. } => Some(Asset::Model(*model)),
             Self::Font { font, .. } => Some(Asset::Font(*font)),
             Self::Prefab { prefab, .. } => Some(Asset::Prefab(*prefab)),
             Self::Ui { ui, .. } => Some(Asset::Ui(*ui)),
@@ -257,7 +257,7 @@ impl Source {
                 Ok((reloaded, files))
             }
             Self::Model {
-                file, name, path, ..
+                model, name, path, ..
             } => {
                 let read = gltf::read_listing(name, path, &package::Files::default());
                 let (mut imported, files) = read?;
@@ -265,7 +265,7 @@ impl Source {
                 imported.decode_images(name, path)?;
                 model::clear_image_rims(&mut imported);
                 let reloaded = Reloaded::Model {
-                    file: file.clone(),
+                    model: *model,
                     path: path.clone(),
                     imported,
                 };
@@ -345,12 +345,12 @@ impl Source {
     }
 }
 
-/// An asset by the main thread's key: handle (texture, font, prefab), a watch's number (UI), the
-/// file a model resolved to, a scene's author or a cells folder.
+/// An asset by the main thread's key: handle (texture, model, font, prefab), a watch's number (UI),
+/// a scene's author or a cells folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Asset {
     Texture(Texture),
-    Model(PathBuf),
+    Model(Model),
     Font(Font),
     Prefab(Prefab),
     Ui(usize),
@@ -367,7 +367,7 @@ pub(crate) enum Reloaded {
         read: ReadTexture,
     },
     Model {
-        file: PathBuf,
+        model: Model,
         path: PathBuf,
         /// As [`model::clear_image_rims`] leaves it.
         imported: Imported,
@@ -1711,8 +1711,9 @@ mod tests {
             path: image.clone(),
             read_at,
         };
+        let handle = Model::new(1);
         let model = Source::Model {
-            file: model.clone(),
+            model: handle,
             name: "m".to_owned(),
             path: model,
             files,
@@ -1768,14 +1769,14 @@ mod tests {
         let model = dir.join("m.glb");
         fs::write(&model, gltf::tests::model()).expect("an edit");
         let Reloaded::Model {
-            file,
+            model: reread,
+            path,
             imported: read,
-            ..
         } = came_back("the model")
         else {
             panic!("the model comes back");
         };
-        assert_eq!((file, read), (model, imported));
+        assert_eq!((reread, path, read), (handle, model, imported));
         drop(messages);
         thread.join().expect("the thread ends as its side drops");
     }
@@ -1829,7 +1830,7 @@ mod tests {
         });
         fs::write(&path, gltf.to_string()).expect("a model");
         let source = Source::Model {
-            file: path.clone(),
+            model: Model::new(0),
             name: "m".to_owned(),
             path: path.clone(),
             files: Vec::new(),

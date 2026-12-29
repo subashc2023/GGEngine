@@ -142,6 +142,8 @@ gg_diag::codes! {
     ASSET_SOUND_LOADED = "asset.sound_loaded";
     /// A texture that can't be loaded is drawn as a stand-in, as the run follows another.
     ASSET_STAND_IN = "asset.stand_in";
+    /// A texture's file is named as another kind of map now, so it draws as it did until a restart.
+    ASSET_TEXTURE_CHANGED = "asset.texture_changed";
     /// A texture's image decoded, and how long it took.
     ASSET_TEXTURE_DECODED = "asset.texture_decoded";
     /// A texture loaded, and how long it took.

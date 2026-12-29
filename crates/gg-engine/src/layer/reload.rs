@@ -23,7 +23,7 @@ use crate::image::Image;
 use crate::model;
 #[cfg(feature = "dev")]
 use crate::snapshot::Snapshot;
-use crate::{Prefab, gltf};
+use crate::{Model, Prefab, gltf};
 
 impl Context {
     /// When the reload thread began a look before which each watched file's change is in place.
@@ -83,10 +83,10 @@ impl Context {
                     read,
                 } => self.reload_texture(texture, &path, read),
                 Reloaded::Model {
-                    file,
+                    model,
                     path,
                     imported,
-                } => self.reload_model(&file, &path, imported, recorded),
+                } => self.reload_model(model, &path, imported, recorded),
                 Reloaded::Font { font, path, face } => self.reload_font(font, &path, *face),
                 Reloaded::Prefab { prefab, path, text } => {
                     self.reload_prefab(prefab, &path, text, recorded);
@@ -168,8 +168,12 @@ impl Context {
     ///
     /// - A sprite sheet's texture keeps drawing as it did rather than take another size, because
     ///   another size would move its sprites' cells: `asset.sheet_resized`.
+    /// - A texture whose file was renamed to or from a map's name (`<name>.normal.png`,
+    ///   `<name>.surface.png`) keeps drawing as it did, because a texture stays the kind it was
+    ///   added as: `asset.texture_changed`.
     /// - A stand-in keeps its place rather than take a file outside the asset root (through `..`
     ///   or a link): `asset.outside_root`.
+    /// - A stand-in for an ID was added as colors, so it takes a map's file as colors.
     /// - A texture removed since its file was read takes nothing.
     ///
     /// The image replaces any its loader was still decoding.
@@ -195,12 +199,28 @@ impl Context {
             gg_core::log_warn!(error, texture = &*named, "{error:#}; {consequence}");
             return;
         }
-        // A pathless stand-in (loaded by ID before its file existed) was reserved as `Kind::Color`.
-        // If its file turns out to be a sprite map, keep the replacement's kind matching.
-        let pathless_stand_in =
-            was.is_none() && self.project.assets.path(texture).is_some_and(assets::is_id);
-        if pathless_stand_in && matches!(texels, Texels::MapLevels(_)) {
+        // Only a stand-in for an ID has the ID as its path, which it keeps once its file came.
+        let for_id = self.project.assets.path(texture).is_some_and(assets::is_id);
+        if for_id && matches!(texels, Texels::MapLevels(_)) {
             texels = Texels::ColorLevels;
+        }
+        let map = match texels {
+            Texels::Map(map) | Texels::MapLevels(map) | Texels::CompressedMap { map, .. } => {
+                Some(map)
+            }
+            _ => None,
+        };
+        let held = self.gpu.textures.map(texture);
+        if map != held {
+            warn!(
+                code = codes::ASSET_TEXTURE_CHANGED.as_str(),
+                texture = &*named,
+                "Texture `{named}` is named as {} now, where it was loaded as {}: it keeps drawing \
+                 as it did until the run starts again",
+                gltf::holds(map),
+                gltf::holds(held)
+            );
+            return;
         }
         // A trimmed sheet's colors change size with its pixels, and its cells stay where they were.
         let even = match &cells {
@@ -260,19 +280,25 @@ impl Context {
     /// Puts `imported` in place of what the model drew ([`model::reload`]), logging
     /// `Model reloaded` (`model.reloaded`).
     ///
-    /// `imported` is the model loaded from `file`, read again from `path`. All of it is taken. Its
-    /// roots' nodes are fitted to its nodes ([`World::fit_model`]) in the world and the world as
-    /// edited.
+    /// `imported` is `model`'s file read again from `path`. All of it is taken. Its roots' nodes are
+    /// fitted to its nodes ([`World::fit_model`]) in the world and the world as edited. A model
+    /// removed since its file was read takes nothing.
     ///
     /// If the run is `recorded`, in a lockstep session or follows another, it only takes meshes and
     /// images, because those worlds change only as their run did. Then it warns
     /// `asset.model_changed` of what stays as it was until the run starts again (nodes, materials,
     /// other counts).
     #[cfg(feature = "dev")]
-    fn reload_model(&mut self, file: &Path, path: &Path, imported: gltf::Imported, recorded: bool) {
-        let Some(&model) = self.project.loaded.models.get(file) else {
+    fn reload_model(
+        &mut self,
+        model: Model,
+        path: &Path,
+        imported: gltf::Imported,
+        recorded: bool,
+    ) {
+        if self.project.assets.model_removed(model) {
             return;
-        };
+        }
         let named = assets::name_of(self.project.root.as_deref(), path);
         let whole = !recorded && self.session.player.is_none() && !self.session.follows;
         let was = (self.project.assets.nodes(model))
@@ -625,12 +651,13 @@ impl Context {
         }
     }
 
-    /// Like [`watch_texture`](Self::watch_texture), for the model loaded as `name` from `path`.
+    /// Like [`watch_texture`](Self::watch_texture), for `model`, loaded as `name` from `path`.
     ///
     /// `path` resolved to `file`. The read at `read_at` read `files`.
     #[cfg(feature = "dev")]
     pub(super) fn watch_model(
         &mut self,
+        model: Model,
         file: &Path,
         name: &str,
         path: &Path,
@@ -640,7 +667,7 @@ impl Context {
         let (id, at) = self.followed(self.asset_id(path, Some(file)), path);
         if let Some(hot_reload) = &mut self.dev.hot_reload {
             let source = Source::Model {
-                file: file.to_owned(),
+                model,
                 name: name.to_owned(),
                 path: path.to_owned(),
                 files,
