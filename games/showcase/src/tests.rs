@@ -8,7 +8,7 @@ use gg_api::{Fetch, Project};
 use gg_engine::Transform;
 use gg_engine::math::{DVec3, Quat, Vec3};
 use gg_engine::reflect::Value;
-use gg_engine::{ParticleEmitter, UiValue};
+use gg_engine::{Entity, Flipbook, ParticleEmitter, SheetClip, UiValue};
 
 use super::*;
 use crate::components::{Burster, Chime, Plasma, StateLabel, Themes};
@@ -234,9 +234,41 @@ fn every_scene_loads_and_saves_as_it_is() {
         );
         let saved = cx.world().save_scene(&roots).expect("saved");
         assert_eq!(saved, text, "{}", path.display());
+        assert_cells(cx.world(), &path);
         checked += 1;
     }
     assert!(checked > 0, "no showcase scenes checked");
+}
+
+/// Each sprite of a baked sheet in `world`, loaded from `path`, shows one cell of it or a part of one.
+///
+/// A flipbook without a [`SheetClip`] cuts the sheet into the cells it has. So a sheet laid out anew
+/// fails here until the scenes that number its cells follow.
+fn assert_cells(world: &World, path: &Path) {
+    for (entity, sprite) in world.query::<(Entity, &Sprite)>() {
+        let described = (sprite.texture).and_then(|texture| world.assets().sheet(texture));
+        let Some(described) = described else {
+            continue;
+        };
+        let grid = described.cells.grid();
+        let named = world.get::<SheetClip>(entity).is_some();
+        let about = format!("{}: {:?}", path.display(), world.name(entity));
+        if let Some(book) = world.get::<Flipbook>(entity)
+            && !named
+        {
+            assert_eq!([book.columns, book.rows], grid, "{about} cuts another grid");
+        }
+        let [one, other] = sprite.rect;
+        for (from, to, cells) in [(one.x, other.x, grid[0]), (one.y, other.y, grid[1])] {
+            // In cells, from the sheet's left or top. A rect's ends are rounded.
+            let [first, last] = [from.min(to), from.max(to)].map(|end| end * cells as f32);
+            let whole = first < 0.001 && last > cells as f32 - 0.001;
+            assert!(
+                whole || (first + 0.001).floor() >= (last - 0.001).floor(),
+                "{about} shows its sheet from cell {first} to {last}, across a border"
+            );
+        }
+    }
 }
 
 /// The world of cells' scene names the folder its cells are in, and each cell loads and saves.
