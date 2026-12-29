@@ -1511,17 +1511,25 @@ fn a_duplicate_copies_an_instances_entity_moved_above_its_root() {
         let copied = |world: &World, id| world.entity(id).expect("alive");
         let root_id = *copies.last().expect("the root's");
         let new_root = copied(&world, root_id);
-        assert_eq!(copies.len(), 3 - of, "none for what the instance gives");
+        assert_eq!(
+            copies.len(),
+            3,
+            "the group's or b's, the shelf's and the root's"
+        );
+        assert_eq!(duplicate.entity(), Some(copies[0]));
         assert_eq!(world.get::<PrefabRoot>(new_root), Some(&PrefabRoot(prefab)));
         let of_new = |n| {
             let id = crate::ecs::linked(root_id, EntityId::new(n).expect("not zero"));
             copied(&world, id.expect("an ID"))
         };
         let [new_b, new_c, new_d] = [2, 3, 4].map(of_new);
-        let new_shelf = copied(&world, copies[1 - of]);
+        // The copy of the entity duplicated comes first, though the instance gives b.
+        let [first, new_shelf] = [0, 1].map(|at| copied(&world, copies[at]));
         let up = |entity| world.parent(entity).expect("alive");
-        let new_group = [(); 1].map(|()| copied(&world, copies[0]))[0];
-        assert_eq!(up(new_b), Some([new_group, group][of]));
+        match of {
+            0 => assert_eq!((up(first), up(new_b)), (None, Some(first))),
+            _ => assert_eq!((first, up(new_b)), (new_b, Some(group))),
+        }
         assert_eq!(
             [up(new_shelf), up(new_root)],
             [Some(new_b), Some(new_shelf)]
@@ -1534,7 +1542,17 @@ fn a_duplicate_copies_an_instances_entity_moved_above_its_root() {
         world.release(redo);
         redo = world.apply(&mut duplicate).expect("copied again");
         assert_eq!(world.hash().content, after);
+        world.undo(&mut redo).expect("undone");
         world.release(redo);
+        // Its own copy's ID is only the one the instance's copy gives it.
+        if let Operation::Duplicate { copies, .. } = &mut duplicate {
+            copies[0] = EntityId::new(0x77).expect("not zero");
+        }
+        match (of, world.apply(&mut duplicate)) {
+            (0, Ok(redo)) => world.release(redo),
+            (1, Err(refused)) => assert_eq!(refused.code(), codes::OPS_BAD_COPIES),
+            _ => panic!("the group's copy takes any ID, and b's one alone"),
+        }
         check_ids(&world);
         check_links(&world);
     }

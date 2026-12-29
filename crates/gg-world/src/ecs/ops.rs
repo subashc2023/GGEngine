@@ -81,7 +81,7 @@ use unlinked::Unlike;
 /// - The prefab's template won't load, as for a scene naming it, such as `scene.prefab_cycle`.
 /// - `ecs.id_taken`: a living entity has an ID of the instance's entities. For a duplicate's
 ///   copy, also an ID a delete keeps.
-/// - Duplicate: `ops.bad_copies` for a given ID that an instance's copy gives one of its
+/// - Duplicate: `ops.bad_copies` for a given ID that an instance's copy gives another of its
 ///   entities, mixed from its root copy's ID.
 /// - Unlink: `ecs.no_prefab` for an entity without a `PrefabRoot`.
 /// - Revert: an entity no instance gives, a component its prefab doesn't give it, or as a set of
@@ -117,7 +117,8 @@ pub enum Operation {
     /// first, parents before children. They are drawn if `copies` is empty, and applying writes
     /// them in. Copies of models' nodes take no ID from `copies`. They are the nodes of their
     /// roots' copies, with IDs mixed from those. Nor do copies of what an instance among the
-    /// originals gives, `entity` too where code moved it above the instance's root.
+    /// originals gives, except `entity`'s: where code moved it above that instance's root, the
+    /// first ID is the one the instance's copy gives it.
     Duplicate {
         entity: EntityId,
         copies: Vec<EntityId>,
@@ -498,14 +499,7 @@ impl World {
             (Operation::Create { entity, .. }, Undo::Uncreate(made)) => {
                 *entity = made.first().copied()
             }
-            (Operation::Duplicate { copies, .. }, Undo::Uncreate(made)) => {
-                copies.clone_from(made);
-                let root = self.entity(made[0]).expect("made");
-                let claims = self.claims(&[root], &mut Expanding::default());
-                if claims.is_ok_and(|claims| claims.has(made[0])) {
-                    copies.remove(0);
-                }
-            }
+            (Operation::Duplicate { copies, .. }, Undo::Uncreate(made)) => copies.clone_from(made),
             _ => {}
         }
         let mut undo = self.exclude(operation, undo);
@@ -2380,17 +2374,23 @@ impl World {
         for (instance, &at) in root_at.iter().enumerate() {
             instance_at[at] = Some(instance);
         }
-        let given_ids: HashSet<EntityId> = ids.iter().copied().collect();
+        // The copies `ids` are for: `entity`'s, even where an instance under it gives it, and those
+        // whose IDs nothing mixes.
+        let names: Vec<bool> = (mixes.iter().enumerate())
+            .map(|(at, &mixed)| at == 0 || !mixed)
+            .collect();
+        let given_ids: HashSet<EntityId> =
+            ids.iter().skip(usize::from(mixes[0])).copied().collect();
         let mut copied_ids: Vec<Option<Vec<EntityId>>> = vec![None; claims.instances.len()];
-        let named = mixes.iter().filter(|&&mixed| !mixed).count();
+        let named = names.iter().filter(|&&named| named).count();
         if !ids.is_empty() {
             if ids.len() != named {
                 return Err(Error::new(
                     codes::OPS_BAD_COPIES,
                     format!(
-                        "it's given {} IDs for {named} copies, one for each of the entity and its \
-                         descendants but its models' nodes and the entities its instances' \
-                         prefabs give",
+                        "it's given {} IDs for {named} copies, one for the entity and one for each \
+                         of its descendants but its models' nodes and the entities its \
+                         instances' prefabs give",
                         ids.len(),
                     ),
                 ));
@@ -2413,8 +2413,8 @@ impl World {
             // Checks the IDs each instance's copy gives its entities, mixed from its root copy's.
             // None may be given to another copy, and all must be free.
             let mut given = ids.iter();
-            let given: Vec<Option<EntityId>> = (mixes.iter())
-                .map(|&mixed| (!mixed).then(|| *given.next().expect("one for each")))
+            let given: Vec<Option<EntityId>> = (names.iter())
+                .map(|&named| named.then(|| *given.next().expect("one for each")))
                 .collect();
             for (instance, &at) in root_at.iter().enumerate() {
                 let Some(copy_root) = given[at] else {
@@ -2447,6 +2447,24 @@ impl World {
                     }
                 }
             }
+            if let Some((instance, part)) = claimed[0]
+                && let Some(copy_root) = given[root_at[instance]]
+                && let Some(&mixed) = claims.instances[instance]
+                    .1
+                    .template
+                    .ids(copy_root)?
+                    .get(part)
+                && mixed != ids[0]
+            {
+                return Err(Error::new(
+                    codes::OPS_BAD_COPIES,
+                    format!(
+                        "it's given ID {} for the entity's copy, but its instance's copy gives it \
+                         {mixed}, as the ID {copy_root} of that copy's root mixes",
+                        ids[0],
+                    ),
+                ));
+            }
         }
         let parent_id = self.component::<Parent>();
         let parent_id = parent_id.expect("every world has registered `Parent`");
@@ -2470,7 +2488,8 @@ impl World {
         // gives above the instance's root, whose copy's ID mixes its own.
         let mut copy_ids: Vec<Option<EntityId>> = vec![None; originals.len()];
         let mut given = ids.iter().copied();
-        for at in (0..originals.len()).filter(|&at| !mixes[at]) {
+        let known = |&at: &usize| !mixes[at] || (at == 0 && !ids.is_empty());
+        for at in (0..originals.len()).filter(known) {
             let instance = instance_at[at].map(|instance| &claims.instances[instance].1);
             copy_ids[at] = Some(match given.next() {
                 Some(id) => {
@@ -2560,10 +2579,10 @@ impl World {
                 }
             }
         }
-        // The root's comes first, even where an instance under it gives it.
-        let named = copy_ids.into_iter().zip(mixes).enumerate();
-        let named = named.filter(|&(at, (_, mixed))| at == 0 || !mixed);
-        Ok(named.filter_map(|(_, (id, _))| id).collect())
+        let named = copy_ids.into_iter().zip(names);
+        Ok(named
+            .filter_map(|(id, named)| id.filter(|_| named))
+            .collect())
     }
 
     /// Draws the ID of a duplicate's `copy`, none of `given`.
