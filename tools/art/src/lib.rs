@@ -3,6 +3,7 @@
 //! - [`lint`] finds what in a glTF model the engine or its baker would read wrongly.
 //! - [`recipe`] reads recipes, `art/<name>.art`, and tells from their stamps which are stale.
 //! - [`draw`] draws pixel art from text, `art/<name>.px`, into sprite sheets.
+//! - [`cells`] finds what scenes show by a sheet's cells' numbers, and what a new layout moved from it.
 //! - [`pixel`] makes pictures pixel art: hard alpha, one palette, outlines, normals cut to a few.
 //! - [`view`] shows art as a player sees it, and measures how it reads and moves.
 //! - [`trim`] cuts a finished sheet's PNGs down to what shows, and gives them back as they were.
@@ -21,6 +22,7 @@
 )]
 
 mod canvas;
+pub mod cells;
 mod chance;
 /// The codes of gg-art's failures and lints.
 pub mod codes;

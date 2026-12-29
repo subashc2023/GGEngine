@@ -24,6 +24,7 @@ use std::{
 
 use gg_api::asset::{AssetId, AssetKind, Meta, reached};
 use gg_api::{Failure, Look, Project, Sheet};
+use gg_art::cells::{self, Layout, Moved};
 use gg_art::compare;
 use gg_art::craft::{self, App, Roots, Session, Step};
 use gg_art::draw::Drawing;
@@ -1072,7 +1073,7 @@ fn state(place: &Place, name: &str) -> Value {
         told["why"] = json!(why);
     }
     if let Some(stamp) = found {
-        tell(&mut told, &stamp.found);
+        tell(&mut told, &found_now(place, &stamp).0);
     }
     told["recipe"] = json!(name);
     told
@@ -1085,6 +1086,15 @@ fn orphans(place: &Place) -> Result<Vec<Value>, Failure> {
     Ok(states.filter(|told| !empty(told)).collect())
 }
 
+/// What the build of `stamp` found wrong, with the scenes and prefabs that a sheet of it moved from under
+/// and that haven't followed yet, whose findings come whole too.
+fn found_now(place: &Place, stamp: &Stamp) -> (Found, Vec<Value>) {
+    let live = |sheet: &str| Layout::read(&place.asset(sheet));
+    let left = cells::standing(place, &stamp.moved, live);
+    let left: Vec<Value> = left.into_iter().map(|(_, finding)| finding).collect();
+    (stamp.found.clone().and(&left), left)
+}
+
 /// Adds what a build found wrong to what's `told` of its recipe: how many of each code, and the first of
 /// them whole.
 fn tell(told: &mut Value, found: &Found) {
@@ -1094,8 +1104,8 @@ fn tell(told: &mut Value, found: &Found) {
     }
 }
 
-/// Why a recipe of this `state` fails a check, if it does: it isn't fresh, or has an outline that's
-/// broken.
+/// Why a recipe of this `state` fails a check, if it does: it isn't fresh, has an outline that's broken,
+/// or moved art from under a scene.
 fn issue(told: &Value) -> Option<String> {
     let name = told["recipe"].as_str().unwrap_or_default();
     let state = told["state"].as_str().unwrap_or_default();
@@ -1880,14 +1890,33 @@ fn build_one(
     if shutdown.is_some_and(Shutdown::requested) {
         return Ok(json!({"recipe": name, "state": "cancelled"}));
     }
+    // What the last builds moved and scenes still show, then what this one moves, by the layouts that
+    // its files are about to replace. A scene that hasn't followed the last ones was made for neither.
+    let laid = |sheet: &str| Layout::read(&draft.assets.join(sheet));
+    let last = Stamp::read(place, name)?.unwrap_or_default().moved;
+    let mut moved: Vec<Moved> = cells::standing(place, &last, laid)
+        .into_iter()
+        .map(|(its, _)| its)
+        .collect();
+    let baked = recipe.bake.iter().map(|stage| &stage.sheet);
+    for sheet in baked.chain(recipe.draw.iter().map(|stage| &stage.sheet)) {
+        if let (Some(old), Some(new)) = (Layout::read(&place.asset(sheet)), laid(sheet)) {
+            let (more, unread) = cells::moved(place, sheet, &old, &new);
+            findings.extend(unread);
+            let more: Vec<Moved> = (more.into_iter())
+                .filter(|its| !last.iter().any(|held| held.same(its)))
+                .collect();
+            moved.extend(more);
+        }
+    }
     let all: Vec<Value> = findings.iter().chain(&warnings).cloned().collect();
-    let found = Found::of(&all);
     let stamp = Stamp {
         inputs: place.stamped(name, &recipe, inputs, read),
         outputs: BTreeMap::new(),
-        found: found.clone(),
+        found: Found::of(&all),
+        moved,
     };
-    let done = draft.publish(stamp, force)?;
+    let done = draft.publish(stamp.clone(), force)?;
     if done.already {
         return Ok(state(place, name));
     }
@@ -1899,7 +1928,9 @@ fn build_one(
         "ms": crate::run::millis(start.elapsed()),
     });
     tell_files(&mut built, &done);
+    let (found, moved) = found_now(place, &stamp);
     tell(&mut built, &found);
+    findings.splice(..0, moved);
     if !findings.is_empty() {
         built["findings"] = json!(findings);
     }
@@ -2021,7 +2052,7 @@ fn in_short(place: &Place, name: &str, mut built: Value) -> Value {
             built.remove("lint");
             built.remove("findings");
         }
-        tell(&mut built, &stamp.found);
+        tell(&mut built, &found_now(place, &stamp).0);
     }
     built
 }
@@ -2825,7 +2856,7 @@ mod tests {
             inputs: Stamp::hashes(&place, &["art/model.art".into(), "art/rock.json".into()])
                 .expect("inputs"),
             outputs: Stamp::hashes(&place, &["assets/models/rock.glb".into()]).expect("output"),
-            found: Found::default(),
+            ..Stamp::default()
         };
         stamp.write(&place, "model").expect("stamp");
         assert_eq!(
@@ -2933,6 +2964,95 @@ mod tests {
             art(&check),
             Ok(json!([{"recipe": "dot", "state": "fresh"}]))
         );
+        std::fs::remove_dir_all(&place.project).unwrap();
+    }
+
+    /// A sheet laid out anew tells the scenes that show other art by its cells' numbers now. It fails the
+    /// check, over builds that move nothing more too, until they follow.
+    #[test]
+    fn a_sheet_laid_out_anew_tells_the_scenes_it_moved_from_under() {
+        let place = project("moved");
+        let draw = |names: &[&str]| {
+            let frame = |name: &&str| format!(r#""{name}": [(part: "dot")]"#);
+            let frames: Vec<String> = names.iter().map(frame).collect();
+            let text = format!(
+                r##"(look: "side", size: (4, 4), palette: {{'l': "#4c9a6a"}},
+                    parts: {{"dot": "ll\nll"}}, frames: {{{}}})"##,
+                frames.join(", ")
+            );
+            std::fs::create_dir_all(place.folder()).unwrap();
+            std::fs::write(place.folder().join("props.px"), text).unwrap();
+        };
+        let build = || build_all(&place, &["props".to_owned()], false).expect("built")[0].clone();
+        draw(&["crate", "torch", "skull", "banner"]);
+        let recipe = r#"(draw: [(file: "props.px", sheet: "props")])"#;
+        std::fs::write(place.recipe("props").unwrap(), recipe).unwrap();
+        assert_eq!(build()["found"].get("sheet.moved"), None);
+        let meta = Meta::read(&Meta::path(&place.asset("props.png"))).expect("an ID");
+        let scene = place.asset("scenes/main.ron");
+        std::fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        let hang = |cell: u32| {
+            let text = format!(
+                r#"(entities: {{
+                    "00000000000000a1": (Name: ("Wall"), TileMap: (sheet: Some("{}"), legend: [
+                        (symbol: "t", cell: {cell}, variants: 1, frames: 1, joins: Alone),
+                        (symbol: "c", cell: 0, variants: 1, frames: 1, joins: Alone),
+                    ])),
+                }})"#,
+                meta.id
+            );
+            std::fs::write(&scene, text).unwrap();
+        };
+        hang(1);
+        let check = ["status", "--check", "--project"];
+        let check = parsed(&[&check[..], &[place.project.to_str().unwrap()]].concat());
+        let check = check.expect("a check");
+        assert!(art(&check).is_ok());
+
+        // The skull takes the torch's cell.
+        draw(&["crate", "skull", "banner", "torch"]);
+        let built = build();
+        assert_eq!(built["found"]["sheet.moved"], 1, "{built}");
+        let finding = &built["findings"][0];
+        assert_eq!(finding["file"], "assets/scenes/main.ron");
+        assert_eq!(finding["entity"], "00000000000000a1");
+        let message = finding["message"].as_str().expect("words");
+        assert!(
+            message.starts_with("Wall's TileMap \"t\" showed torch by cell 1"),
+            "{message}"
+        );
+        assert!(message.contains("torch is cell 3 now"), "{message}");
+        let stands = |told: &Value| {
+            assert_eq!(told["found"]["sheet.moved"], 1, "{told}");
+            let failure = art(&check).expect_err("a scene to see to");
+            assert!(
+                failure.message.contains("props (1 sheet.moved)"),
+                "{failure:?}"
+            );
+        };
+        stands(&state(&place, "props"));
+        stands(&in_short(&place, "props", built));
+        // A build that moves nothing more keeps it, and names what the scene first showed.
+        draw(&["crate", "skull", "banner", "torch", "eggs"]);
+        let again = build();
+        stands(&again);
+        assert!(
+            again["findings"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("showed torch")
+        );
+
+        // The sheet as it was suits the scene again.
+        draw(&["crate", "torch", "skull", "banner"]);
+        assert_eq!(build().get("found"), None);
+        assert!(art(&check).is_ok());
+        draw(&["crate", "skull", "banner", "torch"]);
+        stands(&build());
+
+        hang(3);
+        assert_eq!(state(&place, "props").get("found"), None);
+        assert!(art(&check).is_ok());
         std::fs::remove_dir_all(&place.project).unwrap();
     }
 

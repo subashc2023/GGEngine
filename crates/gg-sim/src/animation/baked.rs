@@ -5,7 +5,7 @@ use gg_renderer::{Sampler, Sprite, Texture};
 
 use super::{Flipbook, Playback};
 use crate::ecs::{Mut, Without};
-use crate::{Component, Stands, Transform, World, codes};
+use crate::{Component, Entity, Stands, Transform, World, codes};
 use gg_world::sheet::{NamedCells, SheetCells};
 
 /// Shows a model of a baked sheet, or plays one of its clips, by name.
@@ -205,6 +205,35 @@ pub(super) fn step(world: &mut World) {
     }
 }
 
+/// Each flipbook in `world` without a [`SheetClip`] that cuts a baked sheet into another grid than the
+/// sheet has, and the sheet's grid.
+fn miscut(world: &World) -> impl Iterator<Item = (Entity, [u32; 2], [u32; 2])> {
+    let books = world.query::<(Entity, &Sprite, &Flipbook, Without<SheetClip>)>();
+    books.filter_map(|(entity, sprite, book, _)| {
+        let sheet = world.assets().sheet(sprite.texture?)?;
+        let (cut, has) = ([book.columns, book.rows], sheet.cells.grid());
+        (cut != has).then_some((entity, cut, has))
+    })
+}
+
+/// Warns of each flipbook in `world` that cuts a baked sheet into another grid than it has, as one does
+/// whose sheet was laid out anew: it shows parts of several cells.
+#[doc(hidden)]
+pub fn warn_of_miscut(world: &World) {
+    for (entity, [columns, rows], [across, down]) in miscut(world) {
+        let Some(id) = world.id(entity) else {
+            continue;
+        };
+        tracing::warn!(
+            code = codes::ANIMATION_MISCUT.as_str(),
+            entity = %id,
+            "Entity {id}'s Flipbook cuts its sheet into {columns} by {rows} cells, but the sheet has \
+             {across} by {down}: it shows other art than its cells'. Name its clip in a `SheetClip`, or \
+             give it the sheet's grid"
+        );
+    }
+}
+
 /// [`SheetClip::rate`] while the sheet lacks the clip.
 const LACKED: f32 = -1.0;
 
@@ -254,7 +283,7 @@ mod tests {
     use gg_world::WorldInternal;
 
     use super::*;
-    use crate::{Entity, WorldAnimation, step_animation};
+    use crate::{WorldAnimation, step_animation};
     use gg_world::sheet::Described;
 
     type Named = ([String; 2], [u32; 3], (f32, bool, f32));
@@ -310,6 +339,29 @@ mod tests {
         described.cells = described.cells.with_crisp(true);
         world.assets_mut().set_sheet(texture, Some(described));
         assert_eq!(sampler(&world), Sampler::NearestClamp);
+    }
+
+    /// A flipbook that numbers a sheet's cells by another grid is told of. One that names its clip isn't,
+    /// as it takes the sheet's grid at the next tick, nor one whose texture no sheet describes.
+    #[test]
+    fn a_flipbook_of_another_grid_is_told() {
+        let (mut world, sheet) = world(vec![named("cat", "run", 0, 4, true)]);
+        let grid = |columns, rows| Flipbook {
+            columns,
+            rows,
+            ..Flipbook::default()
+        };
+        let sprite = |texture| Sprite {
+            texture,
+            ..Sprite::default()
+        };
+        world.spawn((sprite(Some(sheet)), grid(4, 2)));
+        world.spawn((sprite(None), grid(3, 2)));
+        let clip = world.baked(sheet, "run").expect("a clip").clip;
+        world.spawn((sprite(Some(sheet)), grid(3, 2), clip));
+        let old = world.spawn((sprite(Some(sheet)), grid(3, 2)));
+        let told: Vec<_> = miscut(&world).collect();
+        assert_eq!(told, [(old, [3, 2], [4, 2])]);
     }
 
     /// A clip is found by its name or its model's, sized in metres, its model's origin on its own.

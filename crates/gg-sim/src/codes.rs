@@ -1,5 +1,7 @@
 gg_diag::codes! {
     // Animation.
+    /// A flipbook cuts a baked sheet into another grid than the sheet has.
+    ANIMATION_MISCUT = "animation.miscut";
     /// A model's animation player or state plays a clip its model hasn't.
     ANIMATION_NO_CLIP = "animation.no_clip";
     /// A state machine is set or read by a parameter it hasn't.

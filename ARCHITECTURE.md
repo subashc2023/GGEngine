@@ -857,7 +857,7 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     are posed on the CPU, because every pose frames the cell. A clip that ends where it starts loops
     and leaves out its last pose. A `.model` file says so itself, because a blow ends as it started and
     plays once. The sheet's description names each clip, with the speed a walk goes at. A recipe names
-    the clips it bakes, one at its own rate as `idle@6`, since a slow breath needs few cells.
+    the clips it bakes, one at its own rate as `idle@12`, since a plain breath needs fewer cells.
   - **Directions.** A sprite's row 0 faces +X, as a turning sprite's rows count from there. A
     tile's piece belongs to the grid, so its row 0 is the model as made, front to −Y, and later
     rows turn it from there. The sheet's `front` says where row 0 faces.
@@ -1000,6 +1000,11 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     isn't fresh.
   - The stamp also holds what the build found wrong in the art, in short. So a fresh recipe's faults
     are told again, and an outline that's cut off fails the check.
+  - Scenes hold cells' numbers, so a sheet laid out anew would silently give them other art. A build
+    compares the layout it replaces with its own, by the cells' names, and looks for what scenes and
+    prefabs show by number. The stamp holds what moved from under them until they follow, which a
+    check refuses (`sheet.moved`). Art renamed where it stands hasn't moved. A run warns only of a
+    flipbook whose grid isn't its sheet's (`animation.miscut`), as it can't tell what was meant.
   - The cooker says which modules each model ran, and of the engine's own Luau what it used, with
     their hashes as they ran. The stamp holds those, the engine's own by name (`gg:biped`), as it does
     a built-in look (`gg:side.ron`) and a drawing's kit (`gg:tiny.px`). So a change to a body makes stale

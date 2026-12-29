@@ -29,6 +29,7 @@ use serde_json::Value;
 use gg_api::asset::{AssetKind, Meta};
 use gg_api::{Failure, Look, Project, Sheet};
 
+use crate::cells::Moved;
 use crate::codes;
 use crate::craft::App;
 use crate::draw::Drawing;
@@ -65,8 +66,8 @@ const BAKER: &str = "baker";
 const BAKED: &str = "tools/cook/tests/references/baker.png";
 
 /// Findings that art is never left with, so [`status`]'s caller refuses them in a check: an outline
-/// that's cut off, and one whose corners differ.
-pub const FAULTS: [&str; 2] = ["px.unlined", "px.corners"];
+/// that's cut off, one whose corners differ, and a scene that shows other art than it did.
+pub const FAULTS: [&str; 3] = ["px.unlined", "px.corners", "sheet.moved"];
 
 /// The most findings a stamp holds in full.
 const FEW: usize = 4;
@@ -911,6 +912,10 @@ pub struct Stamp {
     /// What its build found wrong in the art.
     #[serde(default, skip_serializing_if = "Found::is_empty")]
     pub found: Found,
+    /// What scenes and prefabs showed of its sheets by numbers that a new layout gave to other art, until
+    /// a build finds them seen to. [`standing`](crate::cells::standing) tells which are left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<Moved>,
 }
 
 /// What a build found wrong in the art it made, in short: a drawing can have hundreds of findings.
@@ -945,6 +950,18 @@ impl Found {
             findings: few.map(|(.., finding)| finding.clone()).collect(),
             counts,
         }
+    }
+
+    /// It with `findings` of [`FAULTS`] too, which come first.
+    #[must_use]
+    pub fn and(mut self, findings: &[Value]) -> Self {
+        let more = Self::of(findings);
+        for (code, count) in more.counts {
+            *self.counts.entry(code).or_default() += count;
+        }
+        self.findings.splice(..0, more.findings);
+        self.findings.truncate(FEW);
+        self
     }
 
     /// Its [`FAULTS`], each code with how many.
@@ -1354,7 +1371,7 @@ mod tests {
         let stamp = Stamp {
             inputs,
             outputs,
-            found: Found::default(),
+            ..Stamp::default()
         };
         stamp.write(&place, "box").expect("written");
         assert_eq!(status(&place, "box"), Ok(State::Fresh));
@@ -1441,6 +1458,7 @@ mod tests {
                 inputs,
                 outputs,
                 found,
+                ..Stamp::default()
             };
             stamp.write(&place, name).expect("written");
         }
@@ -1594,7 +1612,7 @@ mod tests {
         let stamp = Stamp {
             inputs: hashes,
             outputs: Stamp::hashes(&place, &["icons/rock.png".to_owned()]).expect("hashed"),
-            found: Found::default(),
+            ..Stamp::default()
         };
         stamp.write(&place, "rock").expect("written");
         assert_eq!(Stamp::read(&place, "rock"), Ok(Some(stamp)));
@@ -1672,7 +1690,7 @@ mod tests {
         let stamp = Stamp {
             inputs: inputs.into_iter().map(|it| (it, hash.clone())).collect(),
             outputs: BTreeMap::from([("wall.png".to_owned(), hash.clone())]),
-            found: Found::default(),
+            ..Stamp::default()
         };
         stamp.write(&place, "wall").expect("written");
         assert_eq!(Stamp::read(&place, "wall"), Ok(Some(stamp)));
@@ -1689,7 +1707,7 @@ mod tests {
         let stamp = Stamp {
             inputs: BTreeMap::new(),
             outputs: BTreeMap::from([("icons/rock.png".to_owned(), gg_sha256::sha256(b"rock"))]),
-            found: Found::default(),
+            ..Stamp::default()
         };
         stamp.write(&place, "rock").expect("replaced");
         assert_eq!(

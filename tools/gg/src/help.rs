@@ -1651,8 +1651,11 @@ ignores keys.
               the first few whole in `findings`: `draw`, `model` and `build --force` tell all.
               Reads only the files and their stamps, `art/NAME.stamp`. `gg:biped` among the files
               that changed is the engine's own, which a model ran, and `gg:side.ron` a built-in look
+              `sheet.moved` there is a scene or prefab that shows cells by number, which a new layout
+              gave to other art. It goes once the entry shows other cells, or names its clip. For one
+              that's right as it is, take it out of `moved` in the stamp
               --check fails with `art.stale` if any selected recipe isn't fresh, or was left with
-              `px.unlined` or `px.corners`. Without it, a failed recipe makes the exit code 1
+              `px.unlined`, `px.corners` or `sheet.moved`. Without it, a failed recipe makes the exit code 1
   build       Build those recipes, or every one that isn't fresh, whatever others fail: lint the glTF models it bakes,
               bake its sheets, draw its `.px` files, run its Craft steps and passes, all in a private
               folder. Only then replace its outputs and write its stamp. --force rebuilds fresh

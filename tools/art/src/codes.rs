@@ -103,6 +103,10 @@ gg_diag::codes! {
     VIEW_SEAM = "view.seam";
     /// A clip's frames are alike.
     VIEW_STILL = "view.still";
+    /// A sheet laid out anew has other art at the cells a scene or prefab shows by number.
+    SHEET_MOVED = "sheet.moved";
+    /// A scene or prefab that shows a sheet laid out anew can't be read, so what moved isn't told.
+    SHEET_UNREAD = "sheet.unread";
     /// A model can't be read, or isn't glTF 2.0's binary or JSON form.
     LINT_READ = "lint.read";
     /// A model's glTF version isn't 2.0.

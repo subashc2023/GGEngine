@@ -232,6 +232,7 @@ mod tests {
             inputs: place.build_inputs("disc").unwrap().1,
             outputs: Stamp::hashes(&place, &["icons/a.png".into(), "icons/b.png".into()]).unwrap(),
             found: recipe::Found::of(&[json!({"code":"px.unlined"})]),
+            ..Stamp::default()
         };
         let later = Instant::now() + Duration::from_secs(30);
         assert!(matches!(

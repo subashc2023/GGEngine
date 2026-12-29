@@ -242,8 +242,9 @@ fn every_scene_loads_and_saves_as_it_is() {
 
 /// Each sprite of a baked sheet in `world`, loaded from `path`, shows one cell of it or a part of one.
 ///
-/// A flipbook without a [`SheetClip`] cuts the sheet into the cells it has. So a sheet laid out anew
-/// fails here until the scenes that number its cells follow.
+/// A flipbook without a [`SheetClip`] cuts the sheet into the cells it has. So a sheet laid out on
+/// another grid fails here until the scenes that number its cells follow. `gg art status --check` finds
+/// art that changed places in the same grid.
 fn assert_cells(world: &World, path: &Path) {
     for (entity, sprite) in world.query::<(Entity, &Sprite)>() {
         let described = (sprite.texture).and_then(|texture| world.assets().sheet(texture));

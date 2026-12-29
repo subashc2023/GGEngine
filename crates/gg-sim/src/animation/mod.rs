@@ -12,7 +12,7 @@ mod player;
 mod states;
 mod tween;
 
-pub use baked::{BakedSprite, SheetClip};
+pub use baked::{BakedSprite, SheetClip, warn_of_miscut};
 pub use flipbook::Flipbook;
 pub use gait::{Gait, GaitPace};
 pub use player::{AnimationPlayer, Play};

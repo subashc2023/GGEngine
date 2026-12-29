@@ -1392,6 +1392,7 @@ mod watch {
                     "Applied the scene file's changes to the world{}",
                     left_out_told(&left_out)
                 );
+                gg_sim::animation::warn_of_miscut(cx.world());
                 file.set_applied(text.into());
                 super::own(cx, &deleted);
             }
@@ -2474,6 +2475,7 @@ mod open_scene {
             ms = perf::millis(started.elapsed()),
             "Opened the scene file in place of the open scene"
         );
+        gg_sim::animation::warn_of_miscut(cx.world());
         Ok(())
     }
 

@@ -127,6 +127,11 @@ After two rounds that don't help, change the shape or the look instead of detail
 A game shows a clip by name: `world.baked(sheet, "run")` gives its transform, sprite, flipbook and
 `SheetClip`, whose `play("jump")` changes it.
 
+**Name what a scene shows, by a `SheetClip`.** A cell's number shows other art once its sheet is laid out anew.
+Still props, tiles and bullets have numbers all the same, so a build tells `sheet.moved` for each entry of a scene
+or prefab it moved art from under, and where that art is now. Follow all of them before you go on: `gg art status
+--check` fails until then. Numbers in scripts and code aren't checked, so search those for the sheet yourself.
+
 **Put a `Gait` on what moves, and its character walks.** The character is the entity's own sprite or
 a child's. It stands, walks, runs, jumps, falls and lands by the clips' names and faces the way it goes,
 whatever moves it. `gg api Gait` has the names and rules.

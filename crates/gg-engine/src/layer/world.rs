@@ -151,6 +151,7 @@ impl Context {
             ms = perf::millis(started.elapsed()),
             "Loaded the scene file"
         );
+        gg_sim::animation::warn_of_miscut(self.world());
         Ok(roots)
     }
 
@@ -708,6 +709,7 @@ impl Context {
             changes,
             "The scene's entities took the place of the world's"
         );
+        gg_sim::animation::warn_of_miscut(world);
         #[cfg(feature = "dev")]
         if as_saved {
             warn!(

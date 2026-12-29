@@ -1156,7 +1156,7 @@ mod tests {
             let stamp = crate::recipe::Stamp {
                 inputs: std::collections::BTreeMap::new(),
                 outputs: crate::recipe::Stamp::hashes(&place, &outputs).expect("hashed"),
-                found: crate::recipe::Found::default(),
+                ..crate::recipe::Stamp::default()
             };
             stamp.write(&place, "potion").expect("stamp written");
             (
