@@ -8,6 +8,7 @@ use gg_world::WorldInternal;
 use tracing::warn;
 
 use crate::codes;
+use crate::data::number_items;
 use crate::ecs::{ComponentId, Writable, marked_since};
 use crate::happenings::{Happening, WorldHappenings};
 use crate::sand::Digester;
@@ -524,7 +525,8 @@ struct Outcome {
 
 /// Steps every [`Machine`] due once, by `data`'s prototypes, and returns how many crafts finished.
 ///
-/// It wakes the sleepers due ([`wake_due`]). Then each machine awake, or whose rest has ended,
+/// It wakes the sleepers due ([`wake_due`]) and numbers the world's items as `data` does
+/// ([`ItemNames`](crate::ItemNames)). Then each machine awake, or whose rest has ended,
 /// finishes its craft, takes its inputs and starts the next, in ID order.
 ///
 /// Call it before [`step_belts`](crate::step_belts) and
@@ -532,6 +534,7 @@ struct Outcome {
 /// due, never all of them, and steady ticks allocate nothing.
 pub fn step_machines(world: &mut World, tick: Tick, data: &Data) -> usize {
     wake_due(world, tick);
+    number_items(world, data);
     let Some(machine) = world.component::<Machine>() else {
         return 0;
     };
@@ -1002,16 +1005,44 @@ fn draw(world: &mut World, entity: Entity, watts: u32) {
 impl ItemLooks {
     /// Colors a sprite for each item of `data`, by kind: its `color`, or white. Sprites past the
     /// items go; each sprite's other fields stay.
+    ///
+    /// In a world with [`ItemNames`](crate::ItemNames), call [`number_items`] first. Until then,
+    /// the world's kinds aren't the data's.
     pub fn color_items(&mut self, data: &Data) {
         self.sprites.resize(data.items(), Sprite::default());
         for (kind, sprite) in self.sprites.iter_mut().enumerate() {
-            let item = data
-                .item_name(kind as u32)
-                .and_then(|name| data.get("item", name));
-            let color = item.and_then(|item| item.get("color")?.vector());
-            sprite.color = color.map_or(Vec4::ONE, |color| color.extend(1.0));
+            sprite.color = color_of(data, kind);
         }
     }
+
+    /// Moves each kind's sprite to its number in `kinds`, by its number before, of `count` kinds.
+    /// A kind without one takes `data`'s color. Looks of no kind stay so.
+    pub(crate) fn renumber(&mut self, kinds: &[u32], count: usize, data: &Data) {
+        if self.sprites.is_empty() {
+            return;
+        }
+        let was = std::mem::take(&mut self.sprites);
+        let sprite = |kind| match was.get(kind) {
+            Some(&sprite) if kind >= kinds.len() => sprite,
+            _ => Sprite {
+                color: color_of(data, kind),
+                ..Sprite::default()
+            },
+        };
+        self.sprites = (0..count.max(was.len())).map(sprite).collect();
+        for (&now, &sprite) in kinds.iter().zip(&was) {
+            self.sprites[now as usize] = sprite;
+        }
+    }
+}
+
+/// The color `data` gives the item of `kind`, or white.
+fn color_of(data: &Data, kind: usize) -> Vec4 {
+    let item = data
+        .item_name(kind as u32)
+        .and_then(|name| data.get("item", name));
+    let color = item.and_then(|item| item.get("color")?.vector());
+    color.map_or(Vec4::ONE, |color| color.extend(1.0))
 }
 
 #[cfg(test)]
@@ -1020,11 +1051,16 @@ mod tests {
 
     use super::*;
     use crate::data::Prototype;
-    use crate::{Transform, step_belts, step_networks};
+    use crate::{ItemNames, Stock, Transform, Worker, step_belts, step_networks};
 
     /// Data of ore, plates, a smelting recipe of `time` seconds taking 2 ore, a mining recipe, and
     /// machines: a smelter drawing 60 watts and a miner.
     fn data(time: f64) -> Data {
+        data_with(time, &[])
+    }
+
+    /// [`data`], with `items` besides.
+    fn data_with(time: f64, items: &[&str]) -> Data {
         let mut kinds: BTreeMap<String, BTreeMap<String, Prototype>> = BTreeMap::new();
         let mut put = |kind: &str, name: &str, values: &[(&str, DataValue)]| {
             let values = values
@@ -1042,6 +1078,7 @@ mod tests {
         let color = DataValue::Vector(gg_core::math::Vec3::new(1.0, 0.5, 0.0));
         put("item", "ore", &[("color", color)]);
         put("item", "plate", &[]);
+        items.iter().for_each(|item| put("item", item, &[]));
         let smelt = [
             ("time", DataValue::Number(time)),
             ("inputs", counts(&[("ore", 2.0)])),
@@ -1175,6 +1212,100 @@ mod tests {
             .filter(|code| !code.is_empty())
             .collect();
         assert_eq!(codes, ["machine.unknown"; 2]);
+    }
+
+    /// A world whose items have names keeps them, and their looks, as the data gains and loses
+    /// items: a saved line's ore still feeds its smelter.
+    #[test]
+    fn named_items_stay_themselves_as_the_data_changes() {
+        let logged = crate::testing::logged();
+        let (mut world, miner, smelter) = factory();
+        for number in 0..64 {
+            tick(&mut world, &data(0.5), number);
+        }
+        world.despawn(miner).expect("alive");
+        let line = world.get::<Machine>(smelter).expect("alive").input;
+        let looks = [2.0, 3.0].map(|red| Sprite {
+            color: Vec4::new(red, 0.0, 0.0, 1.0),
+            ..Sprite::default()
+        });
+        let named = world.spawn((
+            ItemNames(vec!["ore".to_owned(), "plate".to_owned()]),
+            ItemLooks {
+                sprites: looks.to_vec(),
+                ..ItemLooks::default()
+            },
+        ));
+        let pile = world.spawn(Stock {
+            kind: 1,
+            count: 3,
+            ..Stock::default()
+        });
+        let hand = world.spawn(Worker {
+            load: 1,
+            ..Worker::default()
+        });
+        let line = line.expect("a line");
+        let roots = [smelter, line, named, pile, hand];
+        let ids = roots.map(|root| world.id(root).expect("alive"));
+        let text = world.save_scene(&roots).expect("saved");
+
+        let (mut world, ..) = factory();
+        world.clear();
+        world
+            .register_all::<(ItemNames, ItemLooks, Stock, Worker)>()
+            .expect("described");
+        world.load_scene(&text).expect("loaded");
+        let [smelter, line, named, pile, hand] = ids.map(|id| world.entity(id).expect("loaded"));
+        // What the line's front, the pile and the hand hold, by name, and each item's look.
+        let held = |world: &World, data: &Data| {
+            let front = world.get::<Belt>(line).expect("a line").items[0].kind;
+            let pile = world.get::<Stock>(pile).expect("a pile").kind;
+            let load = world.get::<Worker>(hand).expect("a hand").load_kind;
+            let looks = &world.get::<ItemLooks>(named).expect("looks").sprites;
+            [front, pile, load].map(|kind| {
+                let name = data.item_name(kind).expect("an item").to_owned();
+                (name, looks[kind as usize].color.x)
+            })
+        };
+        let named_as = |names: [(&str, f32); 3]| names.map(|(name, red)| (name.to_owned(), red));
+        let more = data_with(0.5, &["coal", "oxide", "tin"]);
+        let items = [("ore", 2.0), ("plate", 3.0), ("ore", 2.0)];
+        step_machines(&mut world, Tick { number: 0 }, &more);
+        assert_eq!(held(&world, &more), named_as(items));
+        for number in 1..64 {
+            tick(&mut world, &more, number);
+        }
+        assert!(world.get::<Machine>(smelter).expect("alive").made > 0);
+
+        // An item the data loses is itself again once it's back.
+        let kind = |item: &str| more.item_kind(item).expect("an item");
+        let belt = world.get_mut::<Belt>(line).expect("a line");
+        assert!(belt.insert(0, kind("ore")));
+        world.get_mut::<Stock>(pile).expect("a pile").kind = kind("tin");
+        assert!(!logged.codes.try_iter().any(|code| code == "items.gone"));
+        let less = data(0.5);
+        step_machines(&mut world, Tick { number: 64 }, &less);
+        assert_eq!(
+            less.item_name(world.get::<Stock>(pile).expect("a pile").kind),
+            None
+        );
+        assert!(logged.codes.try_iter().any(|code| code == "items.gone"));
+        step_machines(&mut world, Tick { number: 65 }, &more);
+        let items = [("ore", 2.0), ("tin", 1.0), ("ore", 2.0)];
+        assert_eq!(held(&world, &more), named_as(items));
+
+        // Lost from the end of the data's items, it warns too, once.
+        let last = data_with(0.5, &["coal", "oxide"]);
+        let gone = |logged: &crate::testing::Logged| {
+            let codes = logged.codes.try_iter();
+            codes.filter(|code| code == "items.gone").count()
+        };
+        gone(&logged);
+        for number in 66..69 {
+            step_machines(&mut world, Tick { number }, &last);
+        }
+        assert_eq!(gone(&logged), 1);
     }
 
     /// Items' looks take the data's colors, by kind.

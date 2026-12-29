@@ -268,6 +268,7 @@ impl Context {
             world.register::<crate::Belt>()?;
             world.register::<crate::Machine>()?;
             world.register::<crate::ItemLooks>()?;
+            world.register::<crate::ItemNames>()?;
             world.register::<crate::Pipe>()?;
             world.register::<crate::PipeNetwork>()?;
             world.register::<crate::Power>()?;

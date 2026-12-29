@@ -11,7 +11,7 @@ use crate::{
 /// of a kind, or what a blueprint was brought.
 ///
 /// - **Kinds.** What a kind is, as stone or planks, is the game's: hauls move items only between
-///   stocks of one kind.
+///   stocks of one kind. In a world with [`ItemNames`](crate::ItemNames), it's one of those.
 /// - **Where.** Where it lies is its entity's. A [`Haul`] names the tiles its worker walks to. A
 ///   load a worker puts down where it stands merges into an existing pile of its kind on that tile
 ///   or spawns a new stock, a child of the worker's grid at the tile's middle, which the game

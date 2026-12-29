@@ -628,7 +628,8 @@ them through these calls and fields.
   `gg.add(job, "JobClip", { name = "dig" })`. It faces the job, or the way `facing` says.
 - A haul is open while its source holds items and its destination is a stock of their kind. A
   haul that can't go on is left for the game to cancel, as a done job is.
-- Item kinds are the mods' data's ([Reading data](#reading-data)): `gg.item_kind("plate")`.
+- Item kinds are the mods' data's ([Reading data](#reading-data)): `gg.item_kind("plate")`. A game
+  can number its items itself instead, in a world without `ItemNames`.
 
 ```lua
 -- Counts each smelter's plates, and rests it 32 ticks while its network can't keep up.
@@ -1471,6 +1472,13 @@ a chunk too.
 | `gg.item_name(kind)` | the name of the item of kind number `kind`, or nil |
 
 `gg.data` makes its tables as it's called, so read prototypes in a chunk and keep them.
+
+An item's number changes as the data gains or loses an item, such as by a mod a player installs. So
+a scene whose belts, stocks or workers hold items lists their names, by number, in an `ItemNames`:
+`ItemNames: (["ore", "plate"])`. As each tick starts, the engine renumbers them, the looks in
+`ItemLooks` and the names themselves to the data's numbers. An item the data no longer declares
+stays, with no recipe that takes it, and warns `items.gone`. Keep an item's name, not its number, in
+a script's own fields and in `gg.save`.
 
 ### Control
 

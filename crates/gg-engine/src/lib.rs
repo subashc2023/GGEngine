@@ -62,7 +62,8 @@
 //!   ticks nothing until [`wake_due`] or an event wakes it, and a resting [`Machine`] nothing until
 //!   its rest ends. A [`Belt`] moves its items as gaps, and [`Pipe`]s and [`Power`] pieces form
 //!   networks that ticks solve whole ([`step_networks`]).
-//!   [`Machine`]s craft the recipes mods declare in their [`Data`] ([`step_machines`]).
+//!   [`Machine`]s craft the recipes mods declare in their [`Data`] ([`step_machines`]), and
+//!   [`ItemNames`] keep a scene's items themselves as that data changes.
 //! - Colonies run on tile grids ([`step_colony`]). [`Walker`]s find paths over a [`PathGrid`]'s
 //!   regions, then its tiles; [`Worker`]s claim [`Job`]s one each; [`Needs`] send them to the jobs
 //!   that fill them; a [`Haul`] has its worker carry items from one [`Stock`] to another; and rooms
@@ -385,7 +386,7 @@ pub use colony::{
     Colony, Haul, Job, JobClip, Need, Needs, PathGrid, RoomAt, RoomId, Stock, TILE_STEPS, Walker,
     Worker, WorldColony, step_colony,
 };
-pub use data::{Data, DataValue, Prototype};
+pub use data::{Data, DataValue, ItemNames, Prototype, number_items};
 pub use debug_overlays::DebugOverlays;
 #[cfg(feature = "dev")]
 #[doc(inline)]

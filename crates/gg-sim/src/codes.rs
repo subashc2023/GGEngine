@@ -46,6 +46,8 @@ gg_diag::codes! {
     // The other simulations.
     /// A horde's entity can't spawn its prefab.
     HORDE_SPAWN = "horde.spawn";
+    /// A world's items that the mods' data doesn't declare.
+    ITEMS_GONE = "items.gone";
     /// A machine's kind or recipe that the mods' data hasn't.
     MACHINE_UNKNOWN = "machine.unknown";
     /// A sand grid's cells' text that doesn't read.

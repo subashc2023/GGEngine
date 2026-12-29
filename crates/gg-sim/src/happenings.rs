@@ -126,6 +126,17 @@ pub(crate) fn hears(world: &World) -> bool {
     world.resource::<Happenings>().is_some()
 }
 
+/// Renumbers the kinds of the items that arrived, which scripts haven't heard yet.
+pub(crate) fn renumber_arrivals(world: &mut World, renumber: impl Fn(&mut u32)) {
+    if let Some(happenings) = world.resource_mut::<Happenings>() {
+        for happening in &mut happenings.list {
+            if let Happening::Arrived { kind, .. } = happening {
+                renumber(kind);
+            }
+        }
+    }
+}
+
 /// Forgets every happening, as a clear despawns every entity they name ([`Hooks::cleared`]).
 fn forget_happenings(world: &mut World) {
     if let Some(happenings) = world.resource_mut::<Happenings>() {

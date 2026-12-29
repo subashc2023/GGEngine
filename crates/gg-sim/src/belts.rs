@@ -103,7 +103,8 @@ impl Clone for Belt {
 pub struct BeltItem {
     /// Steps to the item ahead, or to the front for the first.
     pub gap: u32,
-    /// What it is: the game's number, which picks its look from the world's [`ItemLooks`].
+    /// What it is: the game's number, which picks its look from the world's [`ItemLooks`]. Where
+    /// it's an item of the mods' data, the world's [`ItemNames`](crate::ItemNames) names it.
     pub kind: u32,
 }
 

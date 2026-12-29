@@ -2685,7 +2685,12 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-sim/src/chunk_index.rs),
     consumers with a satisfaction, and nothing stored.
 - **Machines craft what mods' data says.** A `Machine` names a `machine` and a `recipe` of the
   frozen `Data`, by name, so scene files and mods name them alike. A visit reads the prototypes
-  afresh, a few lookups, so nothing kept can go stale when mods load again.
+  afresh, a few lookups, so no prototype kept can go stale when mods load again.
+  - Items on belts, in stocks and in hands are numbers: an item's place among the data's items,
+    which another item changes. A scene's `ItemNames` lists the items its numbers stand for. As a
+    tick starts, `number_items` renumbers the world to the data's numbers, by name.
+  - An item the data lost keeps a number past the data's, warning (`items.gone`), so it's itself
+    again once the data has it back.
   - A machine rests through its craft, and while starved until its input's front wakes it. An
     arrival during a craft takes the next craft's input, so a fed machine never waits between
     crafts.

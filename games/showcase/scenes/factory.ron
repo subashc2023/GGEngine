@@ -546,6 +546,10 @@
                     ),
                 ],
             ),
+            ItemNames: ([
+                "ore",
+                "plate",
+            ]),
             Name: ("Items"),
         ),
         "fac7000000000004": (

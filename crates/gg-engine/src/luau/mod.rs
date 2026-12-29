@@ -1654,25 +1654,28 @@ impl Scripts {
     /// Allocates nothing the scripts don't.
     ///
     /// It first makes each [`Sand`](crate::Sand) grid and each generated map that isn't made, as a
-    /// step would. So the scripts find them alike on every peer, drawn or not.
+    /// step would. So the scripts find them alike on every peer, drawn or not. It also numbers the
+    /// world's items as the mods' data does ([`ItemNames`](crate::ItemNames)).
     pub fn run(&mut self, world: &mut World) {
         let mut host = self.host.borrow_mut();
         if !host.scripts.is_empty() {
-            made_for_scripts(world);
+            made_for_scripts(world, &host.shared.data.borrow().borrow());
         }
         host.run(world);
     }
 }
 
 /// Makes each [`Sand`](crate::Sand) grid and each map a [`TileGen`](crate::TileGen) or
-/// [`TerrainGen`](crate::TerrainGen) generates that isn't made, as a step would.
+/// [`TerrainGen`](crate::TerrainGen) generates that isn't made, as a step would, and numbers the
+/// world's items as `data` does, whose numbers scripts read.
 ///
 /// A frame makes maps before the next tick, and a headless run, a replay and a peer draw none. So
 /// a tick's scripts find them made on every peer, and what their calls read and pay for is alike:
 /// only a write in the same pass leaves one to make. It allocates nothing while all are made.
-pub(super) fn made_for_scripts(world: &mut World) {
+pub(super) fn made_for_scripts(world: &mut World, data: &crate::Data) {
     crate::tile_gen::fill(world);
     crate::sand::fill(world);
+    crate::data::number_items(world, data);
 }
 
 // Scripts and mods move to the tick thread with the layers' tickers, and the hosts with them.

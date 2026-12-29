@@ -8,6 +8,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use gg_core::math::Vec3;
+use tracing::warn;
+
+use crate::codes;
+use crate::ecs::Mut;
+use crate::{Belt, Component, Entity, ItemLooks, Stock, Worker, World};
 
 /// The prototypes mods declared in their data stage, frozen: kinds such as `recipe` and `item`,
 /// each holding prototypes by name.
@@ -27,7 +32,7 @@ pub struct Data(Arc<Frozen>);
 struct Frozen {
     kinds: BTreeMap<String, BTreeMap<String, Prototype>>,
     digest: u64,
-    /// The `item` prototypes' names in name order: an item's kind on a [`Belt`](crate::Belt) is
+    /// The `item` prototypes' names in name order: an item's kind on a [`Belt`] is
     /// its place here.
     items: Vec<String>,
 }
@@ -150,8 +155,8 @@ impl Data {
         self.0.kinds.values().map(BTreeMap::len).sum()
     }
 
-    /// The kind number of item `name` on a [`Belt`](crate::Belt): its place among the `item`
-    /// prototypes in name order.
+    /// The kind number of item `name` on a [`Belt`]: its place among the `item` prototypes in name
+    /// order. Another item can change it, so a world says by [`ItemNames`] what its own numbers are.
     pub fn item_kind(&self, name: &str) -> Option<u32> {
         let at = self
             .0
@@ -169,6 +174,106 @@ impl Data {
     pub fn items(&self) -> usize {
         self.0.items.len()
     }
+}
+
+/// The names of the items the world's kinds number: kind 0 is the first. The world's are the one of
+/// least ID.
+///
+/// An item's kind is its place among the [`Data`]'s items ([`Data::item_kind`]), so an item that a
+/// game or a mod adds or takes out renumbers others. A scene whose [`Belt`]s hold items keeps their
+/// names here. Before a tick's scripts and machines run, [`number_items`] renumbers the world's
+/// kinds, and these names, to the data's.
+///
+/// - Without names, or with none listed, the kinds are taken as they are. A game that numbers its
+///   items itself needs none.
+/// - Kinds past the last name are left as they are.
+#[derive(Clone, Debug, Default, PartialEq, Component)]
+pub struct ItemNames(pub Vec<String>);
+
+/// The items the data lacks that [`number_items`] last warned of.
+#[derive(Clone)]
+struct WarnedGone(Vec<String>);
+
+/// Renumbers the kinds `world`'s [`ItemNames`] name to `data`'s, by name: those of [`Belt`]s,
+/// [`Stock`]s, [`Worker`]s' loads, [`ItemLooks`]' sprites and arrivals not heard yet.
+///
+/// An item the data lacks keeps its name and its look past the data's items, so it's itself again
+/// once the data has it back. It warns of those once (`items.gone`), and again once others are
+/// gone. An item new to the looks takes its data's color. It allocates nothing while neither the
+/// names nor the data change.
+pub fn number_items(world: &mut World, data: &Data) {
+    if world.component::<ItemNames>().is_none() {
+        return;
+    }
+    let named = world.query::<(Entity, &ItemNames)>();
+    let Some((entity, names)) = named.min_by_key(|&(entity, _)| world.id(entity)) else {
+        return;
+    };
+    let (names, items) = (&names.0, &data.0.items);
+    // The names past the data's, if its own come first, as they do once numbered.
+    let past = names.strip_prefix(items.as_slice());
+    let warned = world.resource::<WarnedGone>().map(|warned| &*warned.0);
+    let warned = warned.unwrap_or_default();
+    if past == Some(warned) {
+        return;
+    }
+    let gone = names.iter().filter(|name| data.item_kind(name).is_none());
+    let gone: Vec<String> = gone.cloned().collect();
+    let warns = !gone.is_empty() && gone != warned;
+    let numbered = past == Some(&*gone);
+    let now: Vec<String> = items.iter().chain(&gone).cloned().collect();
+    // Each kind's number now, by its number before.
+    let places: BTreeMap<&str, u32> = now.iter().map(String::as_str).zip(0..).collect();
+    let kinds: Vec<u32> = names.iter().map(|name| places[name.as_str()]).collect();
+    let id = world.id(entity).expect("found alive");
+    if warns {
+        let gone = gone.join("`, `");
+        warn!(
+            code = codes::ITEMS_GONE.as_str(),
+            entity = %id,
+            "Entity {id}'s ItemNames names items the mods' data doesn't declare: `{gone}`. The \
+             world keeps those it holds, but no recipe takes them"
+        );
+    }
+    world.insert_resource(WarnedGone(gone));
+    if numbered {
+        return;
+    }
+    let changes = |kind: u32| kinds.get(kind as usize).is_some_and(|&now| now != kind);
+    let renumber = |kind: &mut u32| {
+        if let Some(&now) = kinds.get(*kind as usize) {
+            *kind = now;
+        }
+    };
+    // Only what changes is written, so the rest isn't hashed again.
+    if world.component::<Belt>().is_some() {
+        for mut belt in world.query_mut::<Mut<Belt>>() {
+            if belt.items.iter().any(|item| changes(item.kind)) {
+                (belt.items.iter_mut()).for_each(|item| renumber(&mut item.kind));
+            }
+        }
+    }
+    if world.component::<Stock>().is_some() {
+        for mut stock in world.query_mut::<Mut<Stock>>() {
+            if changes(stock.kind) {
+                renumber(&mut stock.kind);
+            }
+        }
+    }
+    if world.component::<Worker>().is_some() {
+        for mut worker in world.query_mut::<Mut<Worker>>() {
+            if changes(worker.load_kind) {
+                renumber(&mut worker.load_kind);
+            }
+        }
+    }
+    if world.component::<ItemLooks>().is_some() {
+        for looks in world.query_mut::<&mut ItemLooks>() {
+            looks.renumber(&kinds, now.len(), data);
+        }
+    }
+    crate::happenings::renumber_arrivals(world, renumber);
+    world.get_mut::<ItemNames>(entity).expect("found").0 = now;
 }
 
 impl fmt::Debug for Data {

@@ -567,6 +567,15 @@ mod tests {
             "the spy is on the smelter"
         );
         assert_eq!(field(smelter, "Spy", "crafts"), 0.0);
+        // A world numbered before the data took its items: scripts find them by the data's numbers.
+        let world = cx.world_mut();
+        let item = crate::BeltItem { gap: 0, kind: 1 };
+        world.get_mut::<Belt>(line).expect("a line").items = vec![item].into();
+        let names = ["plate", "ore"].map(str::to_owned);
+        world.spawn(crate::ItemNames(names.to_vec()));
+        mods.run(world);
+        let front = world.get::<Belt>(line).and_then(Belt::front);
+        assert_eq!(front, data.item_kind("ore"));
     }
 
     /// The calls reach lines, sleep, jobs and needs, and a mod only what it's granted.

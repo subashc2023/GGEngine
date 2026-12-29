@@ -89,7 +89,7 @@ pub use colony::{
     Colony, Haul, Job, JobClip, Need, Needs, PathGrid, RoomAt, RoomId, Stock, TILE_STEPS, Walker,
     Worker, WorldColony, step_colony,
 };
-pub use data::{Data, DataValue, Prototype};
+pub use data::{Data, DataValue, ItemNames, Prototype, number_items};
 pub use fields::{
     FieldCells, FieldChunk, FieldKind, FieldRule, FieldSource, FieldTrade, Fields, FireRule,
     Matter, TileFields, WorldFields, fields_at, step_fields,

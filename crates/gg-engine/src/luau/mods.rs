@@ -403,11 +403,11 @@ impl Mods {
     /// Runs each mod's scripts like [`Scripts::run`](super::Scripts::run), the mods in load order.
     ///
     /// It first makes the world's grids and generated maps that aren't made, once for all the mods,
-    /// as [`Scripts::run`](super::Scripts::run) does.
+    /// and numbers its items, as [`Scripts::run`](super::Scripts::run) does.
     pub fn run(&mut self, world: &mut World) {
-        let mods = &mut self.set.borrow_mut().mods;
+        let Set { mods, data, .. } = &mut *self.set.borrow_mut();
         if mods.iter().any(|loaded| !loaded.host.scripts.is_empty()) {
-            super::made_for_scripts(world);
+            super::made_for_scripts(world, &data.borrow());
         }
         for loaded in mods {
             loaded.host.run(world);
