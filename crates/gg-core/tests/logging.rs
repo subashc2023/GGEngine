@@ -1,6 +1,7 @@
 //! Checks logging under several filters.
 //!
-//! - Under each filter, including `off`, a panic reaches the console and the JSON log.
+//! - Under each filter, including `off`, a panic reaches the console and the JSON log. So does one
+//!   where the thread logs nothing, and one as an event is being logged.
 //! - A value of only targets keeps the default for the other targets.
 //! - A value that isn't a filter keeps the default and warns with `log.filter`.
 //! - The events kept in memory are the JSON log's lines.
@@ -9,11 +10,13 @@
 //! Logging and the panic hook belong to the process. So for each filter, the test reruns itself as
 //! a run that logs and panics, then reads what the run printed and wrote.
 
+use std::fmt;
+use std::panic;
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use tracing::Level;
+use tracing::{Dispatch, Level, dispatcher};
 
 /// Where the test's reruns log. Only the reruns set it.
 const RUN: &str = "GG_LOGGING_TEST_DIR";
@@ -23,6 +26,9 @@ const QUIET: &str = "GG_LOGGING_TEST_QUIET";
 
 /// The events a run logs before it panics: a game's at info, and one of gg-gpu's at trace.
 const EVENTS: [&str; 2] = ["a game's event", "a gg-gpu trace event"];
+
+/// The panics of a run, in order: of unlogged work, of an event's value, and the one that ends it.
+const PANICS: [&str; 3] = ["unlogged work panics", "a value panics", "the run panics"];
 
 fn main() {
     if let Some(dir) = std::env::var_os(RUN) {
@@ -50,23 +56,26 @@ fn main() {
         let run = run.output().expect("a run of the test");
         let stderr = String::from_utf8_lossy(&run.stderr);
         assert_eq!(run.status.code(), Some(101), "{filter}: {stderr}");
-        assert_eq!(
-            stderr.contains("[log.panic] the run panics"),
-            console,
-            "{filter}: the panic on the console:\n{stderr}"
-        );
+        for panic in PANICS {
+            assert_eq!(
+                stderr.contains(&format!("[log.panic] {panic}")),
+                console,
+                "{filter}: the panic on the console:\n{stderr}"
+            );
+        }
         let stdout = String::from_utf8(run.stdout).expect("what the run printed");
         let mut printed = stdout.lines();
         let path = printed.next().expect("the JSON log's path");
         let json = std::fs::read_to_string(path.trim()).expect("the JSON log");
-        let panic = json
+        let panics = json
             .lines()
-            .find(|line| line.contains(r#""code":"log.panic""#));
-        assert!(
-            panic.is_some_and(|line| line.contains("the run panics")),
-            "{filter}: the JSON log has no panic:\n{json}"
-        );
-        check_frames(panic.unwrap_or_default());
+            .filter(|line| line.contains(r#""code":"log.panic""#));
+        let panics: Vec<&str> = panics.collect();
+        assert_eq!(panics.len(), PANICS.len(), "{filter}: its panics:\n{json}");
+        for (line, panic) in panics.into_iter().zip(PANICS) {
+            assert!(line.contains(panic), "{filter}: {panic}:\n{json}");
+            check_frames(line);
+        }
         // The run printed the events kept before it panicked.
         let kept: Vec<&str> = printed.collect();
         let written: Vec<&str> = (json.lines())
@@ -132,8 +141,17 @@ fn check_frames(panic: &str) {
     assert!(frames.split(' ').count() > 3, "{frames}");
 }
 
+/// A value whose text panics.
+struct Panics;
+
+impl fmt::Display for Panics {
+    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+        panic!("{}", PANICS[1]);
+    }
+}
+
 /// Starts logging (on the console unless [`QUIET`]), prints the JSON log's path, logs [`EVENTS`],
-/// prints the lines kept, and panics.
+/// prints the lines kept, and panics as [`PANICS`] says.
 fn log_and_panic(dir: &Path) -> ! {
     let console = std::env::var_os(QUIET).is_none();
     let log = gg_core::log::init("logging test", Some(dir), console).expect("the JSON log");
@@ -144,5 +162,9 @@ fn log_and_panic(dir: &Path) -> ! {
     for line in kept.lines {
         println!("{line}");
     }
-    panic!("the run panics");
+    let unlogged = || dispatcher::with_default(&Dispatch::none(), || panic!("{}", PANICS[0]));
+    panic::catch_unwind(unlogged).expect_err("it panics");
+    let logging = || tracing::error!(target: "panic", "{Panics}");
+    panic::catch_unwind(logging).expect_err("its value panics");
+    panic!("{}", PANICS[2]);
 }

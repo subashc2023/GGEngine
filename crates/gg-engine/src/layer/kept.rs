@@ -218,6 +218,11 @@ impl Context {
         world
     }
 
+    /// Makes the maps of the entities `maps` in `keeper`'s world ([`rows::make_maps`]), unlogged.
+    pub(crate) fn make_kept_maps(&mut self, keeper: Keeper, maps: &[EntityId]) {
+        self.in_keeper(keeper, |cx| rows::make_maps(&mut cx.world, maps));
+    }
+
     /// The path of the scene that keeps edits of the playing copy, where it isn't the open scene.
     pub(crate) fn kept_in(&self) -> Option<&str> {
         match self.keeper_made()? {

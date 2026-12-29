@@ -261,7 +261,7 @@ pub(super) fn check_expected(
             let keeper = cx.keeper().map_err(|error| stale(format!("{error:#}")))?;
             // A preview leaves that scene's map unmade, as it is. The edit makes it next anyway.
             if !asked.preview && rows::needs_map(cx.kept_world(keeper), component, Some(path)) {
-                cx.in_keeper(keeper, |cx| rows::make_maps(cx.world_mut(), &[target]));
+                cx.make_kept_maps(keeper, &[target]);
             }
             let world = match asked.preview {
                 true => cx.kept_made(keeper, target, component, path),

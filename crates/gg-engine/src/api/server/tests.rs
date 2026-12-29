@@ -9090,11 +9090,23 @@ fn a_revision_guards_both_worlds_and_a_preview_leaves_no_edit() {
     };
     let map = (crate::TileMap::default(), generator);
     let map = cx.world_mut().spawn(map);
-    let map = cx.world().id(map).expect("alive").to_string();
+    let drawn = crate::TileMap {
+        tiles: vec!["o".into(), "oo".into()],
+        ..crate::TileMap::default()
+    };
+    let drawn = cx.world_mut().spawn(drawn);
+    let grid = cx.world_mut().spawn(crate::Sand {
+        width: 4,
+        height: 2,
+        ..crate::Sand::default()
+    });
+    let named = |entity| cx.world().id(entity).expect("alive").to_string();
+    let [map, drawn, grid] = [map, drawn, grid].map(named);
     let mut stack = Stack::default();
+    stack.attach(&mut cx).expect("attached");
     stack.play(&mut cx, 0);
     // The copy's first frame makes its map, and none makes that of the scene as edited.
-    crate::tile_gen::fill(cx.world_mut());
+    cx.draw_world(1.0, 0.0, 0);
     let mut stepper = Stepper::default();
     stepper.pause();
     let client = move |mut editor: Client| {
@@ -9167,6 +9179,17 @@ fn a_revision_guards_both_worlds_and_a_preview_leaves_no_edit() {
         row["preview"] = json!(false);
         let applied: Applied = agent.call_as("apply", &row).expect("commit");
         assert!(applied.not_kept.is_none(), "as its preview said");
+        for (id, component, value) in [
+            (&drawn, "TileMap.tiles[1]", json!("oooo")),
+            (&grid, "Sand.seed", json!(5)),
+        ] {
+            let shown = json!({"id":id, "component":component});
+            let shown: Value = agent.call_as("get", shown).expect("read");
+            let set = json!({"id":id, "component":component, "value":value});
+            let set = json!({"operations":[{"set":set}], "expect":{"value":shown}});
+            let applied: Applied = agent.call_as("apply", set).expect("commit");
+            assert!(applied.not_kept.is_none(), "{:?}", applied.not_kept);
+        }
         let stopped: Status = agent.call_as("stop", ()).expect("stopped");
         let stopped = stopped.observation.expect("context");
         assert_eq!(

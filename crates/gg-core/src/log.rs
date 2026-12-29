@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tracing::level_filters::LevelFilter;
-use tracing::{Level, Metadata, error, info, warn};
+use tracing::{Dispatch, Level, Metadata, dispatcher, error, info, warn};
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::format::Writer;
@@ -95,8 +95,9 @@ pub static EVENTS: Events = Events::new();
 /// keeps the default for the other targets. `NO_COLOR` turns colors off. `CLICOLOR_FORCE` turns
 /// them on when stderr isn't a terminal.
 ///
-/// Panics log as errors (`log.panic`) before the process ends, even under `off`. The JSON log
-/// also keeps [`EDIT_RECEIPTS`] under every filter.
+/// Panics log as errors (`log.panic`) before the process ends, even under `off`, and even in work
+/// that logs nothing ([`Dispatch::none`]). The JSON log also keeps [`EDIT_RECEIPTS`] under every
+/// filter.
 ///
 /// # Panics
 ///
@@ -143,7 +144,11 @@ pub fn init(name: &str, dir: Option<&Path>, console: bool) -> Option<PathBuf> {
         .with(console)
         .with(json)
         .init();
-    std::panic::set_hook(Box::new(log_panic));
+    // The thread may log to none, as unlogged work does, or panic while it logs an event.
+    let log = dispatcher::get_default(Dispatch::clone);
+    std::panic::set_hook(Box::new(move |info| {
+        dispatcher::with_default(&log, || log_panic(info));
+    }));
 
     if let Some(value) = bad_filter {
         warn!(

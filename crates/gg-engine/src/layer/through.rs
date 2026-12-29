@@ -305,7 +305,7 @@ impl Through {
                 // a tile drawn on a map it hasn't made would stand for the whole.
                 if self.rows.iter().any(Option::is_some) {
                     let maps = maps_of(cx.kept_world(keeper), &operations);
-                    cx.in_keeper(keeper, |cx| make_maps(&mut cx.world, &maps));
+                    cx.make_kept_maps(keeper, &maps);
                 }
                 for (operation, rows) in operations.iter_mut().zip(self.rows) {
                     if let Some(from) = rows {
