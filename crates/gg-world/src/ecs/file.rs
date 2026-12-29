@@ -69,8 +69,9 @@ pub struct Changes {
     /// Each change's text, with its place in `counts`.
     noted: BTreeMap<String, usize>,
     counts: Vec<u64>,
-    /// Models' nodes whose draws named other assets, given their parts' draws again. They draw as
-    /// before, so they aren't warned of. Where the world holds them can differ.
+    /// Models' nodes given their parts' draws again: those whose draws named other assets, and those
+    /// saved without one while their model's file was gone. They draw as their models do, so they
+    /// aren't warned of. Where the world holds them can differ.
     redrawn: u64,
     /// The empty tables left out for a type no type has the name of, in order: each one's place
     /// among the tables saved, and its types' key. Nothing in the world shows that they're gone.
@@ -1356,7 +1357,8 @@ impl World {
             if !table.rows.is_empty() {
                 world.build_text_table(table, ids, *into, &mut built, &mut tally)?;
             }
-            if let Some(packed) = &table.packed {
+            // An empty one is made above, with every type it was saved with.
+            if let Some(packed) = table.packed.as_ref().filter(|_| table.len() > 0) {
                 world.build_packed(table, ids, *into, packed, &schema, &mut built)?;
             }
             built.changes.forget();
@@ -1477,14 +1479,12 @@ impl World {
         }
         // Nodes without a matching game draw take the current model's draw.
         if !matches!(opaque, Opaque::Keep) {
-            world.redraw_nodes();
+            changes.redrawn = world.redraw_nodes();
         }
         // Noted once for each type, with its count, so the notes take a type's work, not a row's.
         let mut left_out: BTreeMap<ComponentId, (&str, u64)> = BTreeMap::new();
         for (entity, id, name) in unnamed {
-            if world.has(entity, id) {
-                changes.redrawn += 1;
-            } else {
+            if !world.has(entity, id) {
                 left_out.entry(id).or_insert((name, 0)).1 += 1;
             }
         }
@@ -4531,6 +4531,11 @@ mod tests {
                 .iter()
                 .any(|(change, _)| change.starts_with("`Kept`: the layers added other assets"))
         );
+        // Once nothing is held, nothing is left out, and no table comes beside those saved.
+        saved.despawn(entity).expect("alive");
+        let (empty, changes) = packed_alike(&saved, registered, false);
+        assert!(changes.is_empty());
+        assert_eq!(empty.hash_as_saved(&changes), saved.hash());
     }
 
     /// Worlds of random edits load from their bytes as from their text, in chunks of rows.

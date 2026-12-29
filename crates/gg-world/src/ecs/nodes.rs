@@ -230,17 +230,18 @@ impl World {
         }
     }
 
-    /// Gives each model node without a draw its part's draw.
+    /// Gives each model node without a draw its part's draw, and returns how many it gave one.
     ///
     /// A world restored from a run with other assets needs this, because a snapshot leaves out
     /// opaque data, draws included.
     #[doc(hidden)]
-    pub fn redraw_nodes(&mut self) {
+    pub fn redraw_nodes(&mut self) -> u64 {
         let roots = self.query::<(Entity, &ModelRoot)>();
         let roots: Vec<(Entity, Model)> = roots
             .map(|(root, &ModelRoot(model))| (root, model))
             .collect();
         let assets = Arc::clone(&self.assets);
+        let mut redrawn = 0;
         for (root, model) in roots {
             let Some(nodes) = assets.nodes(model) else {
                 continue;
@@ -254,9 +255,11 @@ impl World {
                     && self.get::<MeshDraw>(node).is_none()
                 {
                     self.put(node, draw).expect("a node is alive");
+                    redrawn += 1;
                 }
             }
         }
+        redrawn
     }
 
     /// Direct children of `root` that are model nodes, in [`children`](Self::children) order.
