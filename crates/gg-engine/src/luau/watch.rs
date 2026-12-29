@@ -192,12 +192,14 @@ fn with_modules(files: &mut Files, saves: &mut Vec<String>) {
 struct Needs<'a> {
     /// The modules it requires.
     modules: HashMap<&'a str, Vec<String>>,
-    /// Those modules, and the scripts that declare the components it names.
+    /// Those modules, and the scripts that declare the components it names. For a module whose text
+    /// is a script's now, also each file that required it as last run and doesn't now, because a
+    /// module that's required [stays one](super::Hosts::reload).
     all: HashMap<&'a str, Vec<String>>,
 }
 
 impl<'a> Needs<'a> {
-    fn of(files: &'a Files) -> Self {
+    fn of(files: &'a Files, hosts: &super::Hosts) -> Self {
         let scanned: Vec<(Option<String>, Vec<String>)> = (files.files.iter())
             .map(|file| super::compile::scan_components(&file.text))
             .collect();
@@ -205,13 +207,28 @@ impl<'a> Needs<'a> {
             modules: HashMap::new(),
             all: HashMap::new(),
         };
-        for (file, (_, uses)) in files.files.iter().zip(&scanned) {
+        let requires = |file: &File, text: &str, name: &str| {
+            let mut required = super::modules::required(&file.name, text).into_iter();
+            required.any(|(_, module)| module == name)
+        };
+        for (file, (declares, uses)) in files.files.iter().zip(&scanned) {
             let required = super::modules::required(&file.name, &file.text).into_iter();
             let modules: Vec<String> = required.map(|(_, module)| module).collect();
+            let ran = declares.as_ref().and_then(|_| hosts.text(&file.name));
+            let turns = ran.is_some_and(|ran| super::compile::scan_components(&ran).0.is_none());
+            let let_go = (files.files.iter())
+                .filter(|other| turns && !requires(other, &other.text, &file.name))
+                .filter(|other| {
+                    let ran = hosts.text(&other.name);
+                    ran.is_some_and(|ran| requires(other, &ran, &file.name))
+                })
+                .map(|other| other.name.clone());
             let declarers = (files.files.iter().zip(&scanned))
                 .filter(|(_, (declares, _))| declares.as_ref().is_some_and(|it| uses.contains(it)))
                 .map(|(declarer, _)| declarer.name.clone());
-            let all = declarers.chain(modules.iter().cloned()).collect();
+            let all = (declarers.chain(let_go))
+                .chain(modules.iter().cloned())
+                .collect();
             needs.modules.insert(&file.name, modules);
             needs.all.insert(&file.name, all);
         }
@@ -237,7 +254,8 @@ impl<'a> Needs<'a> {
 }
 
 /// Adds to `saves` each other watched file that needs one of them and doesn't run its text: a save
-/// refused earlier, which may load now. One that doesn't compile stays out.
+/// refused earlier, which may load now. One that doesn't compile stays out, and so does one no
+/// longer on the disk, as after a rename.
 fn refused(files: &Files, needs: &Needs, hosts: &super::Hosts, saves: &mut Vec<String>) {
     let mut again = Vec::new();
     for file in &files.files {
@@ -246,6 +264,7 @@ fn refused(files: &Files, needs: &Needs, hosts: &super::Hosts, saves: &mut Vec<S
             && hosts.text(&file.name).as_ref() != Some(&file.text)
             && !Needs::among(&needs.all, &file.name, saves).is_empty()
             && super::compiles(&file.name, &file.text).is_ok()
+            && stamp(&file.path).is_some()
         {
             again.push(file.name.clone());
         }
@@ -253,29 +272,17 @@ fn refused(files: &Files, needs: &Needs, hosts: &super::Hosts, saves: &mut Vec<S
     saves.append(&mut again);
 }
 
-/// Puts each of `saves` after those it needs. Of files that need each other, a module goes before
-/// what requires it, and the rest go in the order given.
+/// Puts each of `saves` after those it needs, as [`order_by`](super::order_by) says.
 fn ordered(needs: &Needs, saves: &[String]) -> Vec<String> {
-    let mut left: Vec<_> = (saves.iter())
-        .map(|name| {
-            let [modules, all] =
-                [&needs.modules, &needs.all].map(|needs| Needs::among(needs, name, saves));
-            (name, modules, all)
-        })
-        .collect();
-    let mut ordered = Vec::with_capacity(left.len());
-    while !left.is_empty() {
-        let at = (left.iter().position(|(_, _, all)| all.is_empty()))
-            .or_else(|| left.iter().position(|(_, modules, _)| modules.is_empty()))
-            .unwrap_or(0);
-        let (name, ..) = left.remove(at);
-        for (_, modules, all) in &mut left {
-            modules.remove(name);
-            all.remove(name);
-        }
-        ordered.push(name.clone());
-    }
-    ordered
+    let [modules, all] = [&needs.modules, &needs.all].map(|needs| {
+        let needed = |name: &String| {
+            let among = Needs::among(needs, name, saves).into_iter().collect();
+            (name.clone(), among)
+        };
+        saves.iter().map(needed).collect::<Vec<_>>()
+    });
+    let order = super::order_by(&modules, &all).into_iter();
+    order.map(|at| saves[at].clone()).collect()
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -341,7 +348,7 @@ pub(crate) fn look(cx: &mut Context, stack: &mut Stack) {
         return;
     }
     with_modules(files, &mut saves);
-    let needs = Needs::of(files);
+    let needs = Needs::of(files, &cx.script.hosts);
     refused(files, &needs, &cx.script.hosts, &mut saves);
     let saves: Vec<(String, String)> = (ordered(&needs, &saves).into_iter())
         .map(|name| {

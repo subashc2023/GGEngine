@@ -4897,6 +4897,7 @@ fn files_saved_in_a_folder_load_after_what_they_need() {
         format!("local Other = gg.component(\"{other}\")\nreturn gg.declare(\"{own}\", {{}})\n")
     };
     let declared = |cx: &Context, name: &str| cx.world().component_named(name).is_some();
+    let text = |cx: &Context, name: &str| cx.script.hosts.text(&format!("scripts/{name}.luau"));
 
     write("tuned.luau", TUNED);
     write("tuning.luau", &tuning(3));
@@ -4904,6 +4905,7 @@ fn files_saved_in_a_folder_load_after_what_they_need() {
     write("ash.luau", &names("Ash", "Birch"));
     write("birch.luau", "return gg.declare(\"Birch\", {})\n");
     write("cedar.luau", &names("Cedar", "Elm"));
+    write("alder.luau", "return gg.declare(\"Alder\", {})\n");
     assert_eq!(stepped(&mut cx), 3, "a script and its new modules");
     assert!(declared(&cx, "Ash"), "after the script it names");
     assert!(!declared(&cx, "Cedar"), "names a component not there");
@@ -4924,16 +4926,44 @@ fn files_saved_in_a_folder_load_after_what_they_need() {
         "local _Tuned = gg.component(\"Tuned\")\nreturn { fresh = 5 }\n",
     );
     write("elm.luau", "return gg.declare(\"Elm\", {})\n");
+    write("foe.luau", "return {}\n");
+    write(
+        "zed.luau",
+        "require(\"./foe\")\nreturn gg.declare(\"Zed\", {})\n",
+    );
+    let rune = "local power = require(\"./tuning\").rune * 2\nreturn gg.declare(\"Rune\", {})\n";
+    write("rune.luau", rune);
     assert_eq!(stepped(&mut cx), 10, "its module saved");
     assert!(declared(&cx, "Cedar"), "the script it names saved");
+    assert!(declared(&cx, "Zed") && !declared(&cx, "Rune"));
 
     // The script requires a new module, which requires one that fails.
     write("tuned.luau", &TUNED.replace("./tuning", "./outer"));
     write("outer.luau", "return require(\"./later\")\n");
     write("later.luau", "return {\n");
+    // A script that needs one of a pair that name each other goes after both. A module becomes a
+    // script after the script that no longer requires it. A script refused is renamed.
+    write(
+        "ash.luau",
+        &names("Ash", "Birch").replace("{}", "{ power = 5 }"),
+    );
+    write(
+        "birch.luau",
+        &names("Birch", "Ash").replace("{}", "{ power = 5 }"),
+    );
+    let alder = "assert(gg.component(\"Ash\").power)\nreturn gg.declare(\"Alder\", {})\n";
+    write("alder.luau", alder);
+    write("foe.luau", "return gg.declare(\"Foe\", {})\n");
+    write("zed.luau", "return gg.declare(\"Zed\", {})\n");
+    fs::rename(scripts.join("rune.luau"), scripts.join("glyph.luau")).expect("renamed");
     assert_eq!(stepped(&mut cx), 10, "runs as it did");
+    assert_eq!(text(&cx, "alder").as_deref(), Some(alder));
+    assert!(declared(&cx, "Foe"), "nothing requires it now");
     write("later.luau", &tuning(100));
+    write("tuning.luau", "return { fresh = 5, rune = 2 }\n");
     assert_eq!(stepped(&mut cx), 100, "its module's module saved");
+    assert_eq!(text(&cx, "rune"), None, "its file is gone");
+    assert_eq!(text(&cx, "glyph").as_deref(), Some(rune));
 }
 
 /// A restored run loads a script whose module's file fails as its snapshot held them, warning
@@ -8778,7 +8808,8 @@ fn a_prefab_past_a_mod_s_spawn_cap_undoes_its_tree_and_ends_the_tick_s_spawns() 
 }
 
 /// A folder's scripts may reference components declared in scripts whose paths sort later,
-/// including top-level field handles, `{ on = ... }` riders, and mutual cycles.
+/// including top-level field handles, `{ on = ... }` riders, and mutual cycles. So may the modules
+/// they require.
 #[test]
 fn script_folders_resolve_forward_and_mutual_component_references() {
     let dir = Scratch::new("luau-order-free");
@@ -8806,6 +8837,17 @@ fn script_folders_resolve_forward_and_mutual_component_references() {
     )
     .expect("written");
 
+    // `b_score.luau` sorts before the cycle below, which its module needs but isn't part of.
+    fs::write(
+        scripts.join("b_score.luau"),
+        "assert(require(\"./o_rules\").x)\nreturn gg.declare(\"Score\", {})\n",
+    )
+    .expect("written");
+    fs::write(
+        scripts.join("o_rules.luau"),
+        "return { x = gg.component(\"Ping\").x }\n",
+    )
+    .expect("written");
     // Mutual cycle: `m_ping.luau` and `n_pong.luau` call `gg.component` on each other.
     fs::write(
         scripts.join("m_ping.luau"),
@@ -8834,7 +8876,7 @@ fn script_folders_resolve_forward_and_mutual_component_references() {
 
     let mut host = Scripts::new().expect("Luau starts");
     let declared = host.load_folder(&mut cx, &scripts).expect("loaded");
-    assert_eq!(declared, ["Builder", "Ping", "Pong", "Blueprint"]);
+    assert_eq!(declared, ["Builder", "Score", "Ping", "Pong", "Blueprint"]);
 
     let world = cx.world_mut();
     let plan = world.spawn(());
@@ -9052,10 +9094,16 @@ fn hosts_take_resolves_mutual_scripts_and_failed_load_files_rolls_back() {
          return { read_y = function(entity) return entity[Pong.y] + Base.none end }\n",
     )
     .expect("written");
-    // The module sorts after the one that requires it.
+    // The module sorts after the one that requires it, and reads a field of a component a script
+    // declares.
     fs::write(
         host_scripts_dir.join("b_base.luau"),
-        "return { none = 0 }\n",
+        "assert(gg.component(\"Drop\").size)\nreturn { none = 0 }\n",
+    )
+    .expect("written");
+    fs::write(
+        host_scripts_dir.join("k_drop.luau"),
+        "return gg.declare(\"Drop\", { size = 1 })\n",
     )
     .expect("written");
     fs::write(

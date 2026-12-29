@@ -1507,7 +1507,8 @@ impl Scripts {
     /// Loads every script in `folder` and the folders inside it, and returns the component type
     /// names they declare.
     ///
-    /// A script is a file whose extension is `luau`, in any case. They load in the order of their
+    /// A script is a file whose extension is `luau`, in any case. Each loads after the modules it
+    /// requires and the scripts whose components it names, and otherwise in the order of their
     /// paths' bytes, `/` between parts, on every OS. A relative `folder` is from the asset root,
     /// like [`load`](Self::load)'s path. Each loads like [`load`](Self::load). A file whose chunk
     /// declares no component is a module ([`Scripts`]), whether a script requires it or not. A
@@ -1551,8 +1552,8 @@ impl Scripts {
         Ok(components)
     }
 
-    /// Loads each file of `paths`, in their order, as [`load_folder`](Self::load_folder) loads a
-    /// folder's, and returns the component type names they declare.
+    /// Loads each file of `paths`, given in their order, as [`load_folder`](Self::load_folder)
+    /// loads a folder's, and returns the component type names they declare.
     ///
     /// A file whose chunk declares no component is a module ([`Scripts`]). A file a script before
     /// it required as a module isn't loaded again. A game reading its package's files, as the
@@ -1566,12 +1567,6 @@ impl Scripts {
         cx: &mut Context,
         paths: impl IntoIterator<Item = impl AsRef<Path>>,
     ) -> Result<Vec<String>> {
-        struct PendingFile {
-            path: std::path::PathBuf,
-            name: String,
-            declares: Option<String>,
-            uses: Vec<String>,
-        }
         struct ClearBatch(Common<Host>);
         impl Drop for ClearBatch {
             fn drop(&mut self) {
@@ -1579,33 +1574,25 @@ impl Scripts {
             }
         }
 
-        let mut files = Vec::new();
+        // The files' paths, and their names with their texts.
+        let (mut files, mut texts) = (Vec::new(), Vec::new());
         for path in paths {
             let path = cx.resolve_path(path);
             let name = crate::assets::name_of(cx.project.root.as_deref(), &path).to_string();
             if cx.script.hosts.store.borrow().contains_key(&name) {
                 continue;
             }
-            let (declares, uses) = read(cx, &path)
-                .ok()
+            let text = (read(cx, &path).ok())
                 .or_else(|| cx.script.hosts.kept.get(&name).cloned())
-                .map_or((None, Vec::new()), |text| compile::scan_components(&text));
-            files.push(PendingFile {
-                path,
-                name,
-                declares,
-                uses,
-            });
+                .unwrap_or_default();
+            files.push(path);
+            texts.push((name, text));
         }
         if files.is_empty() {
             return Ok(Vec::new());
         }
 
-        let scanned: Vec<(Option<String>, Vec<String>)> = files
-            .iter()
-            .map(|f| (f.declares.clone(), f.uses.clone()))
-            .collect();
-        let (order, will_declare) = order_script_batch(&scanned);
+        let (order, will_declare) = order_files(&texts);
 
         cx.script.hosts.add(&self.host);
         let base_types = cx.world().component_types().len();
@@ -1621,11 +1608,10 @@ impl Scripts {
         let result = (|| -> Result<Vec<String>> {
             let mut declared_at: Vec<Option<String>> = vec![None; files.len()];
             for idx in order {
-                let file = &files[idx];
-                if cx.script.hosts.store.borrow().contains_key(&file.name) {
+                if (cx.script.hosts.store.borrow()).contains_key(&texts[idx].0) {
                     continue;
                 }
-                declared_at[idx] = self.load_any(cx, &file.path, true)?;
+                declared_at[idx] = self.load_any(cx, &files[idx], true)?;
             }
             self.host.borrow_mut().finish_batch(cx.world_mut())?;
             Ok(declared_at.into_iter().flatten().collect())
@@ -1950,9 +1936,9 @@ impl Hosts {
         applied
     }
 
-    /// Reloads each of `scripts` (path, text) like [`reload`](Self::reload) does.
+    /// Reloads each of `scripts` (path, text) like [`reload`](Self::reload) does, each after those
+    /// it needs ([`order_files`]). Scripts whose text is unchanged stay.
     ///
-    /// Scripts whose text is unchanged stay. The modules go first, each after those it requires.
     /// Those loaded here that aren't among them have been [dropped](Self::drop_others).
     ///
     /// A development build's lockstep joiner runs its host's scripts in place of its own files'.
@@ -1968,29 +1954,7 @@ impl Hosts {
                 }
             }
         }
-        let mut module_indices = Vec::new();
-        let mut module_scanned = Vec::new();
-        let mut script_indices = Vec::new();
-        let mut script_scanned = Vec::new();
-        for (idx, (path, text)) in scripts.iter().enumerate() {
-            let (declares, uses) = compile::scan_components(text);
-            if declares.is_none() {
-                let required = modules::required(path, text).into_iter();
-                module_indices.push(idx);
-                module_scanned.push((
-                    Some(path.clone()),
-                    required.map(|(_, module)| module).collect(),
-                ));
-            } else {
-                script_indices.push(idx);
-                script_scanned.push((declares, uses));
-            }
-        }
-        let (module_order, _) = order_script_batch(&module_scanned);
-        let (script_order, will_declare) = order_script_batch(&script_scanned);
-        let order: Vec<usize> = (module_order.into_iter().map(|i| module_indices[i]))
-            .chain(script_order.into_iter().map(|i| script_indices[i]))
-            .collect();
+        let (order, will_declare) = order_files(scripts);
         let prev_store = self.store.borrow().clone();
         let hosts: Vec<Common<Host>> = self.hosts().collect();
         let prev_scripts: Vec<Vec<Loaded>> = hosts
@@ -2134,20 +2098,44 @@ impl Hosts {
     }
 }
 
-/// Orders a multi-file batch topologically by what each file declares and uses, breaking ties in
-/// input order and appending any mutual cycles after acyclic dependencies. Those are components'
-/// names for scripts, and paths for modules.
-fn order_script_batch(items: &[(Option<String>, Vec<String>)]) -> (Vec<usize>, HashSet<String>) {
-    let mut declarer: HashMap<&str, usize> = HashMap::new();
+/// Orders `files` (path, text) so each goes after the modules it requires and the scripts that
+/// declare the components it names, as [`order_by`] says. Also returns the components they declare.
+fn order_files(files: &[(String, String)]) -> (Vec<usize>, HashSet<String>) {
     let mut will_declare = HashSet::new();
-    for (idx, (declares, _)) in items.iter().enumerate() {
-        if let Some(declared) = declares.as_deref() {
-            declarer.entry(declared).or_insert(idx);
-            will_declare.insert(declared.to_owned());
-        }
+    let (mut requires, mut needs) = (Vec::new(), Vec::new());
+    for (path, text) in files {
+        let (declares, mut uses) = compile::scan_components(text);
+        let required = modules::required(path, text).into_iter();
+        let required: Vec<String> = required.map(|(_, module)| module).collect();
+        uses.extend(required.iter().cloned());
+        will_declare.extend(declares.clone());
+        requires.push((path.clone(), required));
+        needs.push((declares.unwrap_or_else(|| path.clone()), uses));
+    }
+    (order_by(&requires, &needs), will_declare)
+}
+
+/// Orders files by the modules each requires (`requires`), then by all it needs (`needs`), like
+/// [`order_batch`]. So of files that need each other, a module goes before what requires it.
+fn order_by(requires: &[(String, Vec<String>)], needs: &[(String, Vec<String>)]) -> Vec<usize> {
+    let order = order_batch(requires);
+    let needs: Vec<_> = order.iter().map(|&at| needs[at].clone()).collect();
+    let again = order_batch(&needs).into_iter();
+    again.map(|at| order[at]).collect()
+}
+
+/// Orders a multi-file batch topologically by what each file declares and uses, breaking ties in
+/// input order. Those are components' names for scripts, and paths for modules.
+///
+/// Files that use each other go in input order, after what else they use and before what uses them.
+fn order_batch(items: &[(String, Vec<String>)]) -> Vec<usize> {
+    let mut declarer: HashMap<&str, usize> = HashMap::new();
+    for (idx, (declared, _)) in items.iter().enumerate() {
+        declarer.entry(declared).or_insert(idx);
     }
     let n = items.len();
     let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut needs: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut in_degree = vec![0usize; n];
     for (idx, (_, uses)) in items.iter().enumerate() {
         let mut seen = HashSet::new();
@@ -2157,6 +2145,7 @@ fn order_script_batch(items: &[(Option<String>, Vec<String>)]) -> (Vec<usize>, H
                 && seen.insert(dep)
             {
                 dependents[dep].push(idx);
+                needs[idx].push(dep);
                 in_degree[idx] += 1;
             }
         }
@@ -2167,22 +2156,46 @@ fn order_script_batch(items: &[(Option<String>, Vec<String>)]) -> (Vec<usize>, H
         .collect();
     let mut order = Vec::with_capacity(n);
     let mut placed = vec![false; n];
-    while let Some(std::cmp::Reverse(idx)) = ready.pop() {
+    while order.len() < n {
+        let idx = match ready.pop() {
+            Some(std::cmp::Reverse(idx)) => idx,
+            None => first_of_cycle(&needs, &placed),
+        };
         placed[idx] = true;
         order.push(idx);
         for &next in &dependents[idx] {
             in_degree[next] -= 1;
-            if in_degree[next] == 0 {
+            if in_degree[next] == 0 && !placed[next] {
                 ready.push(std::cmp::Reverse(next));
             }
         }
     }
-    for (idx, &done) in placed.iter().enumerate() {
-        if !done {
-            order.push(idx);
+    order
+}
+
+/// The first file not `placed` that reaches the fewest others by `needs`.
+///
+/// Where each file left needs another, it's in a cycle that needs nothing else: a file outside such
+/// a cycle reaches all that the cycle does, and itself.
+fn first_of_cycle(needs: &[Vec<usize>], placed: &[bool]) -> usize {
+    let reached = |from: usize| {
+        let mut seen = placed.to_vec();
+        seen[from] = true;
+        let (mut left, mut count) = (vec![from], 0);
+        while let Some(at) = left.pop() {
+            count += 1;
+            for &need in &needs[at] {
+                if !std::mem::replace(&mut seen[need], true) {
+                    left.push(need);
+                }
+            }
         }
-    }
-    (order, will_declare)
+        count
+    };
+    let waiting = (0..needs.len()).filter(|&at| !placed[at]);
+    waiting
+        .min_by_key(|&at| reached(at))
+        .expect("a file is left")
 }
 
 /// The most bytes of a script or module file read from the disk or package.

@@ -129,7 +129,8 @@ Lifecycle, in order:
      of the failure's code. The game then reads the files again, so a fixed file reloads as it
      would on save.
    - Files saved together load in the order they need each other: a module before what requires it,
-     and a script before one that names its component.
+     and a script before one that names its component. New files that need each other load once the
+     game starts again.
    - A save refused for what another file lacked is tried again as that file is saved.
    - A script added to a loaded folder loads the same way, between ticks. One that fails loads at
      its next save. A script taken out runs on until the game starts again.
