@@ -771,7 +771,10 @@ impl World {
     /// - A link (an unlink's inverse): like a link, such as `ecs.prefab_missing` for a prefab
     ///   entity gone since. One the unlink found gone or moved refuses nothing.
     /// - Taking out what a create made: `ecs.no_entity` for the entity gone since;
-    ///   `ecs.has_children` for children since that the create didn't make.
+    ///   `ecs.has_children` for children since that the create didn't make; `ecs.prefab_entity`
+    ///   for an entity that an instance gives since.
+    /// - Giving or changing an instance's link: `ecs.prefab_entity` where another gives its root
+    ///   since.
     /// - Giving back what a remove or delete took: `ecs.no_entity` for an entity gone since or a
     ///   root's parent gone; `reflect.has_component` for a component the entity has since;
     ///   `ecs.id_taken` for an ID a living entity has since (a scene load, say).
@@ -912,7 +915,7 @@ impl World {
             return Ok(());
         }
         if let Undo::Relink { .. } = undo {
-            return self.relink_back(undo);
+            return self.relink_back(undo, exact);
         }
         let redo = match &*undo {
             Undo::Exclusive { .. } | Undo::Model { .. } | Undo::Relink { .. } => {
@@ -968,6 +971,9 @@ impl World {
             }
             Undo::Uncreate(made) => {
                 let root = self.can_uncreate(made)?;
+                if !exact {
+                    self.not_a_loaded_prefabs(root)?;
+                }
                 Undo::Restore {
                     // Found before they're taken out.
                     #[cfg(feature = "dev")]
@@ -2063,10 +2069,12 @@ impl World {
     ///
     /// A refusal changes neither the world nor `undo`. Refusals:
     ///
+    /// - `ecs.prefab_entity`: an instance gives the root since, whose prefab gives its link too.
+    ///   Not if `exact`, a [roll back](Self::roll_back).
     /// - `ecs.no_entity`: the root is gone since, or was made again.
     /// - `ecs.id_taken`: a living entity has an ID going back since (not those taken out).
     /// - `reflect.has_component`: the root has a component going back since.
-    fn relink_back(&mut self, undo: &mut Undo) -> Result<()> {
+    fn relink_back(&mut self, undo: &mut Undo, exact: bool) -> Result<()> {
         let Undo::Relink { entity, .. } = &*undo else {
             unreachable!("a relink's");
         };
@@ -2089,6 +2097,9 @@ impl World {
             let about = About::default().entity(entity.get());
             crate::about_too(error.with_message(message), about)
         };
+        if !exact {
+            self.not_a_loaded_prefabs(root).map_err(refused)?;
+        }
         self.can_restore_replacing(&put.taken, &leaving.ids)
             .map_err(refused)?;
         self.can_restore_replacing(&put.nodes, &leaving.ids)

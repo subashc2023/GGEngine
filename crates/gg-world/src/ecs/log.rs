@@ -651,6 +651,7 @@ impl Log {
     ///
     /// - an entity it changed is gone;
     /// - a created entity has children the create didn't make;
+    /// - an instance gives an entity since that it would take out, or give another link;
     /// - a set field holds what a set refuses (code may have stored it).
     ///
     /// A refused undo changes nothing, and its entry is dropped with what it kept. The world has

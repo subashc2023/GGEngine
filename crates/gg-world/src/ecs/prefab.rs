@@ -262,6 +262,16 @@ impl World {
         entity: Entity,
         expanding: &mut Expanding,
     ) -> Result<Option<(Entity, Instance, usize)>> {
+        self.claimer_of(entity, |root| self.instance(root, expanding))
+    }
+
+    /// [`claimer`](Self::claimer) among the instances that `instance` finds at `entity`'s
+    /// ancestors.
+    fn claimer_of(
+        &self,
+        entity: Entity,
+        mut instance: impl FnMut(Entity) -> Result<Option<Instance>>,
+    ) -> Result<Option<(Entity, Instance, usize)>> {
         let id = self.id(entity).expect("alive");
         let mut above = Vec::new();
         let mut at = entity;
@@ -274,7 +284,7 @@ impl World {
             if claimed.contains(&self.id(root).expect("alive")) {
                 continue;
             }
-            let Some(instance) = self.instance(root, expanding)? else {
+            let Some(instance) = instance(root)? else {
                 continue;
             };
             if let Some(part) = instance.ids.iter().position(|&of| of == id) {
@@ -302,8 +312,23 @@ impl World {
 
     /// Fails with `ecs.prefab_entity` if an instance's prefab gives live `entity` (per
     /// [`claimer`](Self::claimer)), because tools can't delete or move it out of its instance.
+    #[cfg(feature = "dev")]
     pub(super) fn not_a_prefabs(&self, entity: Entity) -> Result<()> {
         let Some((root, _, _)) = self.claimer(entity, &mut Expanding::default())? else {
+            return Ok(());
+        };
+        Err(self.prefabs_own(entity, root, "it"))
+    }
+
+    /// Fails with `ecs.prefab_entity` if an instance gives live `entity`, so that an undo can't take
+    /// it away or change its link.
+    ///
+    /// Here, an instance whose prefab doesn't load gives nothing. It can't say what it gives, and a
+    /// refused undo loses its edit for good.
+    pub(super) fn not_a_loaded_prefabs(&self, entity: Entity) -> Result<()> {
+        let mut expanding = Expanding::default();
+        let loaded = |root| Ok(self.instance(root, &mut expanding).ok().flatten());
+        let Some((root, _, _)) = self.claimer_of(entity, loaded)? else {
             return Ok(());
         };
         Err(self.prefabs_own(entity, root, "it"))

@@ -1702,6 +1702,104 @@ fn a_change_of_prefab_undone_on_a_root_made_again_is_refused() {
     check_links(&world);
 }
 
+/// A redo doesn't link an entity again that an instance gives since, as no edit may.
+#[test]
+fn a_link_isnt_redone_on_an_entity_an_instance_gives_since() {
+    let (mut world, [lamp, post]) = prefabs();
+    let root = lamp.spawn(&mut world, Transform::IDENTITY).expect("made");
+    let entity = world.id(root).expect("alive");
+    let part = world.children(root).expect("alive").next().expect("one");
+    let (mut mine, mut theirs) = (Log::default(), Log::default());
+    let unlink = Operation::Unlink { entity };
+    theirs.apply(&mut world, unlink).expect("unlinked");
+    let link = to_prefab(&world, part, post);
+    mine.apply(&mut world, link).expect("linked");
+    assert!(mine.undo(&mut world).expect("undone"));
+    assert!(theirs.undo(&mut world).expect("the instance's again"));
+    let before = world.dump();
+    let error = mine.redo(&mut world).expect_err("the instance's");
+    assert_eq!(error.code(), codes::ECS_PREFAB_ENTITY, "{error}");
+    assert_eq!(world.dump(), before);
+    let text = world.save_scene(&[root]).expect("saved");
+    world.emptied().load_scene(&text).expect("loads");
+}
+
+/// A create isn't undone once an instance gives what it made, as no edit may delete that. Another
+/// instance around that one, whose prefab doesn't load, makes no difference.
+#[test]
+fn a_create_isnt_undone_of_an_entity_an_instance_gives_since() {
+    let (mut world, [lamp, post]) = prefabs();
+    let top = post.spawn(&mut world, Transform::IDENTITY).expect("made");
+    let root = lamp.spawn(&mut world, Transform::IDENTITY).expect("made");
+    world.set_parent(root, Some(top)).expect("no cycle");
+    let entity = world.id(root).expect("alive");
+    let part = world.children(root).expect("alive").next().expect("one");
+    let part = world.id(part).expect("alive");
+    let (mut mine, mut theirs) = (Log::default(), Log::default());
+    let unlink = Operation::Unlink { entity };
+    theirs.apply(&mut world, unlink).expect("unlinked");
+    let create = Operation::Create {
+        entity: Some(part),
+        parent: Some(entity),
+        components: vec![named("Transform", Transform::IDENTITY.to_value())],
+    };
+    for edit in [Operation::Delete { entity: part }, create] {
+        mine.apply(&mut world, edit).expect("applied");
+    }
+    assert!(theirs.undo(&mut world).expect("the instance's again"));
+    #[cfg(feature = "dev")]
+    let mended = unloadable(&mut world, post);
+    let before = world.dump();
+    let error = mine.undo(&mut world).expect_err("the instance's");
+    assert_eq!(error.code(), codes::ECS_PREFAB_ENTITY, "{error}");
+    assert_eq!(world.dump(), before);
+    #[cfg(feature = "dev")]
+    world.assets_mut().set_prefab_text(post, mended);
+    let text = world.save_scene(&[top]).expect("saved");
+    world.emptied().load_scene(&text).expect("loads");
+}
+
+/// Has `prefab`'s file name a component that no type has, as after a rebuild takes one away.
+/// Returns its text before.
+#[cfg(feature = "dev")]
+fn unloadable(world: &mut World, prefab: Prefab) -> Arc<str> {
+    let text = world.assets().prefab_text(prefab).cloned();
+    let gone = parts_text(&[(1, None, "Gone: ()")]);
+    world.assets_mut().set_prefab_text(prefab, gone);
+    text.expect("a prefab's text")
+}
+
+/// An undo goes ahead under an instance whose prefab doesn't load, which can't say what it gives.
+/// Refused, its edit would be lost for good.
+#[cfg(feature = "dev")]
+#[test]
+fn an_undo_goes_ahead_under_an_instance_whose_prefab_doesnt_load() {
+    let (mut world, [lamp, post]) = prefabs();
+    let arm = prefab(&mut world, "arm", &[(1, None, ""), (7, Some(1), "")]);
+    let root = lamp.spawn(&mut world, Transform::IDENTITY).expect("made");
+    let own = post.spawn(&mut world, Transform::IDENTITY).expect("made");
+    world.set_parent(own, Some(root)).expect("no cycle");
+    let create = Operation::Create {
+        entity: None,
+        parent: world.id(root),
+        components: Vec::new(),
+    };
+    let link = to_prefab(&world, own, arm);
+    let entity = world.id(own).expect("alive");
+    let mut log = Log::default();
+    let mut before = Vec::new();
+    for edit in [create, link, Operation::Unlink { entity }] {
+        before.push(world.dump());
+        log.apply(&mut world, edit).expect("applied");
+    }
+    unloadable(&mut world, lamp);
+    while let Some(before) = before.pop() {
+        let undone = log.undo(&mut world);
+        assert!(undone.expect("no instance is known to give it"));
+        assert_eq!(world.dump(), before);
+    }
+}
+
 /// Spawns an entity under another, and returns that one and a delete of the first. Once that one is
 /// gone, the delete's undo is refused.
 fn stood(world: &mut World) -> (Entity, Operation) {
