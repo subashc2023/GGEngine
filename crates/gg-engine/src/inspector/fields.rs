@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 
 use egui::color_picker::Alpha;
 use egui::ecolor::{Hsva, HsvaGamma};
-use gg_core::math::{self, DVec3, EulerRot, Quat, Vec2, Vec3, Vec4};
+use gg_core::math::{self, DVec3, Quat, Vec2, Vec3, Vec4};
 
 use super::commands::Command;
 use super::inspected::Inspected;
@@ -659,11 +659,13 @@ impl Fields<'_> {
         makeable(made)
     }
 
-    /// A rotation as angles about x, y and z, in degrees, applied z first.
+    /// A rotation as angles about x, y and z ([`math::angles_of`]), in degrees.
     ///
     /// Each angle has a button that sets it to the default rotation's angle at `slot`. Unless set
     /// `whole`, a changed axis edits only that axis's Euler path (`path.x`, `path.y`, or `path.z`)
-    /// in radians so concurrent simulation updates on other axes stay intact.
+    /// in radians so concurrent simulation updates on other axes stay intact. A path's angle is one
+    /// of `math::angles_of`. So where typed angles are the rotation's others, the edit sets the one
+    /// that makes the rotation shown.
     ///
     /// The angles are kept with the rotation they made. So typed angles stay, instead of jumping
     /// to the same rotation's other angles, while the rotation stays within float noise of that
@@ -695,6 +697,8 @@ impl Fields<'_> {
                 angles
             }
         };
+        let shown = angles.map(math::to_radians);
+        let others = math::angles_near(q, shown) != math::angles_of(q);
         let mut changed_axes = [false; 3];
         ui.horizontal(|ui| {
             let width = axes_row(ui, angles.len());
@@ -718,18 +722,18 @@ impl Fields<'_> {
         if !changed_axes.iter().any(|&c| c) {
             return None;
         }
-        let [x, y, z] = angles.map(math::to_radians);
-        let q = Quat::from_euler(EulerRot::ZYX, z, y, x).normalize();
+        let mut set = angles.map(math::to_radians);
+        let q = math::from_angles(set);
         ui.data_mut(|data| data.insert_temp(id, (q, angles)));
         if whole {
             return Some(Value::Quat(q));
         }
+        if others {
+            set = math::other_angles(set);
+        }
         for (axis, &changed) in changed_axes.iter().enumerate() {
             if changed {
-                self.edit(
-                    &reflect::join(path, AXES[axis].0),
-                    Value::F32(math::to_radians(angles[axis])),
-                );
+                self.edit(&reflect::join(path, AXES[axis].0), Value::F32(set[axis]));
             }
         }
         None
@@ -877,10 +881,9 @@ fn same_rotation(a: Quat, b: Quat) -> bool {
     near(b) || near(-b)
 }
 
-/// `q`'s angles about x, y and z, in degrees, applied z first.
+/// `q`'s angles about x, y and z ([`math::angles_of`]), in degrees.
 fn angles_of(q: Quat) -> [f32; 3] {
-    let (z, y, x) = q.to_euler(EulerRot::ZYX);
-    [x, y, z].map(math::to_degrees)
+    math::angles_of(q).map(math::to_degrees)
 }
 
 /// What's opaque: shown, but not read or set.
@@ -1108,14 +1111,7 @@ fn apply_axes<'a>(drawn: &mut Cow<'a, Value>, path: &str, sets: impl Iterator<It
                 (&Value::Quat(q), &Value::F32(angle))
                     if axis < 3 && q.is_finite() && q.is_normalized() && angle.is_finite() =>
                 {
-                    let (mut z, mut y, mut x) = q.to_euler(EulerRot::ZYX);
-                    match axis {
-                        0 => x = angle,
-                        1 => y = angle,
-                        _ => z = angle,
-                    }
-                    *drawn.to_mut() =
-                        Value::Quat(Quat::from_euler(EulerRot::ZYX, z, y, x).normalize());
+                    *drawn.to_mut() = Value::Quat(math::with_angle(q, axis, angle));
                 }
                 (_, &Value::F32(x)) => set_component(drawn.to_mut(), axis, x.into()),
                 (_, &Value::F64(x)) => set_component(drawn.to_mut(), axis, x),

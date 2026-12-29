@@ -32,7 +32,7 @@ mod imp {
     use std::time::{Duration, Instant};
 
     use gg_api::{Client, Failure, Session};
-    use gg_core::math::{DAffine3, DMat4, DVec3, EulerRot, Quat, Vec3};
+    use gg_core::math::{self, DAffine3, DMat4, DVec3, Vec3};
     use serde::Deserialize;
     use serde_json::{Map, Value as JsonValue, json};
     use tracing::field::display;
@@ -366,6 +366,7 @@ mod imp {
             id: EntityId,
             component: String,
             path: String,
+            /// What the field held. For one of a rotation's angles, that's the whole rotation.
             before: Option<Value>,
             after: Value,
             /// Last server-accepted `after` value for this op (`None` until accepted once).
@@ -2138,15 +2139,7 @@ mod imp {
                                 if let Some(i) =
                                     ["x", "y", "z"].iter().position(|&name| name == axis)
                                 {
-                                    let (mut z, mut y, mut x) =
-                                        local.rotation.to_euler(EulerRot::ZYX);
-                                    match i {
-                                        0 => x = angle,
-                                        1 => y = angle,
-                                        _ => z = angle,
-                                    }
-                                    local.rotation =
-                                        Quat::from_euler(EulerRot::ZYX, z, y, x).normalize();
+                                    local.rotation = math::with_angle(local.rotation, i, angle);
                                 }
                             }
                             _ => {}
@@ -2312,6 +2305,26 @@ mod imp {
                     // Undo reverses ops in reverse order.
                     for op in entry.ops.iter().rev() {
                         match op {
+                            ShadowOp::Set {
+                                id,
+                                component,
+                                path,
+                                before: Some(value @ Value::Quat(_)),
+                                after: Value::F32(_),
+                                ..
+                            } => {
+                                let (rotation, _) = path.rsplit_once('.').expect("an angle's");
+                                self.waiting.push(Waiting {
+                                    number,
+                                    id: *id,
+                                    edit: Edit {
+                                        component: component.clone(),
+                                        path: rotation.to_owned(),
+                                        value: value.clone(),
+                                    },
+                                    applied: false,
+                                });
+                            }
                             ShadowOp::Set {
                                 id,
                                 component,
@@ -2483,7 +2496,13 @@ mod imp {
                     .retain(|set| sets.iter().all(|made| made.number != set.number));
                 self.coalesce_shadow_sets(number, &sets);
             }
-            let before = self.current_value(id, &edit.component, &edit.path);
+            // The game's undo of an angle's set puts back the whole rotation. An angle set back could
+            // make another one.
+            let rotation = edit.path.rsplit_once('.').and_then(|(rotation, _)| {
+                let whole = self.current_value(id, &edit.component, rotation);
+                whole.filter(|whole| matches!(whole, Value::Quat(_)))
+            });
+            let before = rotation.or_else(|| self.current_value(id, &edit.component, &edit.path));
             self.made += 1;
             let op_number = self.made;
             if !self.play {
@@ -3423,7 +3442,7 @@ mod imp {
                     if !q.is_finite() || !q.is_normalized() {
                         return None;
                     }
-                    let (z, y, x) = q.to_euler(EulerRot::ZYX);
+                    let [x, y, z] = math::angles_of(*q);
                     return Some(Value::F32(match seg {
                         "x" => x,
                         "y" => y,
@@ -3552,14 +3571,13 @@ mod imp {
                         && q.is_finite()
                         && q.is_normalized()
                     {
-                        let (mut z, mut y, mut x) = q.to_euler(EulerRot::ZYX);
-                        match seg {
-                            "x" => x = angle,
-                            "y" => y = angle,
-                            "z" => z = angle,
+                        let axis = match seg {
+                            "x" => 0,
+                            "y" => 1,
+                            "z" => 2,
                             _ => return,
-                        }
-                        *q = Quat::from_euler(EulerRot::ZYX, z, y, x).normalize();
+                        };
+                        *q = math::with_angle(*q, axis, angle);
                     }
                     return;
                 }
@@ -3666,7 +3684,7 @@ mod imp {
 
     #[cfg(test)]
     mod tests {
-        use gg_core::math::Quat;
+        use gg_core::math::{EulerRot, Quat};
 
         use super::*;
 
@@ -4178,6 +4196,71 @@ mod imp {
             assert!((x - 0.1).abs() < 1e-5, "{x}");
             assert!((y - 0.5).abs() < 1e-5, "{y}");
             assert!((z - 0.4).abs() < 1e-5, "{z}");
+        }
+
+        /// An undo of a turn by one angle draws ahead the whole rotation it replaced, as the game
+        /// puts that back. Past a quarter turn the same rotation has other angles, so one angle set
+        /// back would draw another rotation.
+        #[test]
+        fn an_undo_of_an_angle_draws_the_rotation_it_replaced() {
+            let mut remote = Remote::new("editor");
+            let mut inspector = Inspector::default();
+            remote.types = crate::Context::seeded(0).world().types().clone();
+            let a = id(1);
+            for (start, axis, angle) in [
+                ([0.0, 0.0, 0.0], "y", 3.0),
+                ([2.0, 0.3, 0.0], "y", 2.5),
+                ([0.4, 1.2, -0.3], "y", 1.6),
+                ([1.0, 0.5, 1.2], "x", 2.8),
+            ] {
+                let [x, y, z] = start;
+                let start = Quat::from_euler(EulerRot::ZYX, z, y, x).normalize();
+                let rotation = json!(start.to_array());
+                let transform =
+                    json!({"translation": [1, 2, 3], "rotation": rotation, "scale": [1, 1, 1]});
+                let matrix = DMat4::IDENTITY.to_cols_array();
+                let answer = json!({"name": null, "parent": null, "children": [],
+                    "components": {"Transform": transform},
+                    "space": {"matrix": matrix, "rotation": [0, 0, 0, 1]}});
+                remote.entity(a, Ok(answer.to_string()), Some(a));
+                let drawn = |remote: &Remote| {
+                    let along = remote.along(&[a]).expect("placed");
+                    let Some(Value::Quat(shown)) = remote.current_value(a, "Transform", "rotation")
+                    else {
+                        panic!("a rotation");
+                    };
+                    assert!(along[0].local.rotation.angle_between(shown) < 1e-3);
+                    shown
+                };
+                // A drag, as the panels send one.
+                for part in [0.5, 1.0] {
+                    let edit = Edit {
+                        component: "Transform".to_owned(),
+                        path: format!("rotation.{axis}"),
+                        value: Value::F32(angle * part),
+                    };
+                    remote.set(a, edit, Gesture::Panels);
+                }
+                let turned = drawn(&remote);
+                for step in [Step::Undo, Step::Redo].repeat(2) {
+                    let to = match step {
+                        Step::Undo => start,
+                        _ => turned,
+                    };
+                    while let Some(ask) = remote.queued.pop_front() {
+                        let answer = Ok(r#"{"ticks":0,"entities":[]}"#.to_owned());
+                        remote.answer(ask, answer, &mut inspector);
+                    }
+                    remote.step(step);
+                    let off = drawn(&remote).angle_between(to);
+                    assert!(
+                        off < 1e-3,
+                        "{step:?} of {axis} from {x}, {y}, {z}: {off} off"
+                    );
+                }
+                remote.waiting.clear();
+                remote.queued.clear();
+            }
         }
 
         /// Speculative remote Undo and Redo draw ahead immediately, stay applied until the next

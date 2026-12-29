@@ -5,6 +5,8 @@
 //! float functions, such as `libm::sinf`, that std leaves to the platform's C library. clippy.toml
 //! bans std's versions.
 
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
 pub use glam::*;
 pub use libm;
 
@@ -19,6 +21,68 @@ pub fn to_degrees(radians: f32) -> f32 {
 /// Converts `degrees` to radians by one multiplication, like [`to_degrees`].
 pub fn to_radians(degrees: f32) -> f32 {
     degrees * (std::f32::consts::PI / 180.0)
+}
+
+/// `rotation`'s angles about X, Y and Z in radians, in glam's ZYX order, as field paths and the
+/// Inspector give them. [`from_angles`] makes `rotation` of them.
+///
+/// Two sets of angles make each rotation. glam gives the one whose Y is within a quarter turn. This
+/// gives the other where glam's X and Z are both past a quarter turn. So any yaw (Y) reads as it was
+/// set while X and Z tilt less than a quarter turn each, and one set again turns nothing.
+///
+/// At a quarter turn of Y, X and Z turn about one axis, and X has all of that turn.
+pub fn angles_of(rotation: Quat) -> [f32; 3] {
+    // Angles at a quarter turn come back a little to either side of it.
+    const NEAR: f32 = 1e-3;
+    let (z, y, x) = rotation.to_euler(EulerRot::ZYX);
+    let past = x.abs().min(z.abs()) > FRAC_PI_2 - NEAR && x.abs() + z.abs() > PI + NEAR;
+    let angles = [x, y, z];
+    if past { other_angles(angles) } else { angles }
+}
+
+/// The other angles about X, Y and Z that make the rotation `angles` do: X and Z half a turn on,
+/// and Y mirrored about its quarter turn.
+///
+/// Of angles within half a turn either way, it gives such angles.
+pub fn other_angles([x, y, z]: [f32; 3]) -> [f32; 3] {
+    let half_on = |angle: f32| if angle > 0.0 { angle - PI } else { angle + PI };
+    let mirrored = if y < 0.0 { -PI - y } else { PI - y };
+    [half_on(x), mirrored, half_on(z)]
+}
+
+/// Of the two sets of angles that make `rotation`, the one nearer `to`.
+pub fn angles_near(rotation: Quat, to: [f32; 3]) -> [f32; 3] {
+    let read = angles_of(rotation);
+    let other = other_angles(read);
+    let off = |angles: &[f32; 3]| {
+        (0..3)
+            .map(|at| angle_apart(angles[at], to[at]))
+            .sum::<f32>()
+    };
+    if off(&other) < off(&read) {
+        other
+    } else {
+        read
+    }
+}
+
+/// How far angle `a` is from `b` in radians, at most half a turn.
+pub fn angle_apart(a: f32, b: f32) -> f32 {
+    let off = (a - b).rem_euclid(TAU);
+    off.min(TAU - off)
+}
+
+/// The rotation that `angles` about X, Y and Z in radians make, in glam's ZYX order.
+pub fn from_angles([x, y, z]: [f32; 3]) -> Quat {
+    Quat::from_euler(EulerRot::ZYX, z, y, x).normalize()
+}
+
+/// `rotation` with its angle about `axis` (0 for X, 1 for Y, 2 for Z) set to `angle` in radians and
+/// the other two of [`angles_of`] kept.
+pub fn with_angle(rotation: Quat, axis: usize, angle: f32) -> Quat {
+    let mut angles = angles_of(rotation);
+    angles[axis] = angle;
+    from_angles(angles)
 }
 
 /// The linear value of `encoded`, a channel from 0 to 1 in sRGB's encoding, by sRGB's transfer

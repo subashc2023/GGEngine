@@ -19,7 +19,8 @@ pub(crate) enum Step {
     Option,
     /// Enter an enum when its active variant matches `0`, taking its field at `1`.
     Variant(String, u32),
-    /// A `Quat`'s ZYX Euler angle component (0 = `x`, 1 = `y`, 2 = `z`), in radians.
+    /// A `Quat`'s angle about an axis (0 = `x`, 1 = `y`, 2 = `z`), in radians, of
+    /// [`angles_of`](gg_core::math::angles_of)'s.
     Euler(u8),
 }
 
@@ -35,7 +36,7 @@ pub(crate) struct Resolved {
 /// Where `path` leads in a value of `root`.
 ///
 /// A path is a field's name, then `.name` for a struct's field, `.x` to `.w` for a vector's
-/// component, `.x`/`.y`/`.z` for a quaternion's ZYX Euler angles (in radians), `<Variant>.<field>`
+/// component, `.x`/`.y`/`.z` for a quaternion's Euler angles (in radians), `<Variant>.<field>`
 /// for an enum variant's field, and `[i]` for an array's or list's element. Options are traversed
 /// without a `Some.` prefix. An empty path is the whole value.
 ///

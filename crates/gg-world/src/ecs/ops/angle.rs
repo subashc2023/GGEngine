@@ -1,10 +1,10 @@
-//! One of a rotation's Euler angles as a set changed it, for the set's undo.
+//! One of a rotation's angles as a set changed it, for the set's undo.
 
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::FRAC_PI_2;
 
-use gg_core::math::{EulerRot, Quat};
+use gg_core::math::{Quat, angle_apart, angles_near, angles_of, from_angles, other_angles};
 
-/// One of a rotation's ZYX Euler angles as a set changed it.
+/// One of a rotation's angles ([`angles_of`]) as a set changed it.
 ///
 /// The set's inverse puts back the whole rotation it replaced. This is for where something has
 /// turned the entity since, as a tick does: then only the angle goes back, and that turn stays.
@@ -25,22 +25,20 @@ impl Angle {
             return before;
         }
         let axis = usize::from(self.axis);
-        let [near, far] = triples(now);
-        if near[1].abs() > FRAC_PI_2 - 1e-3 {
+        if (angles_of(now)[1].abs() - FRAC_PI_2).abs() < 1e-3 {
             // X and Z are one angle there. So the turn since goes on as one about the parent's axes.
             return (now * self.left.inverse() * before).normalize();
         }
-        // The triple that goes on from the one the set left. The other's angle would leave the
+        // The angles that go on from those the set left. The angle of the others would leave the
         // entity turned round.
-        let [mut left, other] = triples(self.left);
-        if apart(other[axis], self.to) < apart(left[axis], self.to) {
+        let mut left = angles_of(self.left);
+        let other = other_angles(left);
+        if angle_apart(other[axis], self.to) < angle_apart(left[axis], self.to) {
             left = other;
         }
-        let off = |angles: &[f32; 3]| (0..3).map(|at| apart(angles[at], left[at])).sum::<f32>();
-        let mut angles = if off(&far) < off(&near) { far } else { near };
+        let mut angles = angles_near(now, left);
         angles[axis] = self.was;
-        let [x, y, z] = angles;
-        Quat::from_euler(EulerRot::ZYX, z, y, x).normalize()
+        from_angles(angles)
     }
 
     /// What redoes the set, once undoing it left the rotation `left`.
@@ -55,31 +53,12 @@ impl Angle {
 
     /// Takes in `later`, the next set of the same angle.
     pub(super) fn join(&mut self, later: &Self) {
-        // Past a quarter turn, the angle `later` found is of the other triple, and so is what it set.
-        let other = |angle| {
-            if self.axis == 1 {
-                PI - angle
-            } else {
-                angle + PI
-            }
-        };
-        if apart(later.was, other(self.to)) < apart(later.was, self.to) {
+        // `later` may have read the rotation as its other angles, and set one of those.
+        let axis = usize::from(self.axis);
+        let other = |angle| other_angles([angle; 3])[axis];
+        if angle_apart(later.was, other(self.to)) < angle_apart(later.was, self.to) {
             self.was = other(self.was);
         }
         (self.to, self.left) = (later.to, later.left);
     }
-}
-
-/// The two triples of angles that give `rotation`, each X first.
-///
-/// The first is the one reads give, with Y within a quarter turn.
-fn triples(rotation: Quat) -> [[f32; 3]; 2] {
-    let (z, y, x) = rotation.to_euler(EulerRot::ZYX);
-    [[x, y, z], [x + PI, PI - y, z + PI]]
-}
-
-/// How far one angle is from another, at most half a turn.
-fn apart(a: f32, b: f32) -> f32 {
-    let off = (a - b).rem_euclid(TAU);
-    off.min(TAU - off)
 }

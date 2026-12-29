@@ -1633,7 +1633,7 @@ pub(super) mod tests {
     /// A turn by one of a rotation's angles undoes to the very rotation it replaced. Where code has
     /// turned the entity since, only the angle goes back, so what code turned stays.
     ///
-    /// Past a quarter turn the same rotation has other angles, so one angle set back would leave
+    /// The same rotation can read as other angles than those set, so one angle set back could leave
     /// another rotation.
     #[test]
     fn a_turn_by_one_angle_undoes_to_the_rotation_it_replaced() {

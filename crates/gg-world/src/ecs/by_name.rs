@@ -8,7 +8,7 @@ use std::slice;
 #[cfg(feature = "dev")]
 use std::sync::Arc;
 
-use gg_core::math::{EulerRot, Quat};
+use gg_core::math::{self, Quat};
 use gg_core::{Error, Result};
 use gg_diag::About;
 
@@ -218,7 +218,8 @@ impl World {
     /// - `.name` for a struct's field, or through an `Option` when it is `Some`;
     /// - `.Variant.name` (or `.Variant.0` for a tuple variant) for an active enum variant's field;
     /// - `.x` to `.w` for a vector's component;
-    /// - `.x`, `.y` or `.z` for a quaternion's ZYX Euler angle in radians;
+    /// - `.x`, `.y` or `.z` for a quaternion's angle about that axis in radians, as
+    ///   [`angles_of`](math::angles_of) gives it;
     /// - `[i]` for an array's or list's element.
     ///
     /// What's opaque reads as [`Value::Opaque`].
@@ -251,9 +252,8 @@ impl World {
     /// Sets the field at `path` in `entity`'s `component` and returns the old value.
     ///
     /// The old value sets the field back, unless code stored one the checks below refuse, such as
-    /// a number outside its bounds. An angle set past a quarter turn changes the rotation's other
-    /// angles too, so only the old rotation sets that back. Paths are as in
-    /// [`get_field`](Self::get_field).
+    /// a number outside its bounds. A set of an angle can change how the rotation's others read, so
+    /// only the old rotation sets that back. Paths are as in [`get_field`](Self::get_field).
     ///
     /// All of `value` is checked before anything changes, so a refusal changes nothing. The checks
     /// cover its kinds, its fields' bounds (a non-finite number is outside them), and unit length
@@ -957,13 +957,7 @@ fn read_euler_value(value: Value, axis: u8) -> Result<Value> {
         return Err(reflect::wrong_kind("Quat", &value));
     };
     check_unit_quat(q)?;
-    let (z, y, x) = q.to_euler(EulerRot::ZYX);
-    let angle = match axis {
-        0 => x,
-        1 => y,
-        _ => z,
-    };
-    Ok(Value::F32(angle))
+    Ok(Value::F32(math::angles_of(q)[usize::from(axis)]))
 }
 
 /// Validates reachability and Euler invariants before `row_mut` bumps the change tick.
@@ -982,7 +976,7 @@ fn validate_write(column: &dyn AnyColumn, row: usize, steps: &[Step], value: &Va
     read_column(column, row, steps, false, true).map(drop)
 }
 
-/// Replaces one ZYX Euler axis of `q` (in radians) and returns `(old_angle, normalized_quat)`.
+/// Replaces `q`'s angle about `axis` (in radians) and returns `(old_angle, normalized_quat)`.
 fn replace_euler(q: Quat, axis: u8, value: &Value) -> Result<(f32, Quat)> {
     let angle = match *value {
         Value::F32(angle) => angle,
@@ -995,25 +989,8 @@ fn replace_euler(q: Quat, axis: u8, value: &Value) -> Result<(f32, Quat)> {
         ));
     }
     check_unit_quat(q)?;
-    let (mut z, mut y, mut x) = q.to_euler(EulerRot::ZYX);
-    let old = match axis {
-        0 => {
-            let old = x;
-            x = angle;
-            old
-        }
-        1 => {
-            let old = y;
-            y = angle;
-            old
-        }
-        _ => {
-            let old = z;
-            z = angle;
-            old
-        }
-    };
-    Ok((old, Quat::from_euler(EulerRot::ZYX, z, y, x).normalize()))
+    let axis = usize::from(axis);
+    Ok((math::angles_of(q)[axis], math::with_angle(q, axis, angle)))
 }
 
 /// Writes `value` at `steps` in place, running [`Reflect::validate`] on unwind and restoring the
@@ -1213,7 +1190,7 @@ impl ExactSizeIterator for Entities<'_> {}
 
 #[cfg(test)]
 mod tests {
-    use gg_core::math::{DVec3, Quat, Vec2, Vec4};
+    use gg_core::math::{DVec3, EulerRot, Quat, Vec2, Vec4};
     use gg_renderer::{Mipmaps, Textures};
 
     use super::*;
@@ -2410,6 +2387,70 @@ mod tests {
                 .set_field(entity, "Transform", "rotation.x", &Value::F32(0.1))
                 .expect_err("bad stored quat write");
             assert_eq!(err.code(), "reflect.not_normalized", "{err}");
+        }
+    }
+
+    /// An angle reads as it was set, any yaw too, and one set again turns nothing. So a drag of a
+    /// yaw past a quarter turn goes on.
+    #[test]
+    fn an_angle_reads_as_set_and_set_again_turns_nothing() {
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let mut world = World::default();
+        let entity = world.spawn(Transform::IDENTITY);
+        let apart = |a: f32, b: f32| {
+            let off = (a - b).rem_euclid(TAU);
+            off.min(TAU - off)
+        };
+        let read = |world: &World| {
+            ["rotation.x", "rotation.y", "rotation.z"].map(|path| {
+                let angle = world.get_field(entity, "Transform", path);
+                let Value::F32(angle) = angle.expect("an angle") else {
+                    panic!("f32");
+                };
+                angle
+            })
+        };
+        let rotation = |world: &World| world.get::<Transform>(entity).expect("alive").rotation;
+        for [x, z] in [
+            [0.0, 0.0],
+            [0.4, -0.3],
+            [-1.5, 1.4],
+            [FRAC_PI_2, 0.0],
+            [-FRAC_PI_2, 0.2],
+            [0.0, FRAC_PI_2],
+        ] {
+            // Past a half turn both ways. None is at a quarter turn, where X and Z are one angle.
+            let yaws = (-7..=40).chain((-40..40).rev());
+            for (first, yaw) in yaws.map(|step| step as f32 * 0.1).enumerate() {
+                if first == 0 {
+                    let start = Quat::from_euler(EulerRot::ZYX, z, 0.0, x).normalize();
+                    world.get_mut::<Transform>(entity).expect("alive").rotation = start;
+                }
+                let mut turned = None;
+                for _ in 0..3 {
+                    let set = Value::F32(yaw);
+                    let set = world.set_field(entity, "Transform", "rotation.y", &set);
+                    set.expect("set");
+                    let now = rotation(&world);
+                    let was = turned.replace(now).unwrap_or(now);
+                    assert!(now.angle_between(was) < 1e-3, "{yaw} again at {x}, {z}");
+                    for (read, set) in read(&world).into_iter().zip([x, yaw, z]) {
+                        assert!(
+                            apart(read, set) < 1e-3,
+                            "{read} of {set} at {x}, {yaw}, {z}"
+                        );
+                    }
+                }
+            }
+        }
+        // Rotations made otherwise read as angles that make them.
+        for turn in 0..500 {
+            let [a, b, c] = [1.0, 2.3, 3.7].map(|by: f32| (turn as f32 * by).rem_euclid(TAU));
+            let q = Quat::from_euler(EulerRot::XYZ, a, b, c).normalize();
+            world.get_mut::<Transform>(entity).expect("alive").rotation = q;
+            let [x, y, z] = read(&world);
+            let made = Quat::from_euler(EulerRot::ZYX, z, y, x);
+            assert!(q.angle_between(made) < 2e-3, "{q} as {x}, {y}, {z}");
         }
     }
 

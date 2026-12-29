@@ -1783,8 +1783,8 @@ impl World {
     /// The rotation that a set of `entity`'s `component` at `path` turns, by its path, with the
     /// axis and the rotation now, if `path` is one of a rotation's Euler angles.
     ///
-    /// The set's undo puts back all of it. A rotation past a quarter turn has other angles than
-    /// those set, so one angle set back would leave another rotation.
+    /// The set's undo puts back all of it. A rotation can read as other angles than those set, so
+    /// one angle set back could leave another rotation.
     fn turned_by(&self, entity: Entity, component: &str, path: &str) -> Option<(String, u8, Quat)> {
         let (rotation, _) = path.rsplit_once('.')?;
         let ty = self.components.ty(self.components.named(component)?);

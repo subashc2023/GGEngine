@@ -1610,6 +1610,52 @@ fn numbers_typed_with_tab_between_them_are_an_edit_each() {
     assert_eq!(translation(&world), Some(DVec3::new(5.0, 7.0, 0.0)));
 }
 
+/// Each angle of a rotation typed makes the rotation the panel shows, whichever of its two sets of
+/// angles that shows.
+#[test]
+fn angles_typed_make_the_rotation_shown() {
+    let mut world = World::default();
+    let entity = world.spawn(Transform::IDENTITY);
+    let ctx = crate::egui_context();
+    let mut inspector = Inspector::default();
+    inspector.pick(id(&world, entity));
+    let mut time = 0.0;
+    let mut run = |inspector: &mut Inspector, world: &mut World, events| {
+        time += 1.0;
+        frame(inspector, world, &ctx, time, events).0
+    };
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = run(&mut inspector, &mut world, Vec::new());
+    }
+    let mut angles = [0.0f32; 3];
+    for (axis, typed) in [
+        (1, "170"),
+        (1, "-120"),
+        (0, "100"),
+        (2, "130"),
+        (2, "131"),
+        (1, "20"),
+        (0, "10"),
+    ] {
+        let name = ["X", "Y", "Z"][axis];
+        let at = beside(&texts, find_after(&texts, &["rotation", name]));
+        run(&mut inspector, &mut world, click(Primary, at));
+        run(&mut inspector, &mut world, Vec::new());
+        for typed in typed.chars() {
+            let typed = vec![egui::Event::Text(typed.to_string())];
+            run(&mut inspector, &mut world, typed);
+        }
+        run(&mut inspector, &mut world, enter());
+        run(&mut inspector, &mut world, Vec::new());
+        angles[axis] = typed.parse().expect("a number");
+        let made = math::from_angles(angles.map(math::to_radians));
+        let rotation = world.get::<Transform>(entity).expect("alive").rotation;
+        let off = rotation.angle_between(made);
+        assert!(off < 1e-3, "{name} {typed} of {angles:?}: {off} off");
+    }
+}
+
 /// What [`in_window`]'s window gets and gives: its pass's time and events, and its texts.
 #[derive(Default)]
 struct Window {
