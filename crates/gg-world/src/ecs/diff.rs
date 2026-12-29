@@ -138,9 +138,10 @@ impl World {
     ///   instance's root and link-given entities as without `old`, because the world holds them
     ///   as the link gave them.
     ///
-    /// Without `old`, the world's entities stand for what the file held. That happens when the
-    /// last applied file no longer loads, say after a rebuild removed a field. Then each field of
-    /// `new`'s entities that the world holds otherwise is set, and nothing is removed or deleted.
+    /// Without `old`, the world's entities stand for what the file held, as when a scene opens.
+    /// Then each field of `new`'s entities that the world holds otherwise is set, and nothing is
+    /// removed or deleted. For an `old` that no longer loads, give what still reads of it
+    /// ([`scene_readable`](Self::scene_readable)).
     ///
     /// Fails like [`load_scene`](Self::load_scene) for `new` and `old`.
     #[cfg(feature = "dev")]

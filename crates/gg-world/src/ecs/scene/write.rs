@@ -1114,7 +1114,7 @@ fn hidden(c: char) -> bool {
 }
 
 /// Writes `name`, raw if it's one of RON's words. Refuses a name that isn't an ASCII identifier.
-fn push_name(out: &mut String, name: &str) -> Result<()> {
+pub(super) fn push_name(out: &mut String, name: &str) -> Result<()> {
     let mut bytes = name.bytes();
     let identifier = bytes
         .next()

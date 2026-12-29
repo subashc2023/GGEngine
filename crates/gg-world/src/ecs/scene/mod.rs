@@ -350,6 +350,26 @@ impl World {
         read::ids(text)
     }
 
+    /// Scene `text` without what the world's types no longer read, for a text that loaded in a
+    /// build before this one.
+    ///
+    /// Each entity stays, and so does every field that reads as it did.
+    ///
+    /// - A field goes that its type lacks, or whose value isn't of its type or names an asset not
+    ///   loaded. One inside a list, a tuple or a variant takes the whole of that with it.
+    /// - A component goes that isn't registered, or that reads with none of its fields.
+    /// - A component type goes from every entity where one still doesn't load, such as with a new
+    ///   field that has no default.
+    ///
+    /// Fails like [`load_scene`](Self::load_scene) into the world without its entities, for text
+    /// that doesn't load even so.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn scene_readable(&self, text: &str) -> Result<String> {
+        let _zone = gg_core::zone!();
+        read::readable(&self.emptied(), text)
+    }
+
     /// Spawns scene `text`'s entities under the IDs it gives and returns its roots in ID order.
     ///
     /// It spawns all of them, or none if it's refused. Each parent's children are in ID order.

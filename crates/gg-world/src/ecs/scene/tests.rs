@@ -420,6 +420,61 @@ fn exactly_the_entities_given_save_and_a_texts_ids_read_from_its_syntax() {
     }
 }
 
+/// Tied to an entity, which has no default for a text that doesn't give it.
+#[cfg(feature = "dev")]
+#[derive(Clone, crate::Component)]
+struct Rope {
+    to: Entity,
+    length: f32,
+}
+
+/// What still reads of a text saved before its types changed. Only the fields that don't read
+/// go, at any depth, and a component goes that isn't registered or whose new field has no default.
+#[cfg(feature = "dev")]
+#[test]
+fn a_text_from_before_its_types_changed_reads_without_what_they_lack() {
+    let text = r#"(
+    entities: {
+        "00000000000000a0": (
+            Gone: (x: 1),
+            Mover: (
+                speed: 2.5,
+                rate: 3.0,
+                stride: (length: 0.5, width: 1.0 // no longer
+                ),
+            ),
+            Patrol: (target: Some("00000000000000b0"), stops: 4, mode: Idle),
+        ),
+        "00000000000000b0": (
+            Leash: ("00000000000000a0"),
+            Parent: ("00000000000000a0"),
+            Rope: (length: 2.0),
+        ),
+    },
+)"#;
+    let expected = r#"(entities: {
+        "00000000000000a0": (
+            Mover: (speed: 2.5, stride: (length: 0.5)),
+            Patrol: (target: Some("00000000000000b0"), mode: Idle),
+        ),
+        "00000000000000b0": (
+            Leash: ("00000000000000a0"),
+            Parent: ("00000000000000a0"),
+        ),
+    })"#;
+    let mut world = World::seeded(21);
+    world.register::<Mover>().expect("registered");
+    world.register::<Patrol>().expect("registered");
+    world.register::<Leash>().expect("registered");
+    world.register::<Rope>().expect("registered");
+    world.scene_loads(text).expect_err("its types changed");
+    let read = world.scene_readable(text).expect("reads");
+    let canonical = |text: &str| world.scene_canonical(text).expect("loads");
+    assert_eq!(canonical(&read), canonical(expected));
+    let error = world.scene_readable("(entities: {").expect_err("no scene");
+    assert_eq!(error.code(), "scene.syntax", "{error}");
+}
+
 /// A scene's worlds' cells' folders read only from its syntax, in ID order, at any types it
 /// names. A `Cells` without its folder gives none.
 #[cfg(feature = "dev")]

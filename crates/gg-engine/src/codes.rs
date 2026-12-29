@@ -524,7 +524,7 @@ gg_diag::codes! {
     SCENE_NOT_IN_TICK = "scene.not_in_tick";
     /// No scene file the layers loaded is the one named.
     SCENE_NOT_WATCHED = "scene.not_watched";
-    /// A scene's file as last applied no longer loads, so its save applies as it is.
+    /// A scene's file as last applied no longer loads, so its save is compared with what reads.
     SCENE_OLD_TEXT = "scene.old_text";
     /// A scene's file opened in place of the open scene.
     SCENE_OPENED = "scene.opened";

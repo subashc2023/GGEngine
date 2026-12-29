@@ -860,6 +860,7 @@ mod watch {
         let kept = (cx.dev.kept.iter()).position(|kept| kept.name() == author);
         let kept = kept.map(|at| (at, text.clone()));
         let shown = (cx.scene.scenes.files.iter()).any(|file| file.author == author);
+        let cell = cx.world().filed_cell_in(author).is_some();
         if kept.is_some() {
             // Loaded with every world in its place, so each shares what the text names.
             #[expect(
@@ -869,7 +870,8 @@ mod watch {
             let _ = cx.load_scene_assets(&text);
         }
         let applied = apply_file(cx, edit, author, text);
-        let held = pass.map(|text| pass_save(cx, author, text, applied.is_ok()));
+        let took = (shown || cell).then_some(applied.is_ok());
+        let held = pass.map(|text| pass_save(cx, author, text, took));
         let held = match kept {
             Some((at, text)) => Some(keep_save(cx, at, text, shown.then_some(applied.is_ok()))),
             None => held,
@@ -930,18 +932,26 @@ mod watch {
     /// edited too ([`Context::in_edited`]).
     ///
     /// It applies the save like [`apply_save`] does. The file is then read there as in the copy:
-    /// `stop` keeps it, and a scene save writes it. It warns `play.not_kept` where that world
-    /// refuses a save the copy `took`. A file the copy's layers loaded since `play` isn't that
-    /// world's.
-    fn pass_save(cx: &mut Context, author: &str, text: String, took: bool) -> Result<Done> {
+    /// `stop` keeps it, and a scene save writes it. A file the copy's layers loaded since `play`
+    /// isn't that world's.
+    ///
+    /// `took` is whether the copy took the save, and `None` where the copy shows nothing of the
+    /// file, such as a cell gone out of it. The copy then logged nothing, so what that world makes
+    /// of the save is logged. Otherwise only its refusal of a save the copy took is, as
+    /// `play.not_kept`.
+    fn pass_save(cx: &mut Context, author: &str, text: String, took: Option<bool>) -> Result<Done> {
+        let log = match took {
+            Some(_) => tracing::Dispatch::none(),
+            None => tracing::dispatcher::get_default(tracing::Dispatch::clone),
+        };
         let held = cx
             .in_edited(|cx| {
                 let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
-                apply_file(cx, edit, author, text)
+                tracing::dispatcher::with_default(&log, || apply_file(cx, edit, author, text))
             })
             .expect("a copy plays");
         if let Err(error) = &held
-            && took
+            && took == Some(true)
             && error.code() != codes::SCENE_NOT_WATCHED
         {
             warn_refused(author, error);
@@ -1008,19 +1018,19 @@ mod watch {
         let _ = cx.load_scene_assets(&text);
         let path = file.path.display();
         let author = || file.author.clone();
-        // The file as last applied, unless it no longer loads (a rebuild took a field away). Then
-        // the world's entities stand for it.
+        // The file as last applied, or what still reads of it once a rebuild took a field away.
+        // Where nothing does, the world's entities stand for it.
         let old = match cx.world().scene_loads(&file.text) {
             Ok(()) => Some(Arc::clone(&file.text)),
             Err(error) => {
                 warn!(
                     code = codes::SCENE_OLD_TEXT.as_str(),
                     path = %path,
-                    "{path}: the file as last applied no longer loads, so its save applies as it \
-                     is, each field of its entities that the world holds otherwise set, and \
-                     nothing removed or deleted: {error:#}"
+                    "{path}: the file as last applied no longer loads, so its save is compared \
+                     with what still reads of it: {error:#}"
                 );
-                None
+                let readable = cx.world().scene_readable(&file.text);
+                readable.ok().map(Arc::from)
             }
         };
         // Entities the save takes out of the text, owned from now on so an undo restores them.

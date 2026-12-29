@@ -51,9 +51,8 @@ impl Context {
     /// rereads are all in place ([`assets_looked`](Self::assets_looked)).
     #[cfg(feature = "dev")]
     pub(crate) fn take_reloaded(&mut self, recorded: bool) {
-        let refused = std::mem::take(&mut self.dev.refused_prefabs).into_iter();
-        let (due, refused): (Vec<_>, Vec<_>) = refused.partition(|refused| refused.again);
-        self.dev.refused_prefabs = refused;
+        let refused = &mut self.dev.refused_prefabs;
+        let due: Vec<_> = refused.extract_if(.., |refused| refused.again).collect();
         for due in due {
             self.reload_prefab(due.prefab, &due.path, due.text, recorded);
         }

@@ -21,6 +21,8 @@ use serde::de::{
 };
 
 use super::template::Expanding;
+#[cfg(feature = "dev")]
+use super::write::push_name;
 use super::{MAX_DEPTH, NO_HINTS, SceneName};
 use crate::codes;
 use crate::ecs::by_name::about;
@@ -1049,6 +1051,117 @@ pub(super) fn ids(text: &str) -> Result<Vec<EntityId>> {
     });
     let keys = keys.map_err(|error| syntax(&deserializer.span_error(error)))?;
     keys.entities.keys().map(|id| id.parse()).collect()
+}
+
+/// Scene `text` without what `world`'s types no longer read ([`World::scene_readable`]).
+#[cfg(feature = "dev")]
+pub(super) fn readable(world: &World, text: &str) -> Result<String> {
+    use std::collections::BTreeMap;
+
+    use ron::value::RawValue;
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Scene<'t> {
+        #[serde(borrow)]
+        entities: BTreeMap<String, &'t RawValue>,
+    }
+
+    let mut reading = deserializer(text)?;
+    let scene = Scene::deserialize(&mut reading);
+    let scene = scene.map_err(|error| syntax(&reading.span_error(error)))?;
+    let mut entities = Vec::new();
+    for (id, components) in &scene.entities {
+        let mut left = Vec::new();
+        for (name, value) in fields(components.get_ron())? {
+            let reads = |value: &str| {
+                let text = format!("(entities: {{\"{id}\": ({name}: {value})}})");
+                let mut load = Load::new(world, false, None, false);
+                let read = deserializer(&text)
+                    .map(|mut text| run(&mut load, &mut Staging::default(), &mut text));
+                read.is_ok_and(|read| read.is_ok())
+            };
+            left.extend(readable_part(value, &reads).map(|value| (name, value)));
+        }
+        entities.push((id, left));
+    }
+    // Each round takes a component type from every entity, for what no value tells by itself: a
+    // field without a default that the text never gave.
+    loop {
+        let mut text = "(entities: {".to_owned();
+        for (id, components) in &entities {
+            let components = components.iter();
+            let components = components.map(|(name, value)| format!("{name}: {value}, "));
+            text += &format!("\"{id}\": ({}), ", components.collect::<String>());
+        }
+        text += "})";
+        let Err(error) = parse(world, &text, false, &mut Expanding::default()) else {
+            return Ok(text);
+        };
+        let refused = error.about().and_then(|about| about.component.clone());
+        let mut taken = false;
+        for (_, components) in &mut entities {
+            let held = components.len();
+            components.retain(|(name, _)| Some(name) != refused.as_ref());
+            taken |= components.len() < held;
+        }
+        if !taken {
+            return Err(error);
+        }
+    }
+}
+
+/// `value` without its fields, at any depth, that `reads` refuses; `None` where the rest doesn't
+/// read either.
+#[cfg(feature = "dev")]
+fn readable_part(value: &str, reads: &dyn Fn(&str) -> bool) -> Option<String> {
+    if reads(value) {
+        return Some(value.to_owned());
+    }
+    let mut left = "(".to_owned();
+    for (name, value) in fields(value).ok()? {
+        let read = readable_part(value, &|value| reads(&format!("({name}: {value})")));
+        left.extend(read.map(|value| format!("{name}: {value}, ")));
+    }
+    left.push(')');
+    reads(&left).then_some(left)
+}
+
+/// The fields of struct `text` as their text, each with its name as a scene writes it.
+///
+/// Fails with `scene.syntax` for text that isn't a struct with named fields, and `scene.bad_name`
+/// for a name no scene writes.
+#[cfg(feature = "dev")]
+fn fields(text: &str) -> Result<Vec<(String, &str)>> {
+    use ron::value::RawValue;
+
+    struct Raw;
+
+    impl<'de> Visitor<'de> for Raw {
+        type Value = Vec<(String, &'de RawValue)>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("fields by name, `(name: value)`")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut fields = Vec::new();
+            while let Some(name) = map.next_key_seed(AnyKey)? {
+                fields.push((name, map.next_value()?));
+            }
+            Ok(fields)
+        }
+    }
+
+    let mut deserializer = deserializer(text)?;
+    let fields = (&mut deserializer).deserialize_struct("", &[], Raw);
+    let fields = fields.map_err(|error| syntax(&deserializer.span_error(error)))?;
+    let fields = fields.into_iter().map(|(name, value)| {
+        let mut written = String::new();
+        push_name(&mut written, &name)?;
+        Ok((written, value.get_ron()))
+    });
+    fields.collect()
 }
 
 /// The folders scene `text`'s worlds keep their cells' files in, from the asset root.

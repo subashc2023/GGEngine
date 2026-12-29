@@ -1341,6 +1341,63 @@ fn files_saved_before_a_restart_apply_after_it() {
     }
 }
 
+/// Scene files saved with a field renamed as its build renames it apply after the restart, though
+/// the files as last applied no longer load. They change only what the files change: unsaved edits
+/// stay, in the open scene and in one kept, and undo. So does what the copy played.
+#[test]
+fn a_file_saved_with_a_field_renamed_keeps_unsaved_edits_after_the_restart() {
+    let dir = Scratch::new("scene-files-renamed-field");
+    let (mut cx, mut stack, main, [level]) = playing_levels(&dir, ["level"]);
+    let register = |cx: &mut Context| cx.world_mut().register::<builds::was::Engine>().map(drop);
+    register(&mut cx).expect("registered");
+    let edited = cx.in_edited(register).expect("a copy plays");
+    edited.expect("registered");
+    let write = |engine: &str, later: u64| {
+        for name in ["main", "level"] {
+            let path = dir.0.join(format!("scenes/{name}.ron"));
+            let text = fs::read_to_string(&path).expect("read");
+            let rest = &text[text.find("Transform:").expect("placed")..];
+            let head = &text[..text.find("Engine:").unwrap_or(text.len() - rest.len())];
+            save(&path, &format!("{head}Engine: ({engine}), {rest}"), later);
+        }
+    };
+    write("power: 1.0, gears: 2", 1);
+    look_now(&mut cx, &mut stack);
+    apply(&mut cx, &mut stack, "gg", vec![set_x(main, 5.0)]);
+    change(&mut cx, "scenes/level.ron");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(level, 6.0)]);
+    let played = cx.world().entity(level).expect("alive");
+    let played = cx.world_mut().get_mut::<Transform>(played);
+    played.expect("placed").translation.y = 9.0;
+    write("power: 3.0, cogs: 4", 2);
+
+    let file = Snapshot::parse(snapshot_file(&cx), "kept".to_owned(), "Tested").expect("read");
+    let mut cx = Context::seeded(6).project(&dir.0).expect("the project");
+    let types = cx.world_mut().register::<builds::now::Engine>();
+    types.expect("registered");
+    let mut stack = Stack::default();
+    stack.restore(&mut cx, &file, true).expect("restored");
+    look_now(&mut cx, &mut stack);
+    assert_eq!(cx.dev.reload.as_ref().expect("applied").error, None);
+    let state = |world: &World, id| {
+        let entity = world.entity(id).expect("alive");
+        let engine = world.get::<builds::now::Engine>(entity).expect("one");
+        let at = world.get::<Transform>(entity).expect("placed").translation;
+        (engine.power, engine.cogs, at.x, at.y)
+    };
+    assert_eq!(state(held(&cx), main), (3.0, 4, 5.0, 0.0));
+    assert_eq!(state(keeping(&cx), level), (3.0, 4, 6.0, 0.0));
+    assert_eq!(state(cx.world(), level), (3.0, 4, 6.0, 9.0));
+    assert!(unsaved(&mut cx, 0));
+    assert_eq!(kept_unsaved(&mut cx), ["scenes/level.ron"]);
+    client(&mut cx, &mut stack, step("gg", true));
+    assert!(stack.take_not_kept().is_none());
+    assert_eq!(state(keeping(&cx), level), (3.0, 4, 0.0, 0.0));
+    stack.stop(&mut cx);
+    client(&mut cx, &mut stack, step("gg", true));
+    assert_eq!(state(cx.world(), main), (3.0, 4, 0.0, 0.0));
+}
+
 /// Two authors undo deletions in a scene edited in play after a restart, as the copy plays and once
 /// the scene is opened, though its entities are then in other slots.
 ///
@@ -1446,7 +1503,7 @@ fn deletions_in_a_scene_edited_in_play_undo_after_a_restart_and_an_open() {
     }
 }
 
-/// A component as one build has it, and as the next does, without a field.
+/// A component as one build has it, and as the next does, a field renamed.
 mod builds {
     pub(super) mod was {
         #[derive(Clone, crate::Component)]
@@ -1460,6 +1517,7 @@ mod builds {
         #[derive(Clone, crate::Component)]
         pub(crate) struct Engine {
             pub(crate) power: f64,
+            pub(crate) cogs: u32,
         }
     }
 }
@@ -2333,6 +2391,10 @@ fn a_file_naming_an_asset_by_id_before_a_scan_finds_it_applies_after() {
     let refused = cx.dev.reload.as_ref().expect("a refusal");
     assert_eq!(refused.error.as_deref(), Some("asset.no_prefab"));
     assert!(!grew(cx.world()));
+    let waiting = cx.dev.refused_prefabs.as_ptr();
+    cx.take_reloaded(false);
+    let still = cx.dev.refused_prefabs.as_ptr();
+    assert_eq!(waiting, still, "a frame with none due allocates nothing");
 
     cx.scan_assets(true);
     cx.take_reloaded(false);
@@ -3168,7 +3230,7 @@ fn a_world_s_save_writes_each_cell_s_file_as_its_entities_stand() {
 
 /// A copy that plays far from the cells the world as edited holds, its own gone out, leaves their
 /// files' texts with that world across a restart. So a save writes them, and a cell's file saved
-/// applies there.
+/// applies there, or is refused there, and says so.
 #[test]
 fn a_restart_as_a_world_plays_keeps_the_texts_of_the_cells_edited() {
     let dir = Scratch::new("open-scene-world-restart");
@@ -3192,8 +3254,15 @@ fn a_restart_as_a_world_plays_keeps_the_texts_of_the_cells_edited() {
     open_scene::save(&mut cx, None, false).expect("saved");
     let cell = |x: i32| scenes.join(format!("cells/{x}_0_0.ron"));
     check_cell(&cell(1), &[(id_of(1).get(), 16.0)]);
-    save(&cell(0), &cells_scene(&[(id_of(0).get(), 7.0)]), 2);
-    look_now(&mut cx, &mut stack);
+    let logged = crate::testing::logged();
+    let good = cells_scene(&[(id_of(0).get(), 7.0)]);
+    let bad = good.replace("Transform:", "Unknown: (), Transform:");
+    for (later, text, told) in [(2, bad, "reflect.unknown_type"), (4, good, "scene.applied")] {
+        save(&cell(0), &text, later);
+        look_now(&mut cx, &mut stack);
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert_eq!(codes.last().map(String::as_str), Some(told), "{codes:?}");
+    }
     assert_eq!(x(held(&cx), id_of(0)), 7.0);
 }
 
