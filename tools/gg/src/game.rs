@@ -246,13 +246,7 @@ pub(crate) fn connect_beside(exe: &Path, pick: &Pick) -> Result<Client, Failure>
 /// - `gg.which_game` if several run;
 /// - like [`answering`].
 pub(crate) fn connect(pick: &Pick) -> Result<Client, Failure> {
-    let picked = session_files(pick.project.as_deref())?
-        .into_iter()
-        .filter(|(_, session)| {
-            pick.pid.is_none_or(|pid| session.pid == pid)
-                && (pick.app.as_ref()).is_none_or(|app| session.app.eq_ignore_ascii_case(app))
-        });
-    let mut running = answering(picked, &pick.client, pick.grant.as_deref())?;
+    let mut running = running(pick)?;
     let sessions: Vec<&Session> = running.iter().map(|(session, _)| session).collect();
     if let Some(host) = host_of(&sessions) {
         running = vec![running.swap_remove(host)];
@@ -304,6 +298,17 @@ pub(crate) fn connect(pick: &Pick) -> Result<Client, Failure> {
     };
     client.set_timeout(Some(pick.timeout))?;
     Ok(client)
+}
+
+/// Each running game that `pick` picks, connected to like [`answering`] does.
+fn running(pick: &Pick) -> Result<Vec<(Session, Client)>, Failure> {
+    let picked = session_files(pick.project.as_deref())?
+        .into_iter()
+        .filter(|(_, session)| {
+            pick.pid.is_none_or(|pid| session.pid == pid)
+                && (pick.app.as_ref()).is_none_or(|app| session.app.eq_ignore_ascii_case(app))
+        });
+    answering(picked, &pick.client, pick.grant.as_deref())
 }
 
 /// The host of two peers of one lockstep session, the host and joiner of one app. Both peers apply
@@ -609,7 +614,8 @@ pub(crate) fn captures(
 /// An answer that doesn't come ends that connection. A `resume` after it goes on another one, so
 /// that the game doesn't stay paused.
 ///
-/// Fails like [`connect`] and `work`. A late answer says what the game waits for ([`waits`]).
+/// Fails like [`connect`] and `work`. A late answer says what the game waits for ([`waits`]), and
+/// a failure says if the game ended.
 pub(crate) fn pausing<T>(
     pick: &Pick,
     work: impl FnOnce(
@@ -621,14 +627,26 @@ pub(crate) fn pausing<T>(
         pid: Some(client.welcome().pid),
         ..pick.clone()
     };
-    let mut ended = false;
-    work(&mut |method, params| {
-        if ended && method == "resume" {
-            client = connect(&same)?;
+    let (mut broken, mut ended) = (false, false);
+    let worked = work(&mut |method, params| {
+        if broken && method == "resume" {
+            let Some((_, again)) = running(&same)?.pop() else {
+                // The game that was paused is gone.
+                ended = true;
+                return Ok(RawValue::NULL.to_owned());
+            };
+            client = again;
+            client.set_timeout(Some(pick.timeout))?;
         }
         let answered = client.call(method, params);
-        ended = answered.as_ref().is_err_and(unanswered);
+        broken = answered.as_ref().is_err_and(unanswered);
         answered.map_err(|failure| waits(pick, method, failure))
+    });
+    worked.map_err(|mut failure| {
+        if ended {
+            failure.message = format!("the game has ended: {}", failure.message);
+        }
+        failure
     })
 }
 
@@ -1575,7 +1593,7 @@ mod tests {
     }
 
     /// A capture whose answer never comes ends gg's connection. The game that gg paused for it
-    /// resumes all the same, by another one.
+    /// resumes all the same, by another one. If the game ended, the failure says so.
     #[test]
     fn a_game_paused_for_a_capture_that_goes_unanswered_resumes() {
         let root = std::env::temp_dir().join(format!("gg-resumes-{}", std::process::id()));
@@ -1584,8 +1602,8 @@ mod tests {
         fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("written");
         let manifest = root.join("project.ron");
         fs::write(&manifest, "").expect("written");
-        let (address, asked) = playing();
-        let session = Session {
+        let (address, asked) = playing(false);
+        let session = |address| Session {
             app: "Resumes".to_owned(),
             pid: 1,
             address,
@@ -1603,20 +1621,28 @@ mod tests {
         let sessions = Session::dir(&target.join("debug"));
         fs::create_dir_all(&sessions).expect("a directory");
         let file = sessions.join(Session::file_name("Resumes", std::process::id()));
-        fs::write(&file, serde_json::to_string(&session).expect("JSON")).expect("written");
+        let serves = |address| {
+            let session = serde_json::to_string(&session(address)).expect("JSON");
+            fs::write(&file, session).expect("written");
+        };
+        serves(address);
         let pick = Pick {
             pid: None,
             app: None,
             timeout: Duration::from_secs(20),
             client: "test".to_owned(),
             grant: None,
-            project: Some(manifest),
+            project: Some(manifest.clone()),
         };
         let view_modes = [json!("normal"), json!("roughness")];
         let captured = captures(&pick, json!({}), &view_modes).err();
         let first: Vec<String> = asked.try_iter().collect();
         let read = crate::pixel::run(&pick, [1.0, 1.0], false).err();
         let second: Vec<String> = asked.try_iter().collect();
+        let (address, asked) = playing(true);
+        serves(address);
+        let crashed = captures(&pick, json!({}), &view_modes).err();
+        let third: Vec<String> = asked.try_iter().collect();
         let _ = fs::remove_file(&file);
         let _ = fs::remove_dir_all(&root);
         for (failure, asked) in [(captured, first), (read, second)] {
@@ -1624,16 +1650,21 @@ mod tests {
             assert_eq!(failure.code, gg_api::codes::API_CLOSED.as_str());
             assert_eq!(asked, ["status", "pause", "capture", "resume"]);
         }
+        assert_eq!(third, ["status", "pause", "capture"]);
+        let crashed = crashed.expect("no capture").message;
+        assert!(crashed.starts_with("the game has ended: "), "{crashed}");
+        assert!(!crashed.contains("paused"), "{crashed}");
     }
 
-    /// Serves a game that plays, and hangs up on a `capture` instead of answering. Sends each
-    /// method it's asked.
-    fn playing() -> (SocketAddr, mpsc::Receiver<String>) {
+    /// Serves a game that plays, and hangs up on a `capture` instead of answering, or `ends` there.
+    /// Sends each method it's asked.
+    fn playing(ends: bool) -> (SocketAddr, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = listener.local_addr().expect("its address");
         let (ask, asked) = mpsc::channel();
         thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
+            let mut listener = Some(listener);
+            while let Some(Ok((stream, _))) = listener.as_ref().map(TcpListener::accept) {
                 let mut writer = stream.try_clone().expect("a writer");
                 let mut reader = BufReader::new(stream);
                 while let Ok(Some(line)) = gg_api::read_line(&mut reader) {
@@ -1654,7 +1685,10 @@ mod tests {
                                     "ticks": 0, "paused": false, "stopped": false, "frames": 0,
                                     "entities": 0, "view": null, "scene": null, "unsaved": false,
                                 }),
-                                "capture" => break,
+                                "capture" => {
+                                    listener = listener.filter(|_| !ends);
+                                    break;
+                                }
                                 _ => json!({}),
                             }
                         }
