@@ -970,8 +970,9 @@ fn each(world: &mut World, stale: fn(&Sand) -> bool, make: fn(&mut Sand)) {
 /// without its cells, which they make again as the scene loads, and `made` 0. So a scene saves
 /// alike before and after its grid is made ([`Hooks::saved`]).
 ///
-/// A grid whose cells moved or were painted since saves whole, `made` odd. A file with its shapes
-/// taken out has it so, and a frame turns it even, which a load does too.
+/// A grid whose cells moved or were painted since saves whole, `made` odd, as in a file with its
+/// shapes taken out. A grid that such a file gives is odd until the next frame, tick or edit turns
+/// it even ([`Sand::made`]).
 fn saved(world: &World, entity: Entity, component: ComponentId, mut value: Value) -> Value {
     if Some(component) != world.component::<Sand>() {
         return value;

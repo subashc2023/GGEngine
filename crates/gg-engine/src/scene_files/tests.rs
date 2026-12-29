@@ -1850,6 +1850,43 @@ fn a_snapshot_holds_the_prefabs_that_instances_link() {
     assert_eq!(names(&cx), refused, "as it was before its file");
 }
 
+/// A grid drawn by hand in a prefab, which had shapes before, comes back in its instance as the
+/// prefab's file gains a shape and loses it, though no frame shows the grid before that.
+#[test]
+fn an_instance_s_drawn_grid_outlives_a_shape_its_prefab_had() {
+    let grid = |shapes: &str| {
+        format!(
+            "(entities: {{\"00000000000000a1\": (Transform: (), Sand: (width: 4, height: 2, \
+             materials: [(name: \"air\"), (name: \"wood\", motion: Static)], \
+             shapes: [{shapes}], made: 5, cells: \"4x2:1*4,0*4\"))}})\n"
+        )
+    };
+    let shape = "(material: \"wood\", form: Rect(x: 0, y: 1, width: 4, height: 1))";
+    let dir = Scratch::new("refit-drawn-grid");
+    project(&dir.0, 1);
+    let at = dir.0.join("a.prefab");
+    save(&at, &grid(""), 0);
+    let scene = "(entities: {\"0000000000000010\": (PrefabRoot: (\"a.prefab\"), Transform: ())})\n";
+    save(&dir.0.join("scenes/main.ron"), scene, 0);
+    let (mut cx, mut stack) = (started(&dir.0), Stack::default());
+    look_now(&mut cx, &mut stack);
+    stack.play(&mut cx, 0);
+    let prefab = cx.world().assets().prefab("a.prefab").expect("loaded");
+    let cells = |world: &mut World| {
+        crate::sand::show(world);
+        let root = world.entity(EntityId::new(0x10).expect("an ID"));
+        let grid = world
+            .get::<crate::Sand>(root.expect("alive"))
+            .expect("a grid");
+        [0, 1].map(|y| grid.cells.material(0, y).expect("in it"))
+    };
+    cx.reload_prefab(prefab, &at, grid(shape), false);
+    stack.stop(&mut cx);
+    assert_eq!(cells(cx.world_mut()), [0, 1], "the shape's");
+    cx.reload_prefab(prefab, &at, grid(""), false);
+    assert_eq!(cells(cx.world_mut()), [1, 0], "as drawn");
+}
+
 /// A prefab saved while a copy plays holds its entities as the scene as edited has them, in the
 /// open scene and in one the copy changed to.
 ///

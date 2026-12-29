@@ -469,6 +469,15 @@ impl Context {
             )]
             let _ = self.load_scene_assets(text);
         }
+        // Each grid takes up its cells first, as before an edit. One that no frame has shown yet
+        // would lose those drawn on it to a shape that its prefab gains.
+        crate::sand::show(&mut self.world);
+        if let Some(edited) = &mut self.dev.edited {
+            crate::sand::show(&mut edited.world);
+        }
+        for kept in &mut self.dev.kept {
+            crate::sand::show(&mut kept.world);
+        }
         // Find each world's refits before any takes them.
         let refits = self.world.refits_all(texts)?;
         let edited_refits = self.dev.edited.as_ref();
