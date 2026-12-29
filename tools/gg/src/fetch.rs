@@ -139,7 +139,7 @@ fn fetch_with(
         line["file"] = json!(place);
         line["files"] = json!(files);
         if let Some(written) = written {
-            fs::write(&meta, written.text())
+            gg_core::files::write_whole(&meta, written.text().as_bytes())
                 .map_err(|error| failed(format!("can't write {}: {error}", meta.display())))?;
             line["id"] = json!(written.id.to_string());
         }

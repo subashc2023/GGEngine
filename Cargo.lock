@@ -799,6 +799,7 @@ name = "editor"
 version = "0.1.0"
 dependencies = [
  "gg-api",
+ "gg-core",
  "gg-diag",
  "gg-engine",
  "serde_json",

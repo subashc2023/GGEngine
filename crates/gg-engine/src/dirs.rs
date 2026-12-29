@@ -3,7 +3,7 @@
 //! They hold the player's data (saves and mods), state the app keeps across runs (the dock's
 //! layout, logs) and a cache it can remake. The module also does whole-file I/O: creating (an
 //! asset's ID file) and writing private files (the tool API's session file). Reading regular files
-//! and writing whole are the world's ([`crate::files`]), and kept here by name.
+//! and writing whole are gg-core's ([`gg_core::files`]), and kept here by name.
 
 use std::ffi::OsString;
 use std::fs::{self, File};

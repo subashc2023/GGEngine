@@ -224,7 +224,7 @@ impl Lines {
                 "{name} changed during the drag, so the drag wasn't saved"
             ));
         }
-        fs::write(&self.path, &self.text)
+        gg_core::files::write_whole(&self.path, self.text.as_bytes())
             .map_err(|error| format!("Can't write {}: {error}", self.path.display()))?;
         self.saved.clone_from(&self.text);
         Ok(true)

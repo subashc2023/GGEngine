@@ -1,7 +1,7 @@
 //! Whole-file I/O: regular files read with a bound, and files written whole or not at all.
 //!
-//! A scene's file is read and written here. The engine's own files go through `dirs`, which keeps
-//! these by name.
+//! Scenes, sounds, and the art, ID files and manifests that tools change in place are written here,
+//! as each can be the only copy. gg-engine's `dirs` keeps these by name for the engine's own files.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -64,7 +64,7 @@ pub fn write_whole(path: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 /// The file a write replaces through any link. A read-only file fails on every OS.
-pub(crate) fn destination(path: &Path) -> io::Result<(PathBuf, Option<fs::Metadata>)> {
+pub fn destination(path: &Path) -> io::Result<(PathBuf, Option<fs::Metadata>)> {
     match fs::canonicalize(path) {
         Ok(target) => {
             let metadata = fs::metadata(&target)?;

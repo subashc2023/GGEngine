@@ -1,5 +1,5 @@
-//! The math, logging, profiling, errors, base64, turns on the GPU and its end that the other `gg-*` crates
-//! use.
+//! The math, logging, profiling, errors, base64, whole-file I/O, turns on the GPU and its end that the
+//! other `gg-*` crates use.
 //!
 //! It needs no other `gg-*` crate but gg-diag, whose codes and `About` its errors carry, and nothing
 //! GPU- or window-specific. So any crate can use it.
@@ -13,6 +13,7 @@ pub mod base64;
 /// The codes of gg-core's log events, and of the engine's events logged in builds without gg-api.
 pub mod codes;
 mod error;
+pub mod files;
 pub mod gpu_end;
 pub mod gpu_turn;
 pub mod log;

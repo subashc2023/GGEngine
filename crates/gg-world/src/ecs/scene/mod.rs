@@ -103,7 +103,7 @@ pub fn write_scene(path: &Path, text: &str) -> Result<()> {
     let _zone = gg_core::zone!();
     check_scene_save(path)?;
     check_size(path, text)?;
-    crate::files::write_whole(path, text.as_bytes()).map_err(|e| {
+    gg_core::files::write_whole(path, text.as_bytes()).map_err(|e| {
         let message = format!("can't save the scene to {}", path.display());
         Error::new(codes::SCENE_FILE, message).with_source(e)
     })
@@ -161,7 +161,7 @@ fn check_size(path: &Path, text: &str) -> Result<()> {
 pub fn read_scene(path: &Path) -> Result<String> {
     let _zone = gg_core::zone!();
     check_scene_save(path)?;
-    scene_text(path, crate::files::read_file(path, u64::MAX))
+    scene_text(path, gg_core::files::read_file(path, u64::MAX))
 }
 
 /// The text of the scene file at `path` from what reading its bytes gave, failing like

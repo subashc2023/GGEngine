@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use gg_api::{Failure, Packed, Sheet};
 
 use crate::codes;
-use crate::pixel::Picture;
+use crate::pixel::{self, Picture};
 
 /// A texel's side at the second mip, in pixels.
 const TEXEL: i64 = 2;
@@ -79,7 +79,8 @@ pub fn trim(sheet: &Path) -> Result<bool, Failure> {
     if text.len() as u64 > Sheet::MOST_BYTES {
         return Ok(false);
     }
-    describe(&description, &text)?;
+    // Before its maps, for a running game to read it as they change.
+    pixel::write(&description, text.as_bytes())?;
     for ((_, path, _), picture) in maps.iter().zip(&pictures) {
         picture.write(path)?;
     }
@@ -107,19 +108,12 @@ pub fn spread(picture: &Path) -> Result<Option<PathBuf>, Failure> {
         packed: None,
         ..described
     };
-    describe(&sheet.with_added_extension(Sheet::EXTENSION), &even.text())?;
+    let description = sheet.with_added_extension(Sheet::EXTENSION);
+    pixel::write(&description, even.text().as_bytes())?;
     for (picture, path) in &maps {
         picture.write(path)?;
     }
     Ok(Some(sheet))
-}
-
-/// Writes a sheet's description before its maps, for a running game to read it as they change.
-fn describe(path: &Path, text: &str) -> Result<(), Failure> {
-    std::fs::write(path, text).map_err(|error| {
-        let message = format!("{}: can't be written: {error}", path.display());
-        Failure::new(codes::PIXEL_WRITE, message)
-    })
 }
 
 /// A copy of the picture at `path` in `folder` for a program that knows no sheets: a trimmed sheet's

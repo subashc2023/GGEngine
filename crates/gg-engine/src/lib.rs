@@ -316,14 +316,15 @@ mod windows_wait;
 #[cfg(test)]
 mod world_tests;
 
+use gg_core::files;
 // gg-world's modules keep their paths at the root.
 #[doc(hidden)]
 pub use gg_world::jobs;
 #[cfg(test)]
 use gg_world::{allocations, test_support};
 use gg_world::{
-    asks, billboard, cell_state, environment, files, interpolation, light, models, name, owner,
-    placed, registry, rng, scene_change, sheet, skeleton, sky, tick, time_scale, tint, transform,
+    asks, billboard, cell_state, environment, interpolation, light, models, name, owner, placed,
+    registry, rng, scene_change, sheet, skeleton, sky, tick, time_scale, tint, transform,
 };
 use gg_world::{cut, cut_had};
 #[doc(inline)]

@@ -5,12 +5,12 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use gg_core::files::{create_beside, destination, flush, open_new};
 use gg_core::{Error, Result};
 use tracing::warn;
 
 use super::{check_scene_save, check_size, recovery_list, write_scene};
 use crate::codes;
-use crate::files::{create_beside, destination, flush, open_new};
 
 /// Saves a scene and its changed cells together.
 ///

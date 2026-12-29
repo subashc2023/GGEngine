@@ -618,15 +618,14 @@ impl Drawn {
     pub fn write(&self, sheet: &Path) -> Result<Vec<PathBuf>, Failure> {
         let [picture, described] =
             ["png", Sheet::EXTENSION].map(|extension| sheet.with_added_extension(extension));
-        let failed = |path: &Path, error: std::io::Error| {
-            let message = format!("{}: can't be written: {error}", path.display());
-            Failure::new(codes::PIXEL_WRITE, message)
-        };
         if let Some(folder) = sheet.parent() {
-            std::fs::create_dir_all(folder).map_err(|error| failed(folder, error))?;
+            std::fs::create_dir_all(folder).map_err(|error| {
+                let message = format!("{}: can't be written: {error}", folder.display());
+                Failure::new(codes::PIXEL_WRITE, message)
+            })?;
         }
         self.picture.write(&picture)?;
-        std::fs::write(&described, self.sheet.text()).map_err(|error| failed(&described, error))?;
+        crate::pixel::write(&described, self.sheet.text().as_bytes())?;
         crate::pixel::keep_exact(&picture)?;
         let id = Meta::path(&picture);
         Ok(vec![picture, described, id])

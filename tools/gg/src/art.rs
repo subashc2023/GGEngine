@@ -1040,16 +1040,7 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             sheet,
             pictures,
         } => {
-            // The passes take a finished sheet's pictures as its even grid.
-            let colors = sheet.iter().map(|sheet| sheet.with_added_extension("png"));
-            let mut spread = Vec::new();
-            for picture in colors.chain(pictures.iter().cloned()) {
-                spread.extend(trim::spread(&picture)?);
-            }
             let applied = pixel::apply(passes, sheet.as_deref(), pictures)?;
-            for sheet in &spread {
-                trim::trim(sheet)?;
-            }
             Ok(serde_json::to_value(applied).expect("serializes"))
         }
     }
@@ -2751,6 +2742,17 @@ mod tests {
         };
         art(&pixel).expect("passes");
         assert_eq!((sheet(), picture()), was);
+
+        // Passes that fail, as at another picture, leave it as it was.
+        let failing = Art::Pixel {
+            passes: Passes::default(),
+            sheet: None,
+            pictures: vec![place.asset("dots.png"), place.asset("typo.png")],
+        };
+        let bytes = || ["png", "sheet"].map(|it| std::fs::read(place.asset(&format!("dots.{it}"))));
+        let held = bytes().map(Result::unwrap);
+        art(&failing).expect_err("no such picture");
+        assert!(bytes().map(Result::unwrap) == held, "{:?}", sheet().packed);
         std::fs::remove_dir_all(&place.project).unwrap();
     }
 

@@ -16,7 +16,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
 use gg_api::Failure;
@@ -25,7 +24,7 @@ use gg_api::asset::{AssetId, Meta};
 use gg_core::math::{linear_to_srgb, srgb_to_linear};
 use serde::{Deserialize, Serialize};
 
-use crate::codes;
+use crate::{codes, trim};
 
 /// A picture: rows of sRGB-encoded RGBA8, top first, alpha not multiplied in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +86,7 @@ impl Picture {
         crate::trim::evened(path, Self { size, pixels })
     }
 
-    /// Writes it as a PNG at `path`.
+    /// Writes it as a PNG at `path`, whole or not at all.
     ///
     /// # Errors
     ///
@@ -96,8 +95,8 @@ impl Picture {
         let failed = |problem: String| {
             Failure::new(codes::PIXEL_WRITE, format!("{}: {problem}", path.display()))
         };
-        let file = File::create(path).map_err(|error| failed(format!("can't be made: {error}")))?;
-        let mut encoder = png::Encoder::new(BufWriter::new(file), self.size[0], self.size[1]);
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, self.size[0], self.size[1]);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder
@@ -106,12 +105,25 @@ impl Picture {
         writer
             .write_image_data(&self.pixels)
             .and_then(|()| writer.finish())
-            .map_err(|error| failed(error.to_string()))
+            .map_err(|error| failed(error.to_string()))?;
+        write(path, &bytes)
     }
 
     fn texels(&self) -> impl Iterator<Item = &[u8; 4]> {
         self.pixels.as_chunks::<4>().0.iter()
     }
+}
+
+/// Writes `data` to `path` whole or not at all, because it can replace the only copy.
+///
+/// # Errors
+///
+/// - `pixel.write`: it can't be written.
+pub(crate) fn write(path: &Path, data: &[u8]) -> Result<(), Failure> {
+    gg_core::files::write_whole(path, data).map_err(|error| {
+        let message = format!("{}: can't be written: {error}", path.display());
+        Failure::new(codes::PIXEL_WRITE, message)
+    })
 }
 
 /// Sets every alpha to 255 at or above `cut`, else 0.
@@ -485,6 +497,14 @@ fn cubed(value: f32) -> f32 {
 /// - `asset.bad_meta`: the ID file there doesn't read.
 /// - `pixel.write`: it can't be written.
 pub fn keep_exact(path: &Path) -> Result<bool, Failure> {
+    match exact(path)? {
+        Some(text) => write(&Meta::path(path), text.as_bytes()).map(|()| true),
+        None => Ok(false),
+    }
+}
+
+/// What [`keep_exact`] writes as `path`'s ID file, or `None` if it says `exact` already.
+fn exact(path: &Path) -> Result<Option<String>, Failure> {
     let file = Meta::path(path);
     let meta = match fs::read_to_string(&file) {
         Ok(text) => {
@@ -495,7 +515,7 @@ pub fn keep_exact(path: &Path) -> Result<bool, Failure> {
                 )
             })?;
             if meta.exact {
-                return Ok(false);
+                return Ok(None);
             }
             Meta {
                 exact: true,
@@ -511,11 +531,7 @@ pub fn keep_exact(path: &Path) -> Result<bool, Failure> {
             return Err(Failure::new(gg_api::codes::ASSET_BAD_META, message));
         }
     };
-    fs::write(&file, meta.text()).map_err(|error| {
-        let message = format!("{}: can't be written: {error}", file.display());
-        Failure::new(codes::PIXEL_WRITE, message)
-    })?;
-    Ok(true)
+    Ok(Some(meta.text()))
 }
 
 /// Which passes to run, as a recipe's `pixel` stage and `gg art pixel` give them.
@@ -609,6 +625,9 @@ pub struct Applied {
 ///   and tint maps take hard alpha of their own.
 /// - A sheet of hard alpha is pixel art: its description says `crisp`.
 /// - One palette is fitted to the sheet's color map and `pictures` together.
+/// - A [trimmed](trim) sheet is passed over as its even grid, then trimmed again.
+///
+/// Every file is read before any is written, so what fails to read changes nothing.
 ///
 /// # Errors
 ///
@@ -637,6 +656,8 @@ pub fn apply(
         if passes.alpha.is_some() && !read.crisp {
             let crisp = Sheet {
                 crisp: true,
+                // It's spread by when this is written.
+                packed: None,
                 ..read.clone()
             };
             described = Some((description, crisp));
@@ -676,6 +697,14 @@ pub fn apply(
     for path in pictures {
         colors.push((path.clone(), Picture::read(path)?));
     }
+    let paths = colors.iter().chain(&shared).chain(&own);
+    let paths: Vec<PathBuf> = paths.map(|(path, _)| path.clone()).collect();
+    let mut ids = Vec::new();
+    if passes.exact {
+        for path in &paths {
+            ids.push((Meta::path(path), exact(path)?));
+        }
+    }
     let mut applied = Applied::default();
     if let Some(cut) = passes.alpha {
         for (_, picture) in colors.iter_mut().chain(&mut own) {
@@ -705,25 +734,35 @@ pub fn apply(
     if let (Some(count), Some(at)) = (passes.normals, normals) {
         applied.normals = posterize_normals(&mut [&mut shared[at].1], count as usize);
     }
-    for (path, picture) in colors.iter().chain(&shared).chain(&own) {
-        picture.write(path)?;
-        applied.written.push(path.clone());
-    }
-    if let Some((path, sheet)) = described {
-        fs::write(&path, sheet.text()).map_err(|error| {
-            let message = format!("{}: can't be written: {error}", path.display());
-            Failure::new(codes::PIXEL_WRITE, message)
-        })?;
-        applied.written.push(path);
-    }
-    if passes.exact {
-        let pictures: Vec<PathBuf> = applied.written.clone();
-        let drawn = |path: &PathBuf| path.extension().is_some_and(|extension| extension == "png");
-        for path in pictures.into_iter().filter(drawn) {
-            keep_exact(&path)?;
-            applied.written.push(Meta::path(&path));
+    let mut spread = Vec::new();
+    let mut save = || {
+        for path in &paths {
+            spread.extend(trim::spread(path)?);
         }
-    }
+        for (path, picture) in colors.iter().chain(&shared).chain(&own) {
+            picture.write(path)?;
+        }
+        if let Some((path, sheet)) = &described {
+            write(path, sheet.text().as_bytes())?;
+        }
+        for (path, text) in &ids {
+            if let Some(text) = text {
+                write(path, text.as_bytes())?;
+            }
+        }
+        Ok(())
+    };
+    let saved = save();
+    // One left even would differ from what its recipe wrote.
+    let trimmed = spread
+        .iter()
+        .try_for_each(|sheet| trim::trim(sheet).map(drop));
+    saved.and(trimmed)?;
+    applied.written = paths;
+    applied.written.extend(described.map(|(path, _)| path));
+    applied
+        .written
+        .extend(ids.into_iter().map(|(path, _)| path));
     Ok(applied)
 }
 
@@ -977,6 +1016,34 @@ mod tests {
             (kept.id, kept.exact, kept.unknown),
             (meta.id, true, mipmaps)
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A picture that can't be written, and passes that fail, leave the pictures there as they were.
+    #[test]
+    fn what_fails_changes_no_picture() {
+        let dir = std::env::temp_dir().join(format!("gg-art-whole-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("a folder");
+        let paths = ["a.png", "b.png"].map(|name| dir.join(name));
+        for path in &paths {
+            let soft = picture([2, 1], &[[1, 2, 3, 40], [250, 251, 252, 200]]);
+            soft.write(path).expect("written");
+        }
+        let bytes = || paths.each_ref().map(|path| fs::read(path).expect("there"));
+        let was = bytes();
+        // Too few pixels for its size.
+        let short = picture([2, 2], &[[1, 2, 3, 4]]);
+        assert_eq!(
+            short.write(&paths[0]).expect_err("short").code,
+            codes::PIXEL_WRITE.as_str()
+        );
+        assert!(bytes() == was, "the picture is cut short");
+        assert_eq!(fs::read_dir(&dir).expect("listed").count(), 2);
+
+        fs::write(Meta::path(&paths[1]), "<<<<<<< ours").expect("a merge's conflict");
+        let failure = apply(&Passes::default(), None, &paths).expect_err("no ID to keep");
+        assert_eq!(failure.code, gg_api::codes::ASSET_BAD_META.as_str());
+        assert!(bytes() == was, "the pictures have changed");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -833,7 +833,7 @@ fn join(manifest: &Path, name: &str) -> Result<(), Failure> {
         return Err(failed(message));
     };
     if joined != text {
-        fs::write(manifest, joined)
+        gg_core::files::write_whole(manifest, joined.as_bytes())
             .map_err(|error| failed(format!("can't write {}: {error}", manifest.display())))?;
     }
     Ok(())

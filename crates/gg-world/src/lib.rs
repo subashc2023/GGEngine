@@ -34,7 +34,6 @@ pub mod cell_state;
 pub mod codes;
 pub mod ecs;
 pub mod environment;
-pub mod files;
 pub mod interpolation;
 #[doc(hidden)]
 pub mod jobs;
