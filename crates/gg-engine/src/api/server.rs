@@ -1678,7 +1678,7 @@ impl Api {
     /// written then ([`restart_due`](Self::restart_due)).
     fn restart(
         &mut self,
-        cx: &Context,
+        cx: &mut Context,
         stack: &mut Stack,
         stepper: &Stepper,
         table: subsecond::JumpTable,
@@ -2293,7 +2293,7 @@ fn unticked(cx: &Context, stepper: &Stepper) -> Option<Failure> {
 ///
 /// It goes to `path`, which the engine `named` if no path was given, and answers `reply` if any.
 fn taken(
-    cx: &Context,
+    cx: &mut Context,
     stack: &mut Stack,
     stepper: &Stepper,
     path: PathBuf,
@@ -2301,6 +2301,7 @@ fn taken(
     reply: Option<Reply>,
     through: u64,
 ) -> Taken {
+    let unsaved_edits = scene_files::unsaved_edits(cx, stepper.ticks);
     // What the layers queued for the world as edited's next tick. For a stopped run, that is the
     // layers' own queue.
     let (run, queued) = match &cx.dev.edited {
@@ -2349,6 +2350,7 @@ fn taken(
         through,
         path,
         unsaved: None,
+        unsaved_edits,
         named,
         layers: stack.names().to_vec(),
         reply,
@@ -2438,7 +2440,7 @@ mod rewind_snapshot_tests {
         // Hold a snapshot copy alive while stepping the next 4 ticks.
         let stepper = Stepper::default();
         let snapshot = taken(
-            &cx,
+            &mut cx,
             &mut stack,
             &stepper,
             PathBuf::from("test.snapshot"),
@@ -2467,7 +2469,7 @@ mod rewind_snapshot_tests {
         let edited = cx.dev.edited.as_mut().expect("edited world held");
         assert!(!crate::rewind::step_rewind(&mut edited.world));
         let snapshot = taken(
-            &cx,
+            &mut cx,
             &mut stack,
             &stepper,
             PathBuf::from("held.snapshot"),

@@ -143,9 +143,10 @@ can't match safely, including those whose parameters may refer to changed textur
 whatever its status; as a game that never served the API ends; and, with restarts off
 (`--snapshot 0`, or `--record`, `--replay` or `--no-api` in ARGS), as the game ends at all. While it
 waits with no game, as after a failed build, `gg quit` ends it (`quit`), and it keeps unsaved edits
-in a separate snapshot (`kept`). A killed run leaves its last snapshot. If its scene was edited, the
-next run keeps it in place of the one a killed run left before. A run given no `--restore` lists
-every snapshot kept (`recoverable`), newest first. `-- --restore PATH` takes just that one.
+in a separate snapshot (`kept`). A killed run leaves its last snapshot. If that holds unsaved
+edits, the next run keeps it in place of the one a killed run left before. A run given no
+`--restore` lists every snapshot kept (`recoverable`), newest first. `-- --restore PATH` takes just
+that one.
 
 On macOS, gg builds both patchable executables and patches itself; elsewhere, or with
 `GG_DX_PATCHES=1`, patches need dx (Dioxus's tool) on the PATH, of the root Cargo.toml's `subsecond`

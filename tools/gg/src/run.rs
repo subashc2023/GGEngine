@@ -292,8 +292,7 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
         let _ = fs::create_dir_all(&snapshots);
     }
     remove_leftovers(&exe, pid);
-    keep_left(&snapshots, run);
-    let mut restoring = None;
+    let mut restoring = keep_left(&snapshots, run);
     for (at, path) in recoveries(&snapshots, &run.package) {
         if run.given("--restore") {
             if run.restores(&path) {
@@ -1860,13 +1859,14 @@ fn move_aside_in(exe: &Path, pid: u32) -> io::Result<()> {
 /// such as a killed run, for [`recoveries`] to list. Removes the other snapshots left.
 ///
 /// They take the place of those kept so before, so they don't pile up. No snapshot is another run's
-/// to start from, because no other run holds the lock. What `run` restores from stays where it is.
+/// to start from, because no other run holds the lock. One that `run` restores from stays where it
+/// is, and is returned.
 ///
 /// Warns `gg.recovery` if they can't be kept, and leaves them for the next run.
-fn keep_left(dir: &Path, run: &Run) {
+fn keep_left(dir: &Path, run: &Run) -> Option<PathBuf> {
     let package = &run.package;
     let prefix = format!("{package}-");
-    let mut edited = Vec::new();
+    let (mut edited, mut restoring) = (Vec::new(), None);
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let (name, path) = (entry.file_name(), entry.path());
         let Some(rest) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
@@ -1879,13 +1879,17 @@ fn keep_left(dir: &Path, run: &Run) {
         let peer = theirs.and_then(|theirs| {
             (0..2).find(|&peer| dir.join(snapshot_name(package, theirs, peer)) == path)
         });
-        let Some(peer) = peer.filter(|_| !run.restores(&path)) else {
+        let Some(peer) = peer else {
             continue;
         };
+        if run.restores(&path) {
+            restoring = Some(path);
+            continue;
+        }
         let Ok(file) = fs::read(&path) else {
             continue;
         };
-        if holds_edits(&file) == Some(true) {
+        if whole(&file) && holds_edits(&file) != Some(false) {
             let written = entry.metadata().and_then(|meta| meta.modified()).ok();
             // A joiner's snapshot lacks the undo history that its host's has.
             edited.push((peer == 0, written, path));
@@ -1895,7 +1899,7 @@ fn keep_left(dir: &Path, run: &Run) {
     }
     edited.sort_unstable();
     let Some((.., newest)) = edited.pop() else {
-        return;
+        return restoring;
     };
     let left = dir.join(format!("{package}.left.recovery"));
     let kept = if run.restores(&left) {
@@ -1906,40 +1910,30 @@ fn keep_left(dir: &Path, run: &Run) {
     if let Err(error) = kept {
         let message = format!("can't keep the edits an earlier run left for recovery: {error}");
         crate::warn(codes::GG_RECOVERY, &message, &newest);
-        return;
+        return restoring;
     }
     for (.., older) in edited {
         ops::remove_if_present(&older);
     }
+    restoring
 }
 
-/// Whether the snapshot `file` may hold edits that its scenes' files lack. `None` if it isn't a
-/// whole snapshot, which no game restores.
-///
-/// An edit marks its scene's `open` line until a save. The last such line is the world's as edited,
-/// after a playing copy's. A scene that the game left with edits has a `kept` line, which doesn't
-/// say whether it was saved since.
+/// Whether `file` is a snapshot not cut short. No game restores another.
+fn whole(file: &[u8]) -> bool {
+    file.starts_with(b"gg-snapshot ") && file.ends_with(b"\nend\n")
+}
+
+/// Whether the snapshot `file` holds edits that its scenes' files lack, as its `unsaved` line says.
+/// `None` if it has no such line, like an older engine's.
 fn holds_edits(file: &[u8]) -> Option<bool> {
-    if !file.starts_with(b"gg-snapshot ") || !file.ends_with(b"\nend\n") {
-        return None;
+    // The line comes before the first world, whose bytes may read as one.
+    let mut lines = file.split(|&byte| byte == b'\n');
+    let line = lines.find(|line| line.starts_with(b"unsaved ") || line.starts_with(b"world "))?;
+    match line {
+        b"unsaved true" => Some(true),
+        b"unsaved false" => Some(false),
+        _ => None,
     }
-    let (mut rest, mut edited) = (file, false);
-    while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
-        let line = std::str::from_utf8(&rest[..end]).ok()?;
-        rest = &rest[end + 1..];
-        if line.starts_with("kept ") {
-            return Some(true);
-        }
-        if line.starts_with("open ") {
-            edited = line.ends_with(", Bool(true)])");
-        }
-        // A world's bytes and a line break follow its line. They may hold what reads as lines.
-        if let Some(counts) = line.strip_prefix("world ") {
-            let bytes: usize = counts.split(' ').next()?.parse().ok()?;
-            rest = rest.get(bytes.checked_add(1)?..)?;
-        }
-    }
-    Some(edited)
 }
 
 /// Copies executable `exe` to `to`, trying again for [`COPYING`] while it fails.
@@ -2171,7 +2165,7 @@ pub(crate) fn written_since(path: &Path, since: SystemTime) -> Option<Snapshotte
         return None;
     }
     let file = fs::read(path).ok()?;
-    if !file.starts_with(b"gg-snapshot ") || !file.ends_with(b"\nend\n") {
+    if !whole(&file) {
         return None;
     }
     let (mut ticks, mut rows, mut counted) = (None, 0, None);
@@ -2999,22 +2993,17 @@ mod tests {
     #[test]
     fn a_run_offers_the_newest_edits_that_others_left() {
         let dir = TempDir::new("snapshots-left");
-        let left = |name: &str, ticks: u64, edits: &str| {
-            let kept = if edits == "kept" { "kept {}\n" } else { "" };
-            let edited = if edits == "open" { ", Bool(true)" } else { "" };
-            // The playing copy's scene stays marked after a save. Its world's bytes may read as a
-            // line that says so.
-            let copy = "open List([None, List([]), Bool(true)])\n";
+        let left = |name: &str, ticks: u64, unsaved: &str| {
             let text = format!(
-                "gg-snapshot 3\napp Sandbox\nticks {ticks}\n{kept}{copy}world 1 1\n\x01\n\
-                 edited 9 0 0\nopen List([None, List([]){edited}])\nworld {} 1\n{copy}\nend\n",
-                copy.len()
+                "gg-snapshot 3\napp Sandbox\nticks {ticks}\n{unsaved}kept {{}}\n\
+                 world 13 1\nunsaved false\nend\n"
             );
             dir.write(name, &text);
             let file = fs::File::options().write(true).open(dir.0.join(name));
             let at = SystemTime::UNIX_EPOCH + Duration::from_secs(ticks);
             file.and_then(|file| file.set_modified(at)).expect("dated");
         };
+        let (edited, saved) = ("unsaved true\n", "unsaved false\n");
         let offered = || -> Vec<String> {
             let texts = recoveries(&dir.0, "sandbox").into_iter();
             let texts = texts.map(|(_, path)| fs::read_to_string(path).expect("offered"));
@@ -3026,11 +3015,11 @@ mod tests {
         dir.write("foxball-7.snapshot", "another game");
         dir.write("sandbox-7.snapshot.tmp", "partial");
         dir.write("sandbox-notes.txt", "notes");
-        left("sandbox-7.snapshot", 10, "open");
-        left("sandbox-42.snapshot", 20, "open");
+        left("sandbox-7.snapshot", 10, edited);
+        left("sandbox-42.snapshot", 20, edited);
         // A joiner's snapshot lacks its host's undo history.
-        left("sandbox-42-1.snapshot", 21, "open");
-        left("sandbox-50.snapshot", 30, "none");
+        left("sandbox-42-1.snapshot", 21, edited);
+        left("sandbox-50.snapshot", 30, saved);
         dir.write("sandbox-51.snapshot", "gg-snapshot 3\ncut short");
         keep_left(&dir.0, &run(&[], 5));
         assert_eq!(offered(), ["ticks 20"]);
@@ -3045,20 +3034,23 @@ mod tests {
             assert!(exists(other), "{other}");
         }
 
-        left("sandbox-60.snapshot", 40, "none");
+        left("sandbox-60.snapshot", 40, saved);
         keep_left(&dir.0, &run(&[], 5));
         assert_eq!(offered(), ["ticks 20"], "no edits take no edits' place");
-        left("sandbox-61.snapshot", 50, "kept");
+        // An older engine's doesn't say, so it's kept.
+        left("sandbox-61.snapshot", 50, "");
         keep_left(&dir.0, &run(&[], 5));
         assert_eq!(offered(), ["ticks 50"], "they don't pile up");
 
         let chosen = recoveries(&dir.0, "sandbox").remove(0).1;
         let restore = |path: &Path| run(&["--restore", path.to_str().expect("UTF-8")], 5);
-        left("sandbox-62.snapshot", 60, "open");
-        keep_left(&dir.0, &restore(&chosen));
+        left("sandbox-62.snapshot", 60, edited);
+        assert_eq!(keep_left(&dir.0, &restore(&chosen)), None);
         assert_eq!(offered(), ["ticks 60", "ticks 50"]);
-        left("sandbox-63.snapshot", 70, "open");
-        keep_left(&dir.0, &restore(&dir.0.join("sandbox-63.snapshot")));
+        left("sandbox-63.snapshot", 70, edited);
+        // The run's clean end removes the one returned, once its edits are saved.
+        let named = dir.0.join("sandbox-63.snapshot");
+        assert_eq!(keep_left(&dir.0, &restore(&named)), Some(named));
         assert!(exists("sandbox-63.snapshot"));
     }
 
@@ -3069,20 +3061,24 @@ mod tests {
         let dir = TempDir::new("quit-waiting");
         let plain = run(&[], 5);
         let mut waiting = embedded(&plain, &dir.0);
-        latest(&mut waiting, "edits", None);
+        // A save of the scene's file from outside cleared the scene's mark, and left the edits.
+        let file = |unsaved: bool| {
+            let open = "open List([None, List([])])";
+            format!("gg-snapshot 3\nunsaved {unsaved}\n{open}\nworld 1 0\n\x01\nend\n")
+        };
+        latest(&mut waiting, &file(true), None);
         waiting.quit_waiting().expect("kept");
         assert!(!waiting.peers[0].snapshot.exists());
         let kept = recoveries(&dir.0, "sandbox");
         assert_eq!(kept.len(), 1);
         let path = &kept[0].1;
-        assert_eq!(fs::read_to_string(path).unwrap(), "edits");
+        assert_eq!(fs::read_to_string(path).unwrap(), file(true));
         let given = run(&["--restore", path.to_str().unwrap()], 5);
         embedded(&given, &dir.0).quit_waiting().expect("ended");
         assert!(path.exists());
 
         let mut waiting = embedded(&plain, &dir.0);
-        let unedited = "gg-snapshot 3\nopen List([None, List([])])\nworld 1 0\n\x01\nend\n";
-        latest(&mut waiting, unedited, None);
+        latest(&mut waiting, &file(false), None);
         waiting.quit_waiting().expect("ended");
         assert_eq!(recoveries(&dir.0, "sandbox").len(), 1, "it had no edits");
     }

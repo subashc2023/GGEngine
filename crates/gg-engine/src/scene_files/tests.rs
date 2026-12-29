@@ -1250,6 +1250,33 @@ fn snapshot_file(cx: &Context) -> Vec<u8> {
     snapshot::write_paused(&of, &run, playback, "Tested", &[], 3).expect("written")
 }
 
+/// Edits stay unsaved after a save of their scene's file from outside, which clears its mark, until
+/// a save writes them. What the game changed alone is no edit.
+#[test]
+fn edits_that_a_save_from_outside_lacks_stay_unsaved() {
+    let dir = Scratch::new("scene-files-unsaved-edits");
+    let (mut cx, mut stack, main) = playing(&dir);
+    let game = cx.dev.edited.as_mut().expect("a copy plays");
+    let entity = game.world.entity(main).expect("alive");
+    let at = game.world.get_mut::<Transform>(entity).expect("placed");
+    at.translation.y = 3.0;
+    cx.scene.scenes.changed();
+    assert!(unsaved(&mut cx, 0) && !unsaved_edits(&mut cx, 0));
+    apply(&mut cx, &mut stack, "gg", vec![set_x(main, 5.0)]);
+    assert!(unsaved_edits(&mut cx, 0));
+    let path = dir.0.join("scenes/main.ron");
+    let mut outside = load_transforms(&fs::read_to_string(&path).expect("read"));
+    let more = outside.spawn(Transform::IDENTITY);
+    let more = [outside.entity(main).expect("alive"), more];
+    save(&path, &outside.save_scene(&more).expect("saved"), 2);
+    look_now(&mut cx, &mut stack);
+    let edited = cx.dev.edited.as_ref().expect("a copy plays");
+    assert_eq!((edited.open.edited, x(&edited.world, main)), (false, 5.0));
+    assert!(unsaved_edits(&mut cx, 0));
+    open_scene::save(&mut cx, None, false).expect("saved");
+    assert!(!unsaved_edits(&mut cx, 0));
+}
+
 /// A restart from a snapshot keeps the scenes edited in play, unsaved, and undoes their edits in
 /// both worlds.
 #[test]

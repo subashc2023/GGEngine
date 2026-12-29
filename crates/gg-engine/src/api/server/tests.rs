@@ -3157,7 +3157,8 @@ fn a_client_saves_opens_and_empties_the_open_scene() {
 /// A client's edits of a level that the playing game went on to are kept as the level's.
 ///
 /// Every answer says so: the edit's, a guarded one's, an undo's, `explain`'s, and the status's as
-/// the game plays, once it stops, and once the level is saved and opened.
+/// the game plays, once it stops, and once the level is saved and opened. A snapshot's `unsaved`
+/// line says whether they're saved.
 #[test]
 fn a_client_edits_the_level_a_game_went_on_to() {
     let (mut api, session) = started("Api Level");
@@ -3176,6 +3177,14 @@ fn a_client_edits_the_level_a_game_went_on_to() {
     cx.world_mut().change_scene("scenes/level.ron");
     cx.change_asked_scene();
     cx.confirm_scene();
+    let snapshot = dir.0.join("level.snapshot");
+    let holds_edits = move |client: &mut Client| {
+        let taken = client.call("snapshot", json!({"path": snapshot}));
+        taken.expect("a snapshot");
+        let file = fs::read(&snapshot).expect("read");
+        let line = file.split(|&byte| byte == b'\n').nth(6).expect("a line");
+        String::from_utf8(line.to_owned()).expect("UTF-8")
+    };
     let client = move |mut client: Client| {
         let level = Some("scenes/level.ron".to_owned());
         let playing: Status = client.call_as("status", ()).expect("a status");
@@ -3228,10 +3237,12 @@ fn a_client_edits_the_level_a_game_went_on_to() {
             (&main, false, &None)
         );
         assert_eq!(stopped.also_unsaved, ["scenes/level.ron"]);
+        assert_eq!(holds_edits(&mut client), "unsaved true");
         let saved: Status = client
             .call_as("scene", json!({"action": "save"}))
             .expect("saved");
         assert!(saved.scene == main && saved.also_unsaved.is_empty());
+        assert_eq!(holds_edits(&mut client), "unsaved false");
         let open = json!({"action": "open", "path": "scenes/level.ron"});
         let opened: Status = client.call_as("scene", open).expect("opened");
         assert_eq!((opened.scene, opened.unsaved), (level, false));

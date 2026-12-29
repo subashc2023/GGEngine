@@ -5,6 +5,9 @@
 //!
 //! - the app, the engine and build, and the layers from the bottom up;
 //! - the ticks run, and the world's hash;
+//! - `unsaved` and whether its scenes hold edits that their files lack, for `gg run`, which keeps
+//!   such a file for recovery. A restore doesn't read it. The world a host or a server sends has
+//!   no such line;
 //! - each named type's shape: a digest of its fields' and variants' names and types, in order. The
 //!   hash digests values by these shapes. A restore checks the hash only where all the shapes
 //!   match. So a reordered enum's variants, which come back by name, don't warn;
@@ -79,6 +82,7 @@
 //! layers Sandbox PerfPanel Inspector
 //! ticks 1234
 //! hash 58183b6352a09a44 fb695ce29daa8479
+//! unsaved false
 //! shape Transform 3c1f9a07d2e85b64
 //! asset engine shader 1 text
 //! asset texture 1 2 2 assets/checkerboard.png
@@ -208,6 +212,9 @@ pub(crate) fn write(of: &Of, run: &Run, app: &str, layers: &[&str], ticks: u64) 
 pub(crate) struct Playback<'a> {
     pub(crate) paused: bool,
     pub(crate) queued: &'a [(&'a str, Vec<Value>)],
+    /// Whether the scenes hold edits that their files lack.
+    #[cfg(feature = "dev")]
+    pub(crate) unsaved: Option<bool>,
     #[cfg(feature = "dev")]
     pub(crate) history: Option<&'a History>,
     #[cfg(feature = "dev")]
@@ -260,6 +267,10 @@ pub(crate) fn write_paused(
     writeln!(out, "layers {}", layers.join(" ")).expect(written);
     writeln!(out, "ticks {ticks}").expect(written);
     writeln!(out, "hash {}", world.hash_seen(seen)).expect(written);
+    #[cfg(feature = "dev")]
+    if let Some(unsaved) = playback.unsaved {
+        writeln!(out, "unsaved {unsaved}").expect(written);
+    }
     #[cfg(feature = "dev")]
     let present_shapes = {
         let mut present = shapes_for(world.types(), world.present_type_indices(seen));
@@ -1023,7 +1034,9 @@ impl Snapshot {
         let hash = field(5, "hash")?;
         let hash =
             world_hash(hash).ok_or_else(|| refused(format!("`{hash}` isn't a world's hash")))?;
-        let mut world = 6;
+        // `gg run`'s alone. A file written before the line has none.
+        let unsaved = (lines.get(6)).is_some_and(|line| line.starts_with("unsaved "));
+        let mut world = 6 + usize::from(unsaved);
         let mut shapes = Vec::new();
         while let Some(shape) = lines
             .get(world)
@@ -1325,7 +1338,7 @@ impl Snapshot {
     /// Its world loads within [`Budget::another_run`]. Before it indexes the lines, it refuses
     /// what this build never sends, and more lines than one sends:
     ///
-    /// - `snapshot.format` for version 2, and for a `history`, `kept`, `prefab`, `queued`,
+    /// - `snapshot.format` for version 2, and for an `unsaved`, `history`, `kept`, `prefab`, `queued`,
     ///   `stopped`, `edited` or `paused` line;
     /// - `snapshot.too_large` for more than [`MOST_LINES`] lines, before they're indexed.
     ///
@@ -1348,7 +1361,14 @@ impl Snapshot {
             let word = line.split_once(' ').map_or(line, |(word, _)| word);
             if matches!(
                 word,
-                "history" | "kept" | "prefab" | "queued" | "stopped" | "edited" | "paused"
+                "unsaved"
+                    | "history"
+                    | "kept"
+                    | "prefab"
+                    | "queued"
+                    | "stopped"
+                    | "edited"
+                    | "paused"
             ) {
                 let what = format!("line {number}: no run sends another a `{word}` line");
                 return Err(refused(codes::SNAPSHOT_FORMAT, what));
@@ -2475,6 +2495,18 @@ mod tests {
                 &Run::Playing,
                 Playback {
                     queued: &queued,
+                    ..Playback::default()
+                },
+                "Tested",
+                &[],
+                5,
+            )
+            .expect("written"),
+            super::write_paused(
+                &of,
+                &Run::Playing,
+                Playback {
+                    unsaved: Some(false),
                     ..Playback::default()
                 },
                 "Tested",

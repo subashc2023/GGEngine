@@ -2310,6 +2310,31 @@ mod open_scene {
         unsaved.collect()
     }
 
+    /// Whether a scene holds edits of its authors' that its file lacks, the open scene or a kept one.
+    ///
+    /// Ticks and the layers' attach leave a scene [`unsaved`] too, but make no edits.
+    pub(crate) fn unsaved_edits(cx: &mut Context, ticks: u64) -> bool {
+        (authored(cx) && unsaved(cx, ticks)) || !kept_unsaved(cx).is_empty()
+    }
+
+    /// Whether authors edited the open scene, in the world as edited, saved since or not.
+    ///
+    /// A save of its file clears the scene's mark, and leaves the edits that the file lacks, undone
+    /// ones too. The authors' logs have those.
+    fn authored(cx: &Context) -> bool {
+        let authors = match &cx.dev.edited {
+            Some(edited) => &edited.authors,
+            None => &cx.scene.authors,
+        };
+        let (world, _, open) = as_edited(cx);
+        let mut logs = authors.logs(world);
+        open.edited
+            || logs.any(|(name, log)| {
+                open.author.as_deref() != Some(name)
+                    && (log.undoable().is_some() || log.redoable().is_some())
+            })
+    }
+
     /// Scene `scene`'s text as its authors edited it, while a copy plays, if they did since it was
     /// saved.
     ///
@@ -2318,14 +2343,8 @@ mod open_scene {
     pub(crate) fn text_as_edited(cx: &mut Context, scene: &str) -> Option<String> {
         let edited = cx.dev.edited.as_ref()?;
         let text = if edited.open.author.as_deref() == Some(scene) {
-            // A save of its file clears the flag, and leaves the edits that the file lacks, undone
-            // ones too. What the layers' attach changed isn't an edit, and goes as it does in a
-            // shipped game.
-            let mut logs = edited.authors.logs(&edited.world);
-            let logged = logs.any(|(name, log)| {
-                name != scene && (log.undoable().is_some() || log.redoable().is_some())
-            });
-            if !edited.open.edited && !logged {
+            // What the layers' attach changed isn't an edit, and goes as it does in a shipped game.
+            if !authored(cx) {
                 return None;
             }
             let (world, files, open) = as_edited(cx);
@@ -2973,6 +2992,7 @@ mod open_scene {
 pub(crate) use open_scene::{
     SaveTo, check_open, check_unsaved, edited_file, in_scenes_folders, kept_unsaved, new,
     no_project, open, owned, resolve, save, text_as_edited, title, unsaved, unsaved_cells,
+    unsaved_edits,
 };
 
 #[cfg(all(test, feature = "dev"))]

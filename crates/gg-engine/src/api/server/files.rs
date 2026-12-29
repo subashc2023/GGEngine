@@ -62,6 +62,8 @@ pub(super) struct Taken {
     pub(super) path: PathBuf,
     /// The scene's unsaved edits, checked only for a snapshot that quits.
     pub(super) unsaved: Option<bool>,
+    /// Whether the scenes hold edits that their files lack ([`crate::scene_files::unsaved_edits`]).
+    pub(super) unsaved_edits: bool,
     /// Whether the engine named the path (none given). If so, the directory is pruned.
     pub(super) named: bool,
     /// The layers' names, bottom up, which a snapshot records.
@@ -449,6 +451,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
         through,
         path,
         unsaved,
+        unsaved_edits,
         named,
         layers,
         reply,
@@ -470,6 +473,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
         let playback = snapshot::Playback {
             paused,
             queued: &queued,
+            unsaved: Some(unsaved_edits),
             history: history.as_ref(),
             kept: &kept,
             edited_cached: &edited_cached,
