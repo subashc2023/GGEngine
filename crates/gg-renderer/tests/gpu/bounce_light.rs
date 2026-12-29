@@ -546,6 +546,45 @@ fn follows_dimmed_lamps(
     lights
 }
 
+/// The box's walls have no thickness, and probes stand just outside them. Along the red wall's joint with the
+/// ceiling, over a cell and a half of theirs, the ceiling 1.5 mm from the wall is as light as 15 mm from it,
+/// within a tenth. When those probes lit it too, their dark showed in a border that went in and out once a
+/// probe.
+fn joints_take_no_light_from_outside(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    viewport: Viewport,
+    draws: &Draws,
+    light: BounceLight,
+) {
+    const FOV: f32 = 25.0;
+    let eye = Vec3::new(0.42, 0.40, 0.33);
+    let viewpoint = look_at(eye, Vec3::new(0.55, 0.5488, 0.33), FOV, 0.01);
+    let view = (viewport, viewpoint, draws);
+    let shows = Some(ViewMode::Shading(Channel::BounceLight));
+    let shown = render_bounce_frames(renderer, stores, view, light, shows, 1.0, 1);
+    let [width, height] = viewport.size.map(|side| side as f32);
+    let ceiling = |off: f32, z: f32| {
+        let place = Vec3::new(0.556 - off, 0.5488, z);
+        let seen = viewpoint.rotation.inverse() * (place - eye);
+        let across = 0.5 * height / math::libm::tanf(0.5 * math::to_radians(FOV)) / -seen.z;
+        let [x, y] = [
+            0.5 * width + seen.x * across,
+            0.5 * height - seen.y * across,
+        ];
+        luminance(shown[y as usize * width as usize + x as usize])
+    };
+    let shares: Vec<f32> = (0..=30)
+        .map(|i| 0.285 + 0.003 * i as f32)
+        .map(|z| ceiling(0.0015, z) / ceiling(0.015, z))
+        .collect();
+    println!("cornell joint: the ceiling by the red wall over that away from it: {shares:.3?}");
+    assert!(
+        shares.iter().all(|share| (0.9..1.1).contains(share)),
+        "light from outside the box shows along its joint: {shares:.3?}"
+    );
+}
+
 fn cornell_box_bleeds(gathers: bool) {
     let scene = SimpleBox::read(include_str!("../references/cornell_box_lights.txt"));
     let [width, height] = scene.size;
@@ -681,6 +720,10 @@ fn cornell_box_bleeds(gathers: bool) {
         1.0,
         1,
     );
+
+    if !gathers {
+        joints_take_no_light_from_outside(&mut renderer, &mut stores, viewport, &draws, light);
+    }
 
     // Verify `ViewMode::Image("bounce light irradiance")` renders cleanly without validation errors.
     render_without_ui(

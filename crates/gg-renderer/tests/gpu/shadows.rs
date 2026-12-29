@@ -20,6 +20,7 @@ use gg_renderer::{
     SkyImage, Sprite, Tonemapper, ViewMode, Viewpoint,
 };
 
+use crate::cycles::{draw_triangles, flat};
 use crate::support::*;
 
 /// A white floor and the first `plates` of three unit plates 2 above it, facing up.
@@ -1322,6 +1323,86 @@ pub(crate) fn surfaces_cast_no_shadows_on_themselves() {
             "{differ} pixels under a light {degrees}° from straight down"
         );
     }
+    shut_down(renderer);
+}
+
+/// Where a ceiling and a wall that have no thickness meet the wall behind them, no line of sun shows
+/// along the joints. The sun that comes in past them still lights that wall below their shadow.
+pub(crate) fn thin_walls_let_no_sun_through_their_joints() {
+    const SIZE: u32 = 160;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let mut draws = Draws::default();
+    let white = Material {
+        workflow: metallic(0.0, 1.0),
+        double_sided: true,
+        ..Material::default()
+    };
+    // The wall behind, the ceiling and the wall at its side, each a unit square, open in front.
+    let quads = [
+        [
+            Vec3::Z,
+            Vec3::new(1.0, 0.0, 1.0),
+            Vec3::ONE,
+            Vec3::new(0.0, 1.0, 1.0),
+        ],
+        [
+            Vec3::Y,
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::ONE,
+            Vec3::new(0.0, 1.0, 1.0),
+        ],
+        [Vec3::ZERO, Vec3::Z, Vec3::new(0.0, 1.0, 1.0), Vec3::Y],
+    ];
+    let vertices = flat(quads.iter().map(|quad| (quad, &[Vec2::ZERO; 4])));
+    draw_triangles(&mut stores, &mut draws, "thin walls", &vertices, &white);
+    // Its first cascade's texels are about a pixel across in the first view.
+    stores.lights = vec![sun(Vec3::new(0.3, -0.5, 0.81), Some(50.0))];
+    let toward_the_wall = |x: f64, y: f64, z: f64| Viewpoint {
+        position: DVec3::new(x, y, z),
+        rotation: Quat::from_rotation_y(PI),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.1,
+        },
+    };
+    let viewport = filling([SIZE, SIZE]);
+    // Beside the corner that the three share, all of it in shadow.
+    let corner = toward_the_wall(0.2, 0.8, 0.6);
+    settle(&mut renderer, &mut stores, viewport, corner, &draws);
+    render_without_ui(&mut renderer, stores.data(viewport, corner, &draws));
+    let frame = frame_pixels(&mut renderer);
+    let most = (frame.as_chunks::<4>().0.iter())
+        .map(|pixel| pixel[0])
+        .max()
+        .expect("a pixel");
+    // Level 64 is a twentieth of white. The line was a quarter of it, over 500 pixels.
+    assert!(
+        most <= 64,
+        "the sun shows by level {most} through thin walls"
+    );
+    // The whole wall, a unit from it, whose middle is the view's.
+    let whole = toward_the_wall(0.5, 0.5, 0.0);
+    render_without_ui(&mut renderer, stores.data(viewport, whole, &draws));
+    let frame = frame_pixels(&mut renderer);
+    let half = 0.5 * SIZE as f32;
+    let at = |x: f32, y: f32| {
+        let across = half / math::libm::tanf(PI / 6.0);
+        pixel_at(
+            &frame,
+            SIZE,
+            [
+                (half + (0.5 - x) * across) as u32,
+                (half + (0.5 - y) * across) as u32,
+            ],
+        )
+    };
+    assert!(
+        at(0.7, 0.2)[0] > 100,
+        "the sun's patch is {:?}",
+        at(0.7, 0.2)
+    );
+    assert_eq!(at(0.7, 0.6), [0, 0, 0, 255], "under the ceiling");
     shut_down(renderer);
 }
 

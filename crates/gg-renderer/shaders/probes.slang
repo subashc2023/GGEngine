@@ -37,6 +37,24 @@ static const float WALL_STAND = 0.2;
 static const float WALL_REACH = 1.1;
 static const float WALL_MOVE = 0.8;
 static const uint WALL_RAYS = 6;
+// The walls it keeps for shading (`past_walls`) must lie closer than the one it stands by, whose hits by
+// an edge can be of both faces, and its plane neither's. In cells:
+// - How near the plane through three of its hits another must be to share it, and how many must, at least.
+// - How far past that plane a wall that isn't flat may go.
+// - How far past the first wall's plane its farthest hit may be, where no plane is shared so.
+// - How near a kept wall, before it and past it, a ray must end for it to be there still. Where none does,
+//   it has gone if so many go through it within `THROUGH_REACH`, by `THROUGH`. A wall that went and came
+//   by a ray or two would flicker, as by bottles.
+// - How many rays must share a plane for a settled probe to take it.
+static const float SHARED = 0.01;
+static const uint SHARED_BY = 4;
+static const float NOT_FLAT = 0.03;
+static const float WALL_FLAT = 0.05;
+static const float2 STILL_THERE = float2(0.05, 0.02);
+static const float THROUGH = 0.1;
+static const float THROUGH_REACH = 1.5;
+static const uint GONE_BY = 8;
+static const uint TAKEN_BY = 8;
 static const float NEAREST_THING = 0.15;
 // The least a probe moves for that.
 static const float LEAST_MOVE = 0.05;
@@ -167,7 +185,7 @@ bool all_finite2(float2 v) {
     return all((asuint(v) & 0x7F800000u) != 0x7F800000u);
 }
 
-// Zeroes irradiance and the guides (`768x4608`), distances (`768x4608`), states (`96x1152`) and the
+// Zeroes irradiance and the guides (`768x4608`), distances (`768x4608`), states (`96x1728`) and the
 // sky's shares (`384x2304`) in one dispatch.
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -181,7 +199,7 @@ void clear_main(uint3 id: SV_DispatchThreadID) {
         && p.y < 2u * PROBE_ROWS * PROBE_CASCADES * IRRADIANCE_TILE) {
         storage[update.irradiance_storage][uint3(p, 0u)] = float4(0.0);
     }
-    if (p.x < PROBE_COLUMNS && p.y < 4u * PROBE_ROWS * PROBE_CASCADES) {
+    if (p.x < PROBE_COLUMNS && p.y < 6u * PROBE_ROWS * PROBE_CASCADES) {
         storage[update.states_storage][uint3(p, 0u)] = float4(0.0);
     }
     if (p.x < PAIR_COLUMNS * SHARES_SIDE && p.y < PROBE_ROWS * PROBE_CASCADES * SHARES_SIDE) {
@@ -622,6 +640,18 @@ groupshared float3 st_squares[RAYS];
 groupshared float3 st_products[RAYS];
 groupshared float3 st_parts[RAYS];
 groupshared uint st_on_wall[RAYS];
+// How far past the wall's plane its farthest hit is.
+groupshared float st_past_wall[RAYS];
+// Where each ray ends on something's front, in cells from the probe, or far off. The plane through that and
+// its two nearest such ends, which of all is on the most of them, and how far past it others go.
+groupshared float3 st_ends[RAYS];
+groupshared float4 st_plane[RAYS];
+groupshared uint st_votes[RAYS];
+groupshared uint st_best[RAYS];
+groupshared float st_past[RAYS];
+// The walls the probe keeps (`wall_texel`), and how many of its rays end on each and go through it.
+groupshared float4 st_kept[2];
+groupshared uint4 st_on_kept[RAYS];
 groupshared float st_off_wall[RAYS];
 groupshared uint st_off_wall_ray[RAYS];
 
@@ -673,6 +703,41 @@ float4 wall_through(float4 wall, float3 squares, float3 products, float3 parts, 
         ? float4(way, far * spacing) : wall;
 }
 
+// Whether `plane`, a way and how far it is in cells, goes through `end` to within `SHARED`.
+bool lies_on(float4 plane, float3 end) {
+    return abs(dot(plane.xyz, end) - plane.w) < SHARED;
+}
+
+// The plane through where ray `r` ends and the two nearest other ends, its way from the probe, or 0 where
+// they're nearly in line or it's farther than `WALL_REACH`.
+float4 plane_by(uint r) {
+    float3 end = st_ends[r];
+    float2 least = float2(FARTHEST);
+    uint2 near = uint2(r);
+    for (uint k = 0u; k < RAYS; k++) {
+        float3 off = st_ends[k] - end;
+        float off2 = k == r ? FARTHEST : min(dot(off, off), FARTHEST);
+        if (off2 < least.x) {
+            least = float2(off2, least.x);
+            near = uint2(k, near.x);
+        } else if (off2 < least.y) {
+            least.y = off2;
+            near.y = k;
+        }
+    }
+    if (!(least.y < FARTHEST)) {
+        return float4(0.0);
+    }
+    float3 across = cross(st_ends[near.x] - end, st_ends[near.y] - end);
+    float size = length(across);
+    if (!(size > 0.05 * sqrt(least.x * least.y))) {
+        return float4(0.0);
+    }
+    across *= (dot(across, end) < 0.0 ? -1.0 : 1.0) / size;
+    float far = dot(across, end);
+    return far < WALL_REACH ? float4(across, far) : float4(0.0);
+}
+
 // Updates probe offsets and active/OFF states BEFORE irradiance and distance integration, packing
 // `(active, reset_age, age)` for both halves into `push.selected[pair_idx].y`.
 [shader("compute")]
@@ -705,6 +770,9 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
         if (r == 0u) {
             float4 loaded = storage[update.states_storage][uint3(probe_xy, 0u)];
             st_prev = all_finite4(loaded) ? loaded : float4(0.0);
+            for (uint i = 0u; i < 2u; i++) {
+                st_kept[i] = storage[update.states_storage][uint3(wall_texel(slot, probe_idx, i), 0u)];
+            }
         }
         GroupMemoryBarrierWithGroupSync();
 
@@ -716,6 +784,17 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
         bool is_sky = reach >= SKY_MISS_THRESHOLD;
         bool is_front = reach >= 0.0 && !is_sky;
 
+        st_ends[r] = is_front ? rdir * (reach / spacing) : float3(FARTHEST);
+        for (uint i = 0u; i < 2u; i++) {
+            float4 kept = st_kept[i];
+            float toward = dot(rdir, kept.xyz);
+            float past_it = dot(st_ends[r], kept.xyz) - kept.w;
+            bool on = is_front && toward > 0.0 && past_it > -STILL_THERE.x && past_it < STILL_THERE.y;
+            bool through = !is_back && toward * THROUGH_REACH > kept.w && toward > 0.0
+                && (is_sky || past_it > THROUGH);
+            st_on_kept[r][i] = on ? 1u : 0u;
+            st_on_kept[r][i + 2u] = through ? 1u : 0u;
+        }
         st_backs[r] = is_back ? 1u : 0u;
         st_min_front[r] = is_front ? reach : FARTHEST;
         st_min_front_ray[r] = r;
@@ -730,6 +809,7 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
             if (r < apart) {
                 uint o = r + apart;
                 st_near[r] += st_near[o];
+                st_on_kept[r] += st_on_kept[o];
                 st_backs[r] += st_backs[o];
                 if (st_min_front[o] < st_min_front[r]) {
                     st_min_front[r] = st_min_front[o];
@@ -750,6 +830,7 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
         // The two nearest walls, neither behind the other, and how many rays hit each.
         float4 walls[2];
         uint hits[2];
+        float past[2];
         for (uint i = 0u; i < 2u; i++) {
             if (r == 0u) {
                 uint nearest = i == 0u ? st_min_front_ray[0] : st_off_wall_ray[0];
@@ -780,6 +861,7 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
             st_on_wall[r] = on ? 1u : 0u;
             // What's along the wall is no other one, however far off.
             float toward = dot(rdir, walls[i].xyz);
+            st_past_wall[r] = on ? max(toward * reach - walls[i].w, 0.0) : 0.0;
             bool off = is_front && abs(toward * reach - walls[i].w) >= 0.1 * spacing && toward < 0.5;
             st_off_wall[r] = off ? reach : FARTHEST;
             st_off_wall_ray[r] = r;
@@ -788,6 +870,7 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
                 if (r < apart) {
                     uint o = r + apart;
                     st_on_wall[r] += st_on_wall[o];
+                    st_past_wall[r] = max(st_past_wall[r], st_past_wall[o]);
                     if (st_off_wall[o] < st_off_wall[r]) {
                         st_off_wall[r] = st_off_wall[o];
                         st_off_wall_ray[r] = st_off_wall_ray[o];
@@ -796,8 +879,48 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
             }
             GroupMemoryBarrierWithGroupSync();
             hits[i] = st_on_wall[0];
+            past[i] = st_past_wall[0];
         }
         GroupMemoryBarrierWithGroupSync();
+
+        // The two planes that the most hits share, the second of those not on the first.
+        st_plane[r] = is_front ? plane_by(r) : float4(0.0);
+        float4 shared_[2];
+        uint votes[2];
+        float beyond[2];
+        for (uint i = 0u; i < 2u; i++) {
+            float4 plane = st_plane[r];
+            float4 first = i == 0u ? float4(0.0) : shared_[0];
+            bool counts = any(plane.xyz != float3(0.0)) && !lies_on(first, st_ends[r]);
+            uint on = 0u;
+            for (uint k = 0u; k < RAYS && counts; k++) {
+                on += lies_on(plane, st_ends[k]) && !lies_on(first, st_ends[k]) ? 1u : 0u;
+            }
+            st_votes[r] = on;
+            st_best[r] = r;
+            for (uint apart = RAYS / 2u; apart > 0u; apart >>= 1u) {
+                GroupMemoryBarrierWithGroupSync();
+                if (r < apart && st_votes[r + apart] > st_votes[r]) {
+                    st_votes[r] = st_votes[r + apart];
+                    st_best[r] = st_best[r + apart];
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+            shared_[i] = st_votes[0] >= SHARED_BY ? st_plane[st_best[0]] : float4(0.0);
+            votes[i] = st_votes[0];
+            GroupMemoryBarrierWithGroupSync();
+            float past_it = dot(shared_[i].xyz, st_ends[r]) - shared_[i].w;
+            st_past[r] = is_front && past_it < NOT_FLAT ? max(past_it, 0.0) : 0.0;
+            for (uint apart = RAYS / 2u; apart > 0u; apart >>= 1u) {
+                GroupMemoryBarrierWithGroupSync();
+                if (r < apart) {
+                    st_past[r] = max(st_past[r], st_past[r + apart]);
+                }
+            }
+            GroupMemoryBarrierWithGroupSync();
+            beyond[i] = st_past[0];
+            GroupMemoryBarrierWithGroupSync();
+        }
 
         if (r == 0u) {
             uint backs = st_backs[0];
@@ -954,6 +1077,39 @@ void states_main(uint3 group: SV_GroupID, uint3 local: SV_GroupThreadID) {
             bool settled = again || ((update.relit & RELIT_WAITS) != 0u && next_state >= WARM_AGE
                                      && !reset_age);
             st_nears[half] = settled && !shifted ? near : st_near[0];
+            // Its walls for shading, from where it stands now. It takes them as it takes its place, and then
+            // keeps each while rays end on it, so that they hold still as it does. One that has gone, as where
+            // a body stood, gives way to what's found. A look for what came takes them anew too, of a probe too
+            // young to tell by its last rays.
+            bool places = prev_state < RELOCATE_MAX_AGE || shifted
+                || (prev_state < WARM_AGE && (update.relit & RELIT_REBUILT) != 0u);
+            if (!inside) {
+                float3 moved = new_offset - offset;
+                // What this update found: planes that hits share, or the wall it stands by where few do, as of
+                // rough or round ones. No wall is quite flat, so its plane goes past its farthest hit by half
+                // of how far that is off. Else it would hide the probe from what's before the wall.
+                float4 found[2];
+                for (uint i = 0u; i < 2u; i++) {
+                    bool by_hits = votes[i] >= (places ? SHARED_BY : TAKEN_BY)
+                        && (i == 1u || 2u * votes[0] >= hits[0]);
+                    bool stands = places && hits[i] >= WALL_RAYS && walls[i].w < WALL_REACH * spacing
+                        && past[i] <= WALL_FLAT * spacing;
+                    float4 fit = float4(walls[i].xyz, (walls[i].w + 3.0 * past[i]) / spacing);
+                    found[i] = by_hits ? shared_[i] + float4(0.0, 0.0, 0.0, 1.5 * beyond[i])
+                        : (stands ? fit : float4(0.0));
+                    found[i].w -= dot(found[i].xyz, moved);
+                    bool gone = st_on_kept[0][i] == 0u && st_on_kept[0][i + 2u] >= GONE_BY;
+                    st_kept[i] = places || gone ? float4(0.0) : st_kept[i];
+                }
+                for (uint i = 0u; i < 2u; i++) {
+                    for (uint k = 0u; k < 2u && all(st_kept[i].xyz == float3(0.0)); k++) {
+                        bool taken = dot(st_kept[1u - i].xyz, found[k].xyz) > 0.9;
+                        st_kept[i] = taken ? float4(0.0) : found[k];
+                    }
+                    uint3 wall_at = uint3(wall_texel(slot, probe_idx, i), 0u);
+                    storage[update.states_storage][wall_at] = st_kept[i];
+                }
+            }
             uint half_flags = (active ? HALF_FLAG_ACTIVE : 0u)
                             | (reset_age ? HALF_FLAG_RESET_AGE : 0u)
                             | (again ? HALF_FLAG_FOLLOWS : 0u)

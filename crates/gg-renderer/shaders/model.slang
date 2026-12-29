@@ -31,6 +31,7 @@
 // writes its draw, meshlet, triangle and ID, cut out as `fragment_main` cuts it.
 
 #define SHADES_VIEW
+#define ASKS_WALLS
 #if defined(GLASS)
 #define LIGHTS_AIR
 #endif

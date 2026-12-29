@@ -213,7 +213,8 @@ pub(crate) const NAMES: [&str; TARGETS] = [
 ];
 
 /// Atlas dimensions in texels: irradiance over the guides (`768x4608`), distances (`768x4608`), states
-/// over two texels a probe of what its last rays found and one of its turns (`96x1152`), and how much
+/// over two texels a probe of what its last rays found, one of its turns and two of its walls
+/// (`96x1728`), and how much
 /// of the sky shows by direction (`384x2304`, in bytes).
 pub(crate) const SIZES: [[u32; 2]; TARGETS] = [
     [
@@ -221,7 +222,7 @@ pub(crate) const SIZES: [[u32; 2]; TARGETS] = [
         2 * 72 * IRRADIANCE_TILE * CASCADES as u32,
     ],
     [48 * 16, 72 * 16 * CASCADES as u32],
-    [96, 4 * 72 * CASCADES as u32],
+    [96, 6 * 72 * CASCADES as u32],
     [48 * 8, 72 * 8 * CASCADES as u32],
 ];
 

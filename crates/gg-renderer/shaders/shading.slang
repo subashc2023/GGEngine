@@ -208,6 +208,23 @@ static const float NORMAL_OFFSET = 3.0;
 // The offset toward the light too, in texels of the cascade. Facing the light, the normal offset is
 // 0, and the rasterizer's and shader's depths differ by rounding alone, which would self-shadow.
 static const float LIGHT_OFFSET = 1.0;
+// What `at_a_joint` tells a surface's own texels from others' by, in texels of depth:
+// - How much nearer the light than its plane a texel is that shades it.
+// - How much nearer at most, for what stands against it, and at most in the world's units: far off, a
+//   texel is wide, and a crown's leaves would all be taken to touch. Half of what shades it must.
+// - How much farther a texel is where the surface isn't, past what the filter and the maps' own push
+//   (`DEPTH_BIAS` in src/shadow.rs) make of the plane's slope.
+static const float SHADES = 0.1;
+static const float TOUCHES = 6.0;
+static const float TOUCHES_MOST = 0.06;
+static const float ENDS = 1.0;
+// The share of the filter that lies past the surface's end from which it's all told so, over 1.
+static const float ENDED = 200.0;
+// The same for the surface's own texels. What casts no shadow, such as glass, has none in the map.
+static const float OWNED = 100.0;
+// Of its own texels and those that shade it, the share that must be its own for any light to reach it. By
+// a joint up to two thirds that look so are the ceiling's first, too near it to tell.
+static const float OWN_LEAST = 0.75;
 // `Shadows::passing` where glass doesn't cast: `NO_PASSING` in src/shadow.rs.
 static const uint NO_PASSING = 0xFFFFFFFF;
 // How much nearer the light than a point the nearest glass must be, in a map's depth, to pass the
@@ -315,7 +332,10 @@ float3 turned_by(float2 noise) {
 // The Witness filters shadows): 4 at the point to 0 three texels away, in three straight pieces.
 // It's continuous, so edges move smoothly. Nine comparison-filtered samples of four texels, placed
 // so their weights sum to the kernel.
-float filtered(uint map, float2 uv, float depth, float size) {
+//
+// Where `SLOPED`, each compares with `depth` at `uv` and `slope` more a texel, across and down: with a
+// plane's.
+float filtered<let SLOPED : bool>(uint map, float2 uv, float depth, float size, float2 slope) {
     Texture2D texture = textures[NonUniformResourceIndex(map)];
     SamplerComparisonState compare = comparisons[COMPARISON_SAMPLER];
     float2 texels = uv * size;
@@ -336,10 +356,69 @@ float filtered(uint map, float2 uv, float depth, float size) {
         [ForceUnroll]
         for (uint i = 0; i < 3; i++) {
             float2 at = (base + float2(u[i], v[j])) / size;
-            sum += wu[i] * wv[j] * texture.SampleCmpLevelZero(compare, at, depth);
+            float with = depth;
+            if (SLOPED) {
+                with += dot(slope, at * size - texels);
+            }
+            sum += wu[i] * wv[j] * texture.SampleCmpLevelZero(compare, at, with);
         }
     }
     return sum / 144.0;
+}
+
+float filtered(uint map, float2 uv, float depth, float size) {
+    return filtered<false>(map, uv, depth, size, float2(0.0));
+}
+
+// Whether any of 16 texels round `uv` holds what lies past a surface's end, as `at_a_joint` takes it: a
+// cheaper look, which most points of a surface pass.
+bool ends_near(uint map, float2 uv, float depth, float size, float2 steep, float unit) {
+    Texture2D texture = textures[NonUniformResourceIndex(map)];
+    float farthest = 1.0;
+    [ForceUnroll]
+    for (uint i = 0; i < 4; i++) {
+        float2 at = float2((i & 1) == 0 ? -2.0 : 2.0, (i & 2) == 0 ? -2.0 : 2.0);
+        float4 held = texture.GatherRed(samplers[NEAREST_REPEAT], uv + at / size);
+        farthest = min(farthest, min(min(held.x, held.y), min(held.z, held.w)));
+    }
+    return farthest < depth - max(steep.x, steep.y) - 3.0 * (steep.x + steep.y) - ENDS * unit;
+}
+
+// `lit`, what a map tells of a point moved off its surface, or less where the surface ends against
+// something without thickness: `uv` and `depth` are the point's own, unmoved, on a triangle of normal
+// `off` in the light's space, and `unit` is the map's depth over a texel, which is `texel` of the world's
+// units.
+//
+// Moved toward the light, a point just under a ceiling that has no thickness is over it, and past the
+// wall's top the filter finds nothing to shade it. So a line of sun ran along the joint. Here the texels
+// are told apart by the surface's plane: those that shade the point, those past its end, where they hold
+// what's far behind, and its own. It's lit only where most of the rest are its own (`OWN_LEAST`).
+//
+// It asks for what touches the surface. Leaves apart by more shade each other by chance, and there the
+// texels beside a leaf tell of its light as well as its own.
+float at_a_joint(uint map, float2 uv, float depth, float size, float lit, float unit, float texel,
+                 float3 off) {
+    float2 slope = float2(-off.x, off.y) * (unit / off.z);
+    float2 steep = abs(slope);
+    // A sample's four texels are up to one from it each way, and the maps push a plane's back by its slope.
+    float push = max(steep.x, steep.y);
+    float own = push + steep.x + steep.y + ENDS * unit;
+    float past = filtered<true>(map, uv, depth - own, size, slope);
+    if (!(past > 0.0)) {
+        return lit;
+    }
+    // Over a bevel's edge another face of it can be pushed by next to nothing.
+    float shades = SHADES * unit + steep.x + steep.y;
+    float shaded = 1.0 - filtered<true>(map, uv, depth + shades, size, slope);
+    if (!(shaded > 0.0)) {
+        return lit;
+    }
+    float touches = min(TOUCHES, TOUCHES_MOST / texel) * unit;
+    float apart = 1.0 - filtered<true>(map, uv, depth + touches, size, slope);
+    float owned = saturate(1.0 - shaded - past);
+    float share = owned / (owned + shaded);
+    return lerp(lit, min(lit, saturate((share - OWN_LEAST) / (1.0 - OWN_LEAST))),
+                saturate(2.0 - 2.0 * apart / shaded) * saturate(ENDED * past) * saturate(OWNED * owned));
 }
 
 // What glass lets through of the light to `uv` at `depth`, in map `map` of what it lets through,
@@ -454,10 +533,10 @@ float sun_penumbra<let READS : uint>(uint index, float size, float2 uv, float de
 }
 
 // How much of the light casting the frame's shadows reaches `world`, 0 to 1 a channel; `normal` is
-// before the normal map. The nearest of the first `COUNT` maps holding the point and the filter's
-// texels shadows it, and lets through what glass does there (`passed_through`). Past them all it's
-// lit. `known`: the share of that the maps tell, the rest taken as lit: 1, falling to 0 toward the
-// last one's end, and 0 past it or them all.
+// before the normal map, and `facet` its triangle's. The nearest of the first `COUNT` maps holding the
+// point and the filter's texels shadows it, and lets through what glass does there (`passed_through`).
+// Past them all it's lit. `known`: the share of that the maps tell, the rest taken as lit: 1, falling to
+// 0 toward the last one's end, and 0 past it or them all.
 // Along a map's far border, its shadows give way to the next one's. Under TAA each pixel takes one
 // of the two, a different one each frame, by a number that the reads don't use. Without, it reads
 // both.
@@ -465,12 +544,13 @@ float sun_penumbra<let READS : uint>(uint index, float size, float2 uv, float de
 // `noise` (`sun_penumbra`). At a size of 0 the shadows are hard.
 // The shadows are read through `frame`, each field where it's used, as `lit` says why: passed
 // whole, their 256 bytes spilled from an M3's registers in the light loop.
-float3 shadowed<let READS : uint, let COUNT : uint>(Frame* frame, float3 world, float3 normal,
-                                                   float3 to_light, float size, float2 noise,
-                                                   out float known) {
+float3 shadowed<let READS : uint, let COUNT : uint, let SURFACE : bool>(
+    Frame* frame, float3 world, float3 normal, float3 facet, float3 to_light, float size,
+    float2 noise, out float known) {
     float depth = dot(frame.shadows.view_depth.xyz, world) + frame.shadows.view_depth.w;
     float3 light = mul(frame.shadows.light_from_world, float4(world, 1.0)).xyz;
     float3 off = mul((float3x3)frame.shadows.light_from_world, normal);
+    float3 plane = SURFACE ? mul((float3x3)frame.shadows.light_from_world, facet) : off;
     float n_dot_l = dot(normal, to_light);
     float sine = sqrt(saturate(1.0 - n_dot_l * n_dot_l));
     // Texels across a cascade's sphere.
@@ -522,17 +602,33 @@ float3 shadowed<let READS : uint, let COUNT : uint>(Frame* frame, float3 world, 
         float3 m = (light + moved * texel - cascade.xyz) * cascade.w;
         float2 offset = m.xy * float2(0.5, -0.5) * SPAN;
         float map_depth = m.z * placed.z + placed.w;
-        float3 lit;
+        // The point itself, unmoved.
+        float2 own_uv = n.xy * float2(0.5, -0.5) * SPAN + placed.xy;
+        float own_depth = n.z * placed.z + placed.w;
+        float per_unit = cascade.w * placed.z;
+        float reached;
         if (size > 0.0) {
-            // From the point itself, unmoved.
-            lit = float3(sun_penumbra<READS>(
-                frame.shadows.maps[i], frame.shadows.map_size,
-                n.xy * float2(0.5, -0.5) * SPAN + placed.xy, n.z * placed.z + placed.w, off,
-                texel, cascade.w * placed.z, tan(size), noise));
+            reached = sun_penumbra<READS>(frame.shadows.maps[i], frame.shadows.map_size, own_uv,
+                                          own_depth, off, texel, per_unit, tan(size), noise);
         } else {
-            lit = float3(filtered(frame.shadows.maps[i], offset + placed.xy, map_depth,
-                                  frame.shadows.map_size));
+            reached = filtered(frame.shadows.maps[i], offset + placed.xy, map_depth,
+                               frame.shadows.map_size);
         }
+        // A plane along the light has no slope. By an interpolated normal's, a rounded edge would shade itself.
+        if (SURFACE && reached > 1.0e-3 && plane.z > 0.05) {
+            float unit = texel * per_unit;
+            // A hard filter that's all lit has no joint by it, though its weights sum to a little under 1. A
+            // penumbra's few reads can miss one.
+            bool asks = size > 0.0
+                ? ends_near(frame.shadows.maps[i], own_uv, own_depth, frame.shadows.map_size,
+                            abs(plane.xy) * (unit / plane.z), unit)
+                : reached < 1.0 - 1.0e-3;
+            if (asks) {
+                reached = at_a_joint(frame.shadows.maps[i], own_uv, own_depth, frame.shadows.map_size,
+                                     reached, unit, texel, plane);
+            }
+        }
+        float3 lit = float3(reached);
         uint passing = i < CASCADES ? frame.shadows.passing[i] : NO_PASSING;
         if (passing != NO_PASSING) {
             float4 pair = frame.shadows.passing_at[i / 2];
@@ -550,7 +646,7 @@ float3 shadowed<let READS : uint, let COUNT : uint>(Frame* frame, float3 world, 
 // `shadowed`'s, hard, for what the fog's volume blurs.
 float3 shadowed(Frame* frame, float3 world, float3 normal, float3 to_light) {
     float known;
-    return shadowed<1, MAPS>(frame, world, normal, to_light, 0.0, float2(0.0), known);
+    return shadowed<1, MAPS, false>(frame, world, normal, normal, to_light, 0.0, float2(0.0), known);
 }
 
 // Which of a cube's faces a point `off` from its middle is ahead of, as `Shape::axes` in
@@ -829,6 +925,8 @@ struct Surface {
     float3 normal;
     // Before its normal map, where its shadows are sampled: the map's bumps cast none.
     float3 vertex_normal;
+    // Of its triangle, toward the view: the plane that its shadow maps' texels lie on.
+    float3 facet;
     float3 view;
     float n_dot_v;
     // Diffuse color, `alpha2`, roughness to the fourth power, and `roughness`, GGX's, alpha's
@@ -2004,7 +2102,13 @@ float3 shadow_of<let READS : uint, let COUNT : uint>(Frame* frame, Light* lights
     if (!behind && dot(surface.normal, to_light) <= -size) {
         return float3(1.0);
     }
-    return shadowed<READS, COUNT>(frame, surface.world, side, to_light, size, noise, known);
+    // Reflections read fewer maps, and leave the joints as they are.
+    float3 facet = side;
+    if (COUNT == MAPS) {
+        facet = dot(surface.facet, side) < 0.0 ? -surface.facet : surface.facet;
+    }
+    return shadowed<READS, COUNT, COUNT == MAPS>(frame, surface.world, side, facet, to_light, size,
+                                                 noise, known);
 }
 
 float3 shadow_of(Frame* frame, Light* lights, Surface surface, float2 noise) {
@@ -2612,6 +2716,7 @@ Surface surface_of(Material material, float3 world, float3 view, float3 geometri
                                            surface, mapped, solid, vertex_normal);
     Surface out = surface_about(material, world, view, normal, vertex_normal, base, surface,
                                 roughness, coat, metallic);
+    out.facet = geometric;
     if (!(dot(normal, view) > 0.0)) {
         out.specular_weight = float3(0.0);
     }
@@ -2631,6 +2736,7 @@ Surface surface_about(Material material, float3 world, float3 view, float3 norma
     out.world = world;
     out.normal = normal;
     out.vertex_normal = vertex_normal;
+    out.facet = vertex_normal;
     out.view = view;
     out.n_dot_v = max(dot(out.normal, view), 1e-4);
     float3 f0 = specular_color(material, base, surface);

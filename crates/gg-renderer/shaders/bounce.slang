@@ -22,12 +22,12 @@
 //   pair as the distances': how much of the sky shows to a probe round each way (`share_way`), for the
 //   ways up and down in RG of an even probe and BA of an odd one. The irradiance's A blurs that over a
 //   hemisphere, where a sky that's only overhead lies in the way of a lobe toward a wall.
-// - States (`96 x 288`, the first quarter of a `96 x 1152` atlas) store cell-normalized probe offset in XYZ
+// - States (`96 x 288`, the first sixth of a `96 x 1728` atlas) store cell-normalized probe offset in XYZ
 //   and state/age in W:
 //   `0` entering/uninitialized, `1..1023` the updates an active probe has had (`counted`), `-1` inside
 //   geometry (OFF), `-2` open air (OFF). Half more than a count is a probe that the coarsest cascade
 //   kept on until now, and a quarter more one that warms anew (`ANEW_SHOWS`). The atlas's next two
-//   quarters are `record_texel`'s, and its last `turns_texel`'s.
+//   sixths are `record_texel`'s, then come `turns_texel`'s, and its last two are `wall_texel`'s.
 
 #pragma once
 
@@ -451,6 +451,13 @@ uint2 turns_texel(uint slot, uint pair) {
     return probe_texel(slot, pair * 2u) + RECORD_APART * 3u;
 }
 
+// The texel of wall `wall`, 0 or 1, of the two nearest to probe `index` of image `slot`: in XYZ the way to
+// it, and in W how far off its plane is, in cells. Where there's no such wall, the way is 0. The two are
+// side by side, since they're read together.
+uint2 wall_texel(uint slot, uint index, uint wall) {
+    return probe_texel(slot, index) * uint2(1u, 2u) + RECORD_APART * 4u + uint2(0u, wall);
+}
+
 // A half float holds whole numbers to 2,048.
 static const uint TURNS = 2048u;
 
@@ -725,6 +732,79 @@ float seen_weight(float dist, float2 moments) {
     return max(seen * seen * seen, 1e-6 * seen);
 }
 
+// What a probe counts at a point past one of its walls ([`past_walls`]), in cells:
+// - How far past a wall's plane a point is before that wall hides it, and over how much more it comes to.
+// - Over what distance past it that goes again: from there a probe's distances tell well enough.
+// - What's added to the first for a surface that lies along the wall and faces the probe, by the square of
+//   how much it does: a floor that isn't quite flat goes past the plane of the part near a probe.
+// - What's taken off for one that faces away: the wall's other side, or as good as it. Else a probe over a
+//   ceiling lamp, bright by its light, showed through beside it.
+static const float PAST_WALL = 0.001;
+static const float PAST_WALL_FADE = 0.003;
+static const float2 PAST_FAR = float2(0.2, 0.4);
+static const float PAST_ALONG = 0.15;
+static const float PAST_SIDE = 0.05;
+// Whether the wall reaches that point is told by how far the probe's rays go toward one over its surface:
+// - How far over it, at least, and as a share of how far over it the probe is.
+// - From what times as far as that one is the wall starts not to be there, and where it isn't. Where the
+//   point shows, the rays go on to its surface, by 1 / (1 - the share).
+static const float OVER_LEAST = 0.3;
+static const float OVER_SHARE = 0.4;
+static const float2 OPEN = float2(1.2, 1.5);
+// The least weight of a probe whose walls are asked for. What's less shows only if it's far brighter.
+static const float PAST_ASKED = 1e-4;
+// What's left of a hidden probe, so that where walls hide them all, their order holds. How much of the
+// point's light its cascade gives goes by the weights without walls: there it still tells it best.
+static const float PAST_LEAVES = 1e-3;
+
+// How much of probe `index` of image `slot` reaches a point `off` it, in cells, on a surface of normal
+// `normal`, past the probe's walls: 1, or next to nothing where one stands between them.
+//
+// A probe's distances are too blurred to tell a point from a wall that's a tenth of a cell before it. So
+// one outside a room whose walls are thin saw into it along every edge, and drew a ragged dark or bright
+// line there. A plane tells to a hundredth of that. But a wall ends: a box's top lies past the plane of
+// its side, and a probe over the top sees it. There the way to just over the point's surface is open, and
+// in a room's corner the wall goes on across it.
+//
+// Only what shades the view's surfaces defines `ASKS_WALLS`. Asked by the kernels that walk hierarchies,
+// KosmicKrisp lost values in reflections in 1 frame of 500 (docs/DEFECTS.md). Occlusion takes the light near
+// a point over that all round it, which leave out the same probes either way.
+#if defined(ASKS_WALLS)
+float past_walls(Texture2D states, Texture2D distances, uint slot, uint index, float3 off,
+                 float3 normal, float weight) {
+    if (weight < PAST_ASKED) {
+        return 1.0;
+    }
+#if defined(LIGHTS_AIR)
+    // Air has no surface to look over, and no joints: glass asks for what's behind it.
+    if (all(normal == float3(0.0))) {
+        return 1.0;
+    }
+#endif
+    float hidden = 0.0;
+    for (uint i = 0u; i < 2u; i++) {
+        float4 wall = states.Load(int3(wall_texel(slot, index, i), 0));
+        float along = dot(wall.xyz, normal);
+        float spare = along < 0.0 ? PAST_ALONG * along * along : -PAST_SIDE * smoothstep(0.9, 1.0, along);
+        float past = dot(wall.xyz, off) - wall.w;
+        float hides = saturate((past - PAST_WALL - spare) / PAST_WALL_FADE)
+            * (1.0 - smoothstep(PAST_FAR.x, PAST_FAR.y, past));
+        hidden = max(hidden, hides);
+    }
+    if (!(hidden > 0.0)) {
+        return 1.0;
+    }
+    float3 over = off + normal * max(OVER_LEAST, -OVER_SHARE * dot(off, normal));
+    float far = length(over);
+    float4 both = distances.SampleLevel(
+        samplers[LINEAR_CLAMP],
+        tile_uv(pair_tile(slot, index), DISTANCES_SIDE, over / max(far, 1e-6), DISTANCES_SIZE), 0.0);
+    float reaches = cells_of((index & 1u) != 0u ? both.b : both.r);
+    hidden *= 1.0 - smoothstep(OPEN.x * far, OPEN.y * far, reaches);
+    return 1.0 - hidden * (1.0 - PAST_LEAVES);
+}
+#endif
+
 // Evaluates one cascade at `ways` for a single lookup direction (`ways.normal`), returning
 // `float4(geom_irradiance, sky_vis)` and smooth `blend`. When `mature_only` is true, warming probes
 // (`age <= MATURE_FROM`) hand their weight down to coarser cascades instead of showing 1-pass noise.
@@ -760,7 +840,11 @@ bool cascade_bounce_single<let LOBES : bool>(Frame* frame, uint cascade, Ways wa
     SamplerState clamp_ = samplers[LINEAR_CLAMP];
     float3 geom_sum = float3(0.0);
     float sky_sum = 0.0;
+    // The probes' weights, and before their walls hide them.
     float weight_sum = 0.0;
+#if defined(ASKS_WALLS)
+    float reached_sum = 0.0;
+#endif
     float mature_sum = 0.0;
     // One that starts over since something came or went by it sends other probes no light until its next
     // update ([`ANEW_SHOWS`]).
@@ -793,6 +877,11 @@ bool cascade_bounce_single<let LOBES : bool>(Frame* frame, uint cascade, Ways wa
         if (!(weight > 0.0)) {
             continue;
         }
+#if defined(ASKS_WALLS)
+        reached_sum += weight;
+        weight *= past_walls(states, distances, slot, index, -from_world / spacing, ways.vertex_normal,
+                             weight);
+#endif
         weight_sum += weight;
         float mature = mature_only ? (weight * probe_maturity(state.w)) : weight;
         if (!(mature > 0.0)) {
@@ -819,7 +908,11 @@ bool cascade_bounce_single<let LOBES : bool>(Frame* frame, uint cascade, Ways wa
     // Only blend down to coarser cascades when almost all 8 probes are occluded/off; near walls or
     // corners 1-4 valid interior probes have small `weight_sum` (~0.01-0.08) and must NOT be diluted
     // by coarser cascades that straddle the wall. Warming probes hand their share down too.
+#if defined(ASKS_WALLS)
+    float coverage = saturate(reached_sum / 0.002);
+#else
     float coverage = saturate(weight_sum / 0.002);
+#endif
     blend = coverage * edge_fade * saturate(mature_sum / weight_sum);
     if (!(blend > 0.0)) {
         return false;
@@ -867,7 +960,11 @@ bool cascade_bounce_pair<let LOBES : bool, let ONE : bool>(
     float diff_sky_sum = 0.0;
     float3 spec_geom_sum = float3(0.0);
     float spec_sky_sum = 0.0;
+    // The probes' weights, and before their walls hide them.
     float weight_sum = 0.0;
+#if defined(ASKS_WALLS)
+    float reached_sum = 0.0;
+#endif
     float mature_sum = 0.0;
     uint picked = 0u;
     // One that starts over since something came or went by it sends other probes no light until its next
@@ -901,6 +998,11 @@ bool cascade_bounce_pair<let LOBES : bool, let ONE : bool>(
         if (!(weight > 0.0)) {
             continue;
         }
+#if defined(ASKS_WALLS)
+        reached_sum += weight;
+        weight *= past_walls(states, distances, slot, index, -from_world / spacing, ways.vertex_normal,
+                             weight);
+#endif
         weight_sum += weight;
         float mature = mature_only ? (weight * probe_maturity(state.w)) : weight;
         if (!(mature > 0.0)) {
@@ -933,7 +1035,11 @@ bool cascade_bounce_pair<let LOBES : bool, let ONE : bool>(
     if (!(mature_sum > 0.0)) {
         return false;
     }
+#if defined(ASKS_WALLS)
+    float coverage = saturate(reached_sum / 0.002);
+#else
     float coverage = saturate(weight_sum / 0.002);
+#endif
     blend = coverage * edge_fade * saturate(mature_sum / weight_sum);
     if (!(blend > 0.0)) {
         return false;

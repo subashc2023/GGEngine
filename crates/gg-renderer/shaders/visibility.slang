@@ -26,6 +26,7 @@
 // shading.slang's light loop does.
 
 #define SHADES_VIEW
+#define ASKS_WALLS
 #include "runs.slang"
 #include "shading.slang"
 

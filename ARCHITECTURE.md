@@ -3950,6 +3950,11 @@ Text is shaped by harfrust and drawn glyph by glyph from multi-channel distance 
     and by a floor too few hits lie on the plane across that. Probes then stand 0.2 or 0.9 cells off
     by luck, and blotch the wall's foot by up to half its light. A second wall moves a probe along the
     first only, or a pedestal across from a wall would draw it off the wall.
+  - A probe also keeps two walls' planes, those that the most of its hits share, and is hidden from a
+    surface past one if the wall reaches there (`past_walls`). Its distances alone can't tell a point from
+    a wall a tenth of a cell before it. So probes outside a room with thin walls lit its edges, in a
+    ragged band that went in and out once a probe. The plane it stands by won't do: by an edge it goes
+    through both faces' hits and is neither's.
   - The finest cascade's probes are half a `BounceLight::spacing` apart where the view looks near.
   - Each cascade's middle is what the view looks at, so a view that turns on the spot swaps probes too.
     Middles that lean back toward the eye keep them. But the finest cascade then reaches less of what the
