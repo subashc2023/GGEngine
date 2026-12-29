@@ -513,6 +513,50 @@ fn a_drawn_grid_keeps_its_cells_until_a_step() {
     assert_eq!(shown(&world), ["........", "###....."], "a step cropped it");
 }
 
+/// A grid that had shapes since it was made keeps what the last of them painted once they go, not
+/// what earlier shapes did. From then on its cells are its own: a new first shape hides them, and an
+/// undo finds them.
+#[test]
+fn a_grid_keeps_what_its_last_shapes_painted() {
+    let row = |material: &str, y: i32| SandShape {
+        material: material.into(),
+        form: SandForm::Rect {
+            x: 0,
+            y,
+            width: 9,
+            height: 1,
+        },
+        ..SandShape::default()
+    };
+    // As a scene's grid with shapes loads.
+    let mut sand = Sand {
+        cells: SandCells::default(),
+        ..Sand::new(4, 2, materials())
+    };
+    let mut edited = |shapes: &[SandShape], width: u32| {
+        (sand.shapes, sand.width) = (shapes.to_vec(), width);
+        let mut world = World::seeded(1);
+        let entity = world.spawn((std::mem::take(&mut sand),));
+        show(&mut world);
+        assert!(!world.query::<&Sand>().any(Sand::unshown));
+        sand = world.get::<Sand>(entity).expect("a grid").clone();
+        rows(&sand)
+    };
+    assert_eq!(edited(&[row("rock", 0)], 4), ["####", "...."]);
+    assert_eq!(edited(&[row("wood", 1)], 4), ["....", "WWWW"]);
+    assert_eq!(edited(&[row("wood", 1)], 6), ["......", "WWWWWW"]);
+    assert_eq!(edited(&[], 6), ["......", "WWWWWW"], "the shapes went");
+    assert_eq!(edited(&[], 2), ["..", "WW"]);
+    assert_eq!(edited(&[row("rock", 0)], 2), ["##", ".."]);
+    assert_eq!(edited(&[row("rock", 1)], 2), ["..", "##"]);
+    assert_eq!(edited(&[], 6), ["......", "WWWWWW"], "undone");
+    // The undos before that paint the shapes again.
+    assert_eq!(edited(&[row("wood", 1)], 6), ["......", "WWWWWW"]);
+    assert_eq!(edited(&[row("rock", 0)], 4), ["####", "...."]);
+    assert_eq!(edited(&[], 4), ["####", "...."]);
+    assert_eq!(sand.cells.text(), "4x2:1*4,0*4");
+}
+
 /// Painting pours a circle of a material where a point is in the world, over what it's told, and
 /// reading finds the material there.
 #[test]

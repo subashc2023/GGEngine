@@ -1272,7 +1272,11 @@ lines.
     as the scene loads. A grid without shapes saves its cells as text of runs, `index*count`, so
     a settled grid of 512 by 512 cells is about 3 KB.
   - Frames of a stopped game show the grid a new size or shape calls for, and the `Sand` keeps the
-    cells it holds: an undo, a wider size or a save finds them. A step takes the grid as shown.
+    cells it holds, so an undo finds them. A step takes the grid as shown.
+    - A save of a grid without shapes writes the cells it holds, past a smaller size too.
+    - A save of a grid given its first shape leaves its drawing out, as of any grid with shapes.
+    - A grid whose last shape goes shows the cells its first shape hid, or keeps what its shapes
+      painted if it had shapes since it was made.
 - **Worlds without edges are their generator and their edits.** A `TileWorld` beside a `TileGen`
   or a `TerrainGen` is a world of tiles 2^37 across each way, made a chunk of 32 by 32 tiles at a
   time ([tile_world.rs](crates/gg-sim/src/tile_world.rs)).

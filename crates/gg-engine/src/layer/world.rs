@@ -760,7 +760,11 @@ impl Context {
                 // The open scene lets go of the entities gone for good as the logs let go of
                 // their IDs. A refused step may drop its edit too.
                 let kept = self.scene.scenes.open.kept_gone(&self.world);
+                // A sand grid's cells follow from the shapes it had, so a replay, which draws no
+                // frame, shows them as the run did.
+                crate::sand::show(&mut self.world);
                 let done = self.scene.authors.edit(&mut self.world, edit);
+                crate::sand::show(&mut self.world);
                 self.scene.scenes.open.forget_released(&self.world, &kept);
                 let done = done?;
                 // This marks the world in the context's place. A copy's edits pass through to the

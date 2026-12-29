@@ -46,7 +46,8 @@ pub fn raw_cells(cells: &SandCells) -> &[u16] {
 ///   cells.
 /// - **Editing.** A stopped game's frames show the grid that its size and shapes call for, and keep
 ///   the cells it holds. So another size or an undo finds cells that a smaller size or a first
-///   shape hid. The next step takes the grid as shown.
+///   shape hid. A grid whose last shape goes shows the cells its first shape hid, or keeps what its
+///   shapes painted if it had shapes since it was made. The next step takes the grid as shown.
 /// - **Drawing.** The grid draws as a texture of a pixel a cell, sampled nearest, at its entity's
 ///   depth among sprites. A frame writes only the chunks that changed since the last.
 /// - **Colliding.** On an entity with a [`RigidBody2D`](crate::RigidBody2D), static and powder
@@ -498,8 +499,11 @@ impl Sand {
     }
 
     /// Makes the grid if it isn't made: from its shapes if it has none or they changed since they
-    /// made it, and to its size. Steps and frames make every grid first, so code needs this only
-    /// before reading a grid nothing has stepped or drawn.
+    /// made it, and to its size.
+    ///
+    /// Steps make every grid first, so code needs this only before reading a grid nothing has
+    /// stepped. Frames only show a grid as this would make it. The cells it holds past those shown
+    /// go at the next step, or at a call of this, [`set`](Self::set) or [`paint`](Self::paint).
     pub fn make(&mut self) {
         self.cells.take_kept();
         if self.repaints() {
@@ -508,6 +512,7 @@ impl Sand {
         } else if (self.cells.width, self.cells.height) != (self.width, self.height) {
             self.cells = self.cells.resized(self.width, self.height);
         }
+        self.cells.shaped = !self.shapes.is_empty();
     }
 
     /// Whether its shapes make its cells again: it has none, or the shapes changed since they made
@@ -525,19 +530,27 @@ impl Sand {
 
     /// Whether [`show`](Self::show) changes it.
     fn unshown(&self) -> bool {
-        match &self.cells.kept {
-            Some(kept) => kept.shown_for != self.shapes_digest(),
-            None => self.unmade(),
-        }
+        // One whose first shape came or last went says so ([`SandCells::shaped`]).
+        self.cells.shaped == self.shapes.is_empty()
+            || match &self.cells.kept {
+                Some(kept) => kept.shown_for != self.shapes_digest(),
+                None => self.unmade(),
+            }
     }
 
     /// Shows the cells [`make`](Self::make) would make, keeping those it holds
     /// ([`SandCells`]). An empty grid has none to keep, so it's made.
     fn show(&mut self) {
+        let shaped = !self.shapes.is_empty();
+        if !shaped && let Some(kept) = self.cells.kept.take_if(|kept| kept.cells.shaped) {
+            // Its last shapes went: it takes the cells they painted, not those of shapes before.
+            self.made = kept.shown_for;
+        }
         self.cells.take_kept();
         if !self.unmade() || self.cells.is_empty() {
             return self.make();
         }
+        self.cells.shaped &= shaped;
         let shown = match self.repaints() {
             true => self.painted(),
             false => self.cells.resized(self.width, self.height),
@@ -545,6 +558,7 @@ impl Sand {
         let cells = std::mem::replace(&mut self.cells, shown);
         let shown_for = self.shapes_digest();
         self.cells.kept = Some(Box::new(Kept { cells, shown_for }));
+        self.cells.shaped = shaped;
     }
 
     /// Puts material `material` at `x` of row `y`, and returns whether the cell changed. The cell
@@ -912,6 +926,9 @@ pub fn fill(world: &mut World) {
 
 /// Has each grid's cells be those a step would take up, for a frame to draw, and keeps those it
 /// holds: a frame between two edits of a stopped game loses no cell drawn by hand.
+///
+/// An edit shows them before and after it too, so what a grid holds after edits is the same in a
+/// replay, which draws no frame.
 ///
 /// It allocates nothing while every grid shows what its size and shapes call for.
 pub fn show(world: &mut World) {

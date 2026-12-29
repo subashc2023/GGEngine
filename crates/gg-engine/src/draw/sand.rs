@@ -269,8 +269,10 @@ mod tests {
     use gg_renderer::Textures;
 
     use super::SandTextures;
+    use crate::ecs::Operation;
+    use crate::edits::Edit;
     use crate::reflect::{Reflect, Value};
-    use crate::{Context, Sand, SandCells, SandMaterial, World};
+    use crate::{Context, Sand, SandCells, SandForm, SandMaterial, SandShape, World};
 
     /// A frame between two edits of a grid's size shows it at the size it has, and loses none of
     /// the cells drawn by hand.
@@ -291,6 +293,59 @@ mod tests {
             let cells = &cx.world().get::<Sand>(entity).expect("alive").cells;
             assert_eq!((cells.width(), &*cells.text()), (width, drawn));
             assert_eq!(cells.material(width - 1, 0), Some(u8::from(width == 4)));
+        }
+    }
+
+    /// Edits leave a grid the cells its last shapes painted, whether a frame drew between them, as
+    /// in a run, or none did, as in its replay.
+    #[test]
+    fn edits_leave_a_grid_alike_without_frames() {
+        let row = |y: i32| SandShape {
+            material: "rock".into(),
+            form: SandForm::Rect {
+                x: 0,
+                y,
+                width: 4,
+                height: 1,
+            },
+            ..SandShape::default()
+        };
+        let material = |name: &str| SandMaterial {
+            name: name.into(),
+            ..SandMaterial::default()
+        };
+        for frames in [true, false] {
+            let mut cx = Context::seeded(1);
+            let mut sand = Sand {
+                width: 4,
+                height: 2,
+                materials: ["air", "rock"].map(material).into(),
+                shapes: vec![row(0)],
+                ..Sand::default()
+            };
+            sand.make();
+            // As a run restored from a snapshot reads it.
+            let sand = Sand::from_value(&sand.to_value()).expect("read back");
+            let entity = cx.world_mut().spawn((sand,));
+            let id = cx.world().id(entity).expect("alive");
+            for shapes in [vec![row(1)], vec![]] {
+                if frames {
+                    cx.draw_world(1.0, 0.0, 0);
+                }
+                let set = Operation::Set {
+                    entity: id,
+                    component: "Sand".into(),
+                    path: "shapes".into(),
+                    value: shapes.to_value(),
+                };
+                let edit = Edit::Apply {
+                    author: "someone".into(),
+                    operations: vec![set],
+                };
+                cx.apply_edit(edit).expect("applied");
+            }
+            let cells = &cx.world().get::<Sand>(entity).expect("alive").cells;
+            assert_eq!(cells.text(), "4x2:0*4,1*4", "{frames}");
         }
     }
 
