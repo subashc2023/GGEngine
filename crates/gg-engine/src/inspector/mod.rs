@@ -77,7 +77,7 @@ use crate::{Context, DevUi, EntityId, Layer, Name, Reflect, World};
 /// - A row's menu also renames its entity in its row, copies its ID and moves it to the roots.
 /// - Dragging a row onto another makes its entity that one's last child. Dragging it onto the space
 ///   below the rows makes it a root. Each keeps its place in the world, as
-///   [`World::reparent_in_place`] says.
+///   [`Operation::ReparentInPlace`] says.
 /// - A double click, or the menu's Frame in View, frames the entity through the link, as
 ///   [`InspectorLink::framed`] says.
 /// - While the panel has the keys (from a press in it until a press elsewhere), F frames the
@@ -966,7 +966,9 @@ impl Inspector {
                     value: value.clone(),
                 })
                 .collect(),
-            Command::Reparent(entity, parent) => world.reparent_in_place(entity, parent),
+            Command::Reparent(entity, parent) => {
+                vec![Operation::ReparentInPlace { entity, parent }]
+            }
             // A set of the name it has, or an add of one. The log undoes both alike.
             Command::Rename(entity, name) => vec![match Inspected::name(world, entity) {
                 Some(_) => Operation::Set {

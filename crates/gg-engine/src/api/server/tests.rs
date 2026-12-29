@@ -634,6 +634,66 @@ fn an_edit_can_refer_to_an_earlier_create_even_on_replay() {
     assert_eq!(world.id(entity), Some(target));
 }
 
+/// A reparent in place keeps its entity's place as the edit's earlier operations leave it, under a
+/// parent they make too. While a copy plays, it does so in each world by that world's own places.
+#[test]
+fn a_reparent_in_place_keeps_its_entitys_place_in_each_world() {
+    let mut cx = Context::seeded(1);
+    let mut stack = Stack::default();
+    let at = |x: f64| crate::Transform {
+        translation: gg_core::math::DVec3::new(x, 0.0, 0.0),
+        ..crate::Transform::IDENTITY
+    };
+    let [enemy, _, crate_] = [("Enemy", 0.0), ("Group", 10.0), ("Crate", 1.0)]
+        .map(|(name, x)| cx.world_mut().spawn((crate::Name(name.to_owned()), at(x))));
+    stack.play(&mut cx, 0);
+    // As the copy's ticks might.
+    cx.world_mut().insert(enemy, at(50.0)).expect("alive");
+    let places = |cx: &Context, entity| {
+        let edited = &cx.dev.edited.as_ref().expect("a copy plays").world;
+        [cx.world(), edited].map(|world| {
+            let global = world.global_transform(entity).expect("alive");
+            global.matrix.translation.x
+        })
+    };
+    let mut offer = |cx: &mut Context, edit| {
+        let crate::layer::Offered::Now(done) = stack.offer(cx, edit, false) else {
+            panic!("applied now, outside a lockstep session");
+        };
+        done.expect("applied");
+        assert!(stack.take_not_kept().is_none());
+    };
+    let mut apply = |cx: &mut Context, asked: Value| {
+        let asked = serde_json::from_value(asked).expect("requests");
+        let edit = Edit::Apply {
+            author: "gg".to_owned(),
+            operations: operations(cx.world(), asked).expect("operations"),
+        };
+        offer(cx, edit);
+    };
+    let under = |id: &str, parent: &str| json!({"reparent": {"id": id, "parent": parent, "in_place": true}});
+    apply(&mut cx, json!([under("Enemy", "Group")]));
+    assert_eq!(places(&cx, enemy), [50.0, 0.0]);
+
+    let made = "00000000000000aa";
+    let made =
+        json!({"create": {"id": made, "components": {"Transform": {"translation": [5, 0, 0]}}}});
+    apply(&mut cx, json!([made, under("Crate", "00000000000000aa")]));
+    assert_eq!(places(&cx, crate_), [1.0, 1.0]);
+    let set = json!({"set": {"id": "Crate", "component": "Transform", "path": "translation.x",
+        "value": 9}});
+    apply(&mut cx, json!([set, under("Crate", "Group")]));
+    assert_eq!(places(&cx, crate_), [14.0, 14.0]);
+    for expected in [[1.0, 1.0], [1.0, 1.0]] {
+        let undo = Edit::Undo {
+            author: "gg".to_owned(),
+            force: false,
+        };
+        offer(&mut cx, undo);
+        assert_eq!(places(&cx, crate_), expected);
+    }
+}
+
 /// The tool API's errors list every name an agent picks from, each by its first 64 bytes, past the
 /// 2 KiB of names an error a script gets lists: a world's types where a request names one that
 /// isn't there, a type's fields where a path or a value does, and an enum's variants. So do

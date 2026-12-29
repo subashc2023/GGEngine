@@ -16,13 +16,13 @@ use gg_core::{Error, Result};
 #[cfg(feature = "dev")]
 use gg_diag::About;
 
-#[cfg(feature = "dev")]
-use crate::EntityId;
 use crate::World;
 use crate::codes;
 use crate::package::Files;
 #[cfg(feature = "dev")]
 pub(crate) use crate::registry::Prefab;
+#[cfg(feature = "dev")]
+use crate::{Entity, EntityId};
 
 /// The most bytes a prefab's file may have: a load reads it whole.
 const MOST: u64 = 16 << 20;
@@ -70,7 +70,8 @@ impl crate::Context {
     /// - `engine.no_root` in a game that names no asset root.
     /// - `ecs.no_entity` for an ID no living entity has.
     /// - what `World::save_prefab` fails with, such as for a subtree that wouldn't link to the
-    ///   text.
+    ///   text. A playing copy's subtree must link to it too: play may have taken an entity or a
+    ///   component from it.
     /// - `asset.bad_prefab` for a text of more than 16 MiB, which no load reads.
     /// - `asset.outside_root` for a path outside the root, through a missing folder named `..`, or
     ///   in a folder the asset scan doesn't reach ([`reached`](gg_api::asset::reached)): one
@@ -100,6 +101,17 @@ impl crate::Context {
             .with_about(About::default().entity(id.get()))
         })?;
         let text = world.save_prefab(entity)?;
+        // The link goes to the playing copy before the scene as edited, so it must apply there too.
+        if !std::ptr::eq(world, self.world()) {
+            let playing = self.world().entity(id).unwrap_or(Entity::DEAD);
+            self.world().links_text(playing, &text).map_err(|error| {
+                let message = format!(
+                    "play has changed what a prefab of entity {id} would hold, so stop the game \
+                     to save it: {error}"
+                );
+                error.with_message(message)
+            })?;
+        }
         if text.len() as u64 > MOST {
             let message = format!(
                 "entity {id} and its descendants make a prefab's text of {} bytes, and a prefab's \

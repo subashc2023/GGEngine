@@ -131,9 +131,9 @@ impl Default for Log {
 
 /// An edit: its operations as applied, and their inverses, in applied order.
 ///
-/// The inverses are of each operation and of the sets a delete clears with
-/// ([`Log::apply_all`]). `of` maps each inverse to its operation's index, so the Inspector's undo
-/// shows the operations the author gave.
+/// The inverses are of each operation, and of the sets a delete clears with and a reparent in
+/// place keeps its place with ([`Log::apply_all`]). `of` maps each inverse to its operation's
+/// index, so the Inspector's undo shows the operations the author gave.
 struct Entry {
     operations: Vec<Operation>,
     inverses: Vec<Inverse>,
@@ -239,8 +239,11 @@ impl Log {
     /// instance. Such a field is set to that entity after the edit's operations apply, like a
     /// scene file names it.
     ///
-    /// Fails like the first refused operation, naming it if there are others. A refused clearing
-    /// set fails like the delete.
+    /// A set of its entity's transform follows each reparent in place
+    /// ([`ReparentInPlace`](Operation::ReparentInPlace)), kept with it the same way.
+    ///
+    /// Fails like the first refused operation, naming it if there are others. Such a set that's
+    /// refused fails like its delete or reparent.
     pub fn apply_all(&mut self, world: &mut World, mut operations: Vec<Operation>) -> Result<()> {
         if operations.is_empty() {
             return Ok(());
@@ -261,12 +264,20 @@ impl Log {
                 of.push(i);
                 cleared.push((i, set, named));
             }
+            let place = batch.world().keeps_place(operation);
             let inverse = batch
                 .apply(operation)
                 .map_err(|error| refused(error, count, i, operation, false))?;
             fields.extend(ops::field_of(operation));
             fields.extend(inverse.excluded());
             of.push(i);
+            if let Some(mut set) = place {
+                batch
+                    .apply(&mut set)
+                    .map_err(|error| refused(error, count, i, operation, true))?;
+                fields.extend(ops::field_of(&set));
+                of.push(i);
+            }
         }
         for (i, set, named) in cleared {
             let Operation::Set {
@@ -984,11 +995,11 @@ fn roll_back(world: &mut World, inverses: Vec<Inverse>) {
     }
 }
 
-/// `error` as the refusal of `operation` (the `i`th of `count`, or a clearing set if `clearing`),
-/// naming it if there are others.
-fn refused(error: Error, count: usize, i: usize, operation: &Operation, clearing: bool) -> Error {
+/// `error` as the refusal of `operation` (the `i`th of `count`, or a set the log applies with it
+/// if `with`), naming it if there are others.
+fn refused(error: Error, count: usize, i: usize, operation: &Operation, with: bool) -> Error {
     // The set's own refusal says which set: `can't set ... of ...: ...`.
-    let error = if clearing {
+    let error = if with {
         let message = format!("can't {operation}: {error}");
         error.with_message(message)
     } else {

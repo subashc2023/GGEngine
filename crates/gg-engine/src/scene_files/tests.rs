@@ -1624,6 +1624,65 @@ fn a_prefab_saved_while_a_copy_plays_holds_the_scene_as_edited() {
     }
 }
 
+/// A prefab the playing copy can't link, for what play took from its entities, writes no file.
+#[test]
+fn a_prefab_the_playing_copy_cant_link_is_not_saved() {
+    let dir = Scratch::new("scene-files-through-unlinkable");
+    let (mut cx, mut stack, main) = playing(&dir);
+    let child = Operation::Create {
+        entity: None,
+        parent: Some(main),
+        components: vec![("Transform".into(), Transform::IDENTITY.to_value())],
+    };
+    let child = apply(&mut cx, &mut stack, "gg", vec![child])[0];
+    // As the copy's ticks might.
+    let taken = cx.world().entity(child).expect("alive");
+    cx.world_mut().despawn(taken).expect("alive");
+    let refused = cx.save_prefab(main, None).err().expect("refused");
+    assert_eq!(refused.code(), "ecs.prefab_missing", "{refused}");
+    assert!(refused.to_string().contains("stop"), "{refused}");
+    assert!(!dir.0.join("prefabs").exists(), "nothing written");
+    stack.stop(&mut cx);
+    cx.save_prefab(main, None).expect("saved as edited");
+}
+
+/// An author's edits as a session the playing copy's game hosts goes on are kept, the joiner's
+/// too, and a save writes them. An edit of the copy alone stays out, and what the world as edited
+/// refuses is answered.
+#[test]
+fn edits_as_a_playing_copy_hosts_a_session_are_kept() {
+    let dir = Scratch::new("scene-files-through-hosted");
+    let (mut cx, mut stack, main) = playing(&dir);
+    let net = Net::Host(crate::args::Listen::at("127.0.0.1:0"));
+    let code = crate::net::TESTED;
+    stack.lockstep(Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]).expect("hosting"));
+    let spawned = cx.world_mut().spawn(Transform::IDENTITY);
+    let spawned = cx.world().id(spawned).expect("alive");
+    let offered =
+        [(main, 3.0, false), (main, 4.0, true), (spawned, 5.0, false)].map(|(id, x, play)| {
+            let author = "gg".to_owned();
+            let operations = vec![set_x(id, x)];
+            match stack.offer(&mut cx, Edit::Apply { author, operations }, play) {
+                Offered::Later(ticket) => ticket,
+                Offered::Now(_) => panic!("applied at a tick, in a lockstep session"),
+            }
+        });
+    for number in 0..=DELAY {
+        assert!(stack.tick(&mut cx, Tick { number }), "{number}");
+    }
+    assert_eq!((x(cx.world(), main), x(cx.world(), spawned)), (4.0, 5.0));
+    assert_eq!(x(held(&cx), main), 3.0);
+    let not_kept = offered.map(|ticket| {
+        let (_, done) = stack.offered(ticket).expect("its tick ran");
+        done.expect("applied");
+        stack.take_not_kept().map(|error| error.code().as_str())
+    });
+    assert_eq!(not_kept, [None, None, Some("play.not_kept")]);
+    open_scene::save(&mut cx, None, true).expect("saved");
+    let text = fs::read_to_string(dir.0.join("scenes/main.ron")).expect("read");
+    assert_eq!(x(&load_transforms(&text), main), 3.0);
+}
+
 /// In a scene the copy changed to, an edit of a cell's entity isn't kept, and the refusal says why.
 /// The scene's own entities' edits are, and a save writes them and no cell.
 ///

@@ -18,6 +18,8 @@ use super::Edited;
 use super::Ticker;
 use super::here::{Away, Here, Hop};
 use super::queued::PLAYER_INPUT;
+#[cfg(feature = "dev")]
+use super::through::{Passed, Through};
 use super::tick_thread::TickThread;
 use super::{Asked, Commands, Context, Layer, LookMotion, Share, Tick, Ticks};
 #[cfg(feature = "dev")]
@@ -83,13 +85,10 @@ pub(crate) struct Stack {
     /// while the context drops, without crossing into a snapshot for another run.
     #[cfg(feature = "dev")]
     counts: Option<super::RevisionCounts>,
-    /// The refusal, `play.not_kept`, of the last edit [`offer`](Self::offer) applied, where the
-    /// playing copy took it and its scene as edited didn't. Its answer takes it.
+    /// What became past the playing copy of the edit [`offer`](Self::offer) last applied, or
+    /// [`offered`](Self::offered) last answered. Its answer takes the refusal.
     #[cfg(feature = "dev")]
-    not_kept: Option<Error>,
-    /// Whether that edit passed through the copy to its scene as edited.
-    #[cfg(feature = "dev")]
-    passed: bool,
+    passed: Passed,
 }
 
 /// The stack's half that ticks: each layer's ticker, and what records, carries and checks ticks.
@@ -860,8 +859,15 @@ impl Stack {
     /// plays, it's any edit.
     #[cfg(feature = "dev")]
     pub(crate) fn offer(&mut self, cx: &mut Context, edit: Edit, play: bool) -> Offered {
+        self.passed = Passed::default();
         match &mut self.ticking.net {
-            Some(Session::Peer(net)) => Offered::Later(net.offer(edit)),
+            Some(Session::Peer(net)) => {
+                let ticket = net.offer(edit);
+                if play {
+                    net.keep_to_copy(ticket);
+                }
+                Offered::Later(ticket)
+            }
             Some(Session::Client(_)) => Offered::Now(Err(Error::new(
                 codes::NET_NO_EDIT,
                 "a client's world goes as its server's, whose next state would take an edit of \
@@ -869,32 +875,33 @@ impl Stack {
             ))),
             Some(Session::Server(_)) | None => {
                 let mut edit = edit;
-                let through = super::through::Through::before(cx, &mut edit, play);
+                let through = Through::before(cx, &mut edit, play);
                 let apply = |cx: &mut Context, edit| self.edit(cx, edit);
                 let done = scene_files::client_edit(cx, edit, apply);
                 if done.is_ok() {
                     cx.dev.revisions += 1;
                 }
-                let authored = cx.dev.counts.authored;
-                self.not_kept = through.and_then(|through| through.pass(cx, &done));
-                self.passed = cx.dev.counts.authored != authored;
+                if let Some(through) = through {
+                    self.passed = through.passed(cx, &done);
+                }
                 Offered::Now(done)
             }
         }
     }
 
-    /// Takes the refusal of the last edit [`offer`](Self::offer) applied now, where the playing
-    /// copy took it and its scene as edited refused it (`play.not_kept`).
+    /// Takes the refusal of the last edit [`offer`](Self::offer) applied now, or
+    /// [`offered`](Self::offered) answered, where the playing copy took it and its scene as edited
+    /// refused it (`play.not_kept`).
     #[cfg(feature = "dev")]
     pub(crate) fn take_not_kept(&mut self) -> Option<Error> {
-        self.not_kept.take()
+        self.passed.not_kept.take()
     }
 
-    /// Whether the last edit [`offer`](Self::offer) applied now passed through a playing copy to
-    /// its scene as edited, as no edit of only the copy does, nor an undo of one.
+    /// Whether that edit passed through a playing copy to its scene as edited, as no edit of only
+    /// the copy does, nor an undo of one.
     #[cfg(feature = "dev")]
     pub(crate) fn passed(&self) -> bool {
-        self.passed
+        self.passed.kept
     }
 
     /// Applies the edits the game's own Inspectors made since ([`Authored`]), in order, between
@@ -1049,7 +1056,11 @@ impl Stack {
     #[cfg(feature = "dev")]
     pub(crate) fn offered(&mut self, ticket: Ticket) -> Option<(u64, Result<Done>)> {
         match &mut self.ticking.net {
-            Some(Session::Peer(net)) => net.done(ticket),
+            Some(Session::Peer(net)) => {
+                let done = net.done(ticket)?;
+                self.passed = net.passed(ticket);
+                Some(done)
+            }
             _ => {
                 let why = "the run left its session before it said what the edit did: read the \
                            world to see whether it applied, and send it again if it didn't";
@@ -1967,15 +1978,37 @@ impl Stack {
         let merged = net.inputs(tick.number, cx);
         for (ticket, input) in &merged.inputs {
             let done = match input {
-                // A client's edit, on either peer.
+                // A client's edit, on either peer. On the host, it passes through a playing copy
+                // to the scene as edited, which the host's saves write.
                 Outside::Edit(edit) => {
+                    #[cfg_attr(
+                        not(feature = "dev"),
+                        allow(unused_mut, reason = "only development builds pass edits through")
+                    )]
+                    let mut edit = edit.clone();
+                    #[cfg(feature = "dev")]
+                    let through = match net {
+                        Session::Peer(peer) if peer.hosts() => {
+                            let play = ticket.is_some_and(|ticket| peer.keeps_to_copy(ticket));
+                            Through::before(cx, &mut edit, play)
+                        }
+                        _ => None,
+                    };
                     let apply = |cx: &mut Context, edit: Edit| {
                         if let Some(recorder) = recorder.as_mut() {
                             recorder.edited(&edit.to_value(), &cx.world);
                         }
                         cx.apply_edit(edit)
                     };
-                    scene_files::client_edit(cx, edit.clone(), apply)
+                    let done = scene_files::client_edit(cx, edit, apply);
+                    #[cfg(feature = "dev")]
+                    if let Some(through) = through {
+                        let passed = through.passed(cx, &done);
+                        if let (Session::Peer(peer), Some(ticket)) = (&mut *net, ticket) {
+                            peer.did_pass(*ticket, passed);
+                        }
+                    }
+                    done
                 }
                 #[cfg(feature = "dev")]
                 Outside::Scene { author, text } => {

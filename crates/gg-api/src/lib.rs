@@ -440,6 +440,8 @@
 //!     have;
 //!   - `ecs.prefab_entity`: an entity an instance's prefab gives; `scene.prefab_variant`: an
 //!     instance's root; `ecs.model_node`: a model's node;
+//!   - `ecs.prefab_missing`, `ecs.prefab_parent`: play took an entity or a component from the
+//!     subtree, or moved an entity in it, so the playing copy can't link it. `stop` first;
 //!   - `asset.outside_root`: a path outside the asset root, whose folder isn't there, or that the
 //!     scan skips ([`asset::reached`]), such as one in a folder starting `.`, a `target` or a
 //!     top-level `tests`;

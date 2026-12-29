@@ -582,7 +582,10 @@ port the OS picks. Clients can:
   - A project's game that can stop starts so, playing a copy of the world its layers attached. So
     a scene save writes what authors made, not what play did.
   - Authors' edits and scene files' saves pass through to the world as edited, by ID, as the copy's
-    log applied them.
+    log applied them. They do so on the host of a session the copy's game started, at the tick that
+    applies them.
+  - A reparent in place keeps the entity's place in each world by that world's own transforms. So
+    what the copy's ticks moved stays out of the scene.
   - The copy plays with copies of the authors' logs. So its undo steps on into edits made before
     `play`. An undo passes through only where both logs would step the same edit.
   - The world as edited refuses edits of what the copy's ticks made (`play.not_kept`).

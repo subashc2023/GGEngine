@@ -623,6 +623,10 @@ pub(crate) fn operation_value(operation: &Operation) -> Value {
             "Reparent",
             vec![entity(of), ("parent".into(), maybe(parent))],
         ),
+        Operation::ReparentInPlace { entity: of, parent } => (
+            "ReparentInPlace",
+            vec![entity(of), ("parent".into(), maybe(parent))],
+        ),
         Operation::Unlink { entity: of } => ("Unlink", vec![entity(of)]),
         Operation::Link { entity: of, prefab } => (
             "Link",
@@ -716,11 +720,12 @@ pub(crate) fn operation(value: &Value) -> Result<Operation> {
                 value: value.clone(),
             }
         }
-        "Reparent" => {
+        "Reparent" | "ReparentInPlace" => {
             let [of, parent] = reflect::pick(fields, ["entity", "parent"])?;
-            Operation::Reparent {
-                entity: entity(of)?,
-                parent: maybe(parent, "parent")?,
+            let (entity, parent) = (entity(of)?, maybe(parent, "parent")?);
+            match name {
+                "Reparent" => Operation::Reparent { entity, parent },
+                _ => Operation::ReparentInPlace { entity, parent },
             }
         }
         "Unlink" => {
@@ -757,6 +762,7 @@ pub(crate) fn operation(value: &Value) -> Result<Operation> {
                 "Remove",
                 "Set",
                 "Reparent",
+                "ReparentInPlace",
                 "Unlink",
                 "Link",
                 "Revert",

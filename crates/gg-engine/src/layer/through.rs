@@ -42,6 +42,15 @@ pub(crate) struct Through {
     play: bool,
 }
 
+/// What became of an edit of a playing copy past the copy.
+#[derive(Default)]
+pub(crate) struct Passed {
+    /// Whether a world that keeps edits took it.
+    pub(super) kept: bool,
+    /// The refusal, `play.not_kept`, of what the copy took and no world keeps.
+    pub(super) not_kept: Option<Error>,
+}
+
 impl Through {
     /// Notes the copy's log before it takes `edit`.
     ///
@@ -105,6 +114,14 @@ impl Through {
         })
     }
 
+    /// Like [`pass`](Self::pass), and says whether a world keeps the edit.
+    pub(crate) fn passed(self, cx: &mut Context, done: &Result<Done>) -> Passed {
+        let before = cx.dev.counts.authored;
+        let not_kept = self.pass(cx, done);
+        let kept = cx.dev.counts.authored != before;
+        Passed { kept, not_kept }
+    }
+
     /// Passes the edit through to the world that keeps it ([`Context::keeper`]), in the way `done`
     /// says the copy took it.
     ///
@@ -124,7 +141,7 @@ impl Through {
     ///
     /// Returns the refusal it warned of, `play.not_kept`, for an edit the copy took and no world
     /// keeps.
-    pub(crate) fn pass(self, cx: &mut Context, done: &Result<Done>) -> Option<Error> {
+    fn pass(self, cx: &mut Context, done: &Result<Done>) -> Option<Error> {
         let took = done.is_ok();
         let undo = matches!(self.edit, Edit::Undo { .. });
         let author = self.edit.author();

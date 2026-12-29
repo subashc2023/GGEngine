@@ -39,6 +39,8 @@ pub(crate) use stack::Offered;
 #[cfg(feature = "dev")]
 pub(crate) use stack::ROLLBACK_RESTART;
 pub(crate) use stack::Stack;
+#[cfg(feature = "dev")]
+pub(crate) use through::Passed;
 pub(crate) use ticks::Share;
 pub use ticks::{Queue, Queued, Ticker, Ticks};
 pub(crate) use window::refresh_rate;

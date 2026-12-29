@@ -332,9 +332,20 @@ impl World {
             scratch.set_field(roots[0], "Transform", "", &identity)?;
         }
         let (text, _) = write::save(&scratch, &roots, true)?;
-        let template = Expanding::default().text_template(self, &text)?;
-        self.linkable(root, template, "the prefab saved")?;
+        self.links_text(root, &text)?;
         Ok(text)
+    }
+
+    /// Checks that `root` links to a prefab of `text`, as a copy of this world that
+    /// [saved](Self::save_prefab) it does.
+    ///
+    /// Fails like [`Operation::Link`](crate::ecs::Operation::Link).
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn links_text(&self, root: Entity, text: &str) -> Result<()> {
+        self.locate(root)?;
+        let template = Expanding::default().text_template(self, text)?;
+        self.linkable(root, template, "the prefab saved")
     }
 
     /// The entity IDs of scene `text`, read by syntax only.

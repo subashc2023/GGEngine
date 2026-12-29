@@ -9,7 +9,7 @@ use crate::{ModelRoot, PrefabRoot};
 
 /// A single operation checks before changing structure. A delete may first clear references
 /// with sets. For those sets and ordinary field batches, typed inverses plus the original
-/// change marks suffice.
+/// change marks suffice. A reparent in place counts as several, for the set that follows it.
 ///
 /// A structural batch can also change row order, sibling links, slots, the ID stream and
 /// pending script hooks. Stage it until even its implicit sets succeed. An exclusive set can
@@ -24,7 +24,8 @@ pub(super) struct Batch<'a> {
 
 impl<'a> Batch<'a> {
     pub(super) fn new(live: &'a mut World, operations: &[Operation]) -> Self {
-        let multiple = operations.len() > 1;
+        let multiple =
+            operations.len() > 1 || matches!(operations, [Operation::ReparentInPlace { .. }]);
         let stage = multiple && operations.iter().any(|op| !ordinary_set(live, op));
         Self {
             staged: stage.then(|| Box::new(live.stage_edit())),

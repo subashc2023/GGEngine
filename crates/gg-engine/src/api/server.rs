@@ -750,6 +750,7 @@ impl Api {
             .extract_if(.., |(_, ticket, _)| stack.offered_is_done(*ticket));
         for (reply, ticket, offer) in applied.collect::<Vec<_>>() {
             if let Some((ticks, done)) = stack.offered(ticket) {
+                let offer = offer.passed(kept(cx, stack));
                 self.answer_done(reply, offer, ticks, done);
             }
         }
@@ -1960,8 +1961,8 @@ impl Api {
             {
                 Ok((id, saved)) => {
                     let name = cx.world().assets().prefab_name(saved.prefab).to_owned();
-                    // The link applies: the save checked it against this world as it wrote the
-                    // file.
+                    // The link applies: the save checked it against this world, and the scene as
+                    // edited, before it wrote the file.
                     let link = Operation::Link {
                         entity: id,
                         prefab: saved.prefab,
@@ -2212,9 +2213,9 @@ impl Drop for Api {
     }
 }
 
-/// What became of the edit `stack` just offered, for its answer: the scene that keeps it where that
-/// isn't the open scene, or why nothing keeps what the playing copy took. Neither for an edit of
-/// only the copy.
+/// What became of the edit `stack` just applied or answered, for its answer: the scene that keeps
+/// it where that isn't the open scene, or why nothing keeps what the playing copy took. Neither for
+/// an edit of only the copy.
 fn kept(cx: &Context, stack: &mut Stack) -> (Option<String>, Option<Failure>) {
     let kept_in = cx.kept_in().filter(|_| stack.passed()).map(str::to_owned);
     (kept_in, stack.take_not_kept().map(|error| failure(&error)))

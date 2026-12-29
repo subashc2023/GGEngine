@@ -1206,7 +1206,7 @@ fn frames_that_change_nothing_send_nothing() {
 /// - Each operation goes as an apply of its own.
 #[test]
 fn a_pass_sends_the_authors_edits_in_order() {
-    use Operation::{Add, Create, Duplicate, Reparent};
+    use Operation::{Add, Create, Duplicate, ReparentInPlace};
     use edits::Edit::{Amend, Apply, Redo, Undo};
 
     let mut world = World::default();
@@ -1314,7 +1314,7 @@ fn a_pass_sends_the_authors_edits_in_order() {
             copies: vec![],
         },
         add("Sprite".into(), sprite),
-        Reparent {
+        ReparentInPlace {
             entity,
             parent: None,
         },

@@ -60,7 +60,7 @@ use unlinked::Unlike;
 ///   for its undo; `ops.bad_copies` for copies' IDs not given one each.
 /// - Remove: `reflect.missing_component`.
 /// - Set: like `set_field`, except for a `PrefabRoot` (below).
-/// - Reparent: like [`World::set_parent`].
+/// - Reparent, in place or not: like [`World::set_parent`].
 ///
 /// An instance of a prefab ([`PrefabRoot`]) is one edit with its root.
 ///
@@ -137,6 +137,16 @@ pub enum Operation {
     },
     /// Makes `entity` the last of `parent`'s children, or a root, like `set_parent`.
     Reparent {
+        entity: EntityId,
+        parent: Option<EntityId>,
+    },
+    /// Like `Reparent`, keeping `entity`'s place in the world, as an editor's reparent does.
+    ///
+    /// The [`Log`](super::Log) sets its [`Transform`](crate::Transform) to that place in the new
+    /// parent's space, as the edit's earlier operations left the two. So each world that takes
+    /// the edit keeps the place its own entity has. Any shear is lost. Where there's no transform,
+    /// the parent stays, or the parent is flattened to no size, it's only a reparent.
+    ReparentInPlace {
         entity: EntityId,
         parent: Option<EntityId>,
     },
@@ -218,6 +228,7 @@ impl Operation {
             | Self::Remove { entity, .. }
             | Self::Set { entity, .. }
             | Self::Reparent { entity, .. }
+            | Self::ReparentInPlace { entity, .. }
             | Self::Unlink { entity }
             | Self::Link { entity, .. }
             | Self::Revert { entity, .. } => Some(*entity),
@@ -247,14 +258,12 @@ impl fmt::Display for Operation {
                 path,
                 ..
             } => write!(f, "set `{}` of {entity}", reflect::join(component, path)),
-            Self::Reparent {
-                entity,
-                parent: Some(parent),
-            } => write!(f, "make {entity} a child of {parent}"),
-            Self::Reparent {
-                entity,
-                parent: None,
-            } => write!(f, "make {entity} a root"),
+            Self::Reparent { entity, parent } | Self::ReparentInPlace { entity, parent } => {
+                match parent {
+                    Some(parent) => write!(f, "make {entity} a child of {parent}"),
+                    None => write!(f, "make {entity} a root"),
+                }
+            }
             Self::Unlink { entity } => write!(f, "unlink {entity}"),
             Self::Link { entity, .. } => write!(f, "link {entity}"),
             Self::Revert {
@@ -1201,6 +1210,7 @@ impl World {
             | Operation::Delete { .. }
             | Operation::Remove { .. }
             | Operation::Reparent { .. }
+            | Operation::ReparentInPlace { .. }
             | Operation::Unlink { .. }
             | Operation::Link { .. } => {
                 return undo;
@@ -1314,7 +1324,8 @@ impl World {
         // A model's nodes belong to the model. They change with their root and take no children.
         let touched = match operation {
             Operation::Create { parent, .. } => [*parent, None],
-            Operation::Reparent { entity, parent } => [Some(*entity), *parent],
+            Operation::Reparent { entity, parent }
+            | Operation::ReparentInPlace { entity, parent } => [Some(*entity), *parent],
             Operation::Duplicate { entity, .. }
             | Operation::Delete { entity }
             | Operation::Add { entity, .. }
@@ -1556,7 +1567,8 @@ impl World {
                     fit_models,
                 )?
             }
-            Operation::Reparent { entity, parent } => {
+            Operation::Reparent { entity, parent }
+            | Operation::ReparentInPlace { entity, parent } => {
                 let child = self.living(*entity).map_err(refused)?;
                 let parent = parent.map(|parent| self.living(parent));
                 let parent = parent.transpose().map_err(refused)?;
@@ -1711,6 +1723,7 @@ impl World {
         let (id, component) = match operation {
             Operation::Delete { entity }
             | Operation::Reparent { entity, .. }
+            | Operation::ReparentInPlace { entity, .. }
             | Operation::Unlink { entity }
             | Operation::Link { entity, .. } => (*entity, None),
             Operation::Add {
@@ -2651,11 +2664,13 @@ pub(super) fn field_of(operation: &Operation) -> Option<Field> {
             component: component.clone(),
             path: String::new(),
         }),
-        Operation::Reparent { entity, .. } => Some(Field {
-            entity: *entity,
-            component: "Parent".into(),
-            path: String::new(),
-        }),
+        Operation::Reparent { entity, .. } | Operation::ReparentInPlace { entity, .. } => {
+            Some(Field {
+                entity: *entity,
+                component: "Parent".into(),
+                path: String::new(),
+            })
+        }
         _ => None,
     }
 }
@@ -2927,6 +2942,7 @@ pub(super) fn operation_bytes(operation: &Operation) -> u64 {
         Operation::Duplicate { copies, .. } => (copies.len() as u64).saturating_mul(8),
         Operation::Delete { .. }
         | Operation::Reparent { .. }
+        | Operation::ReparentInPlace { .. }
         | Operation::Unlink { .. }
         | Operation::Link { .. } => 0,
         Operation::Add {

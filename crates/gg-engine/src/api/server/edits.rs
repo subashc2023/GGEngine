@@ -47,6 +47,22 @@ pub(super) enum Offer {
     },
 }
 
+impl Offer {
+    /// It with what became of it past the playing copy, as [`kept`](super::kept) gives it.
+    pub(super) fn passed(mut self, (scene, refusal): (Option<String>, Option<Failure>)) -> Self {
+        if let Self::Apply {
+            kept_in, not_kept, ..
+        }
+        | Self::Step {
+            kept_in, not_kept, ..
+        } = &mut self
+        {
+            (*kept_in, *not_kept) = (scene, refusal);
+        }
+        self
+    }
+}
+
 impl Api {
     /// Answers `reply` now if the edit applied (`ticks` is the next tick). In a lockstep session,
     /// keeps `reply` until the tick the edit applies before.
@@ -385,15 +401,7 @@ fn read_operations(
 ) -> Result<Vec<Operation>, Failure> {
     let count = given.len();
     let operations = given.into_iter().enumerate().map(|(i, operation)| {
-        let read = match operation {
-            gg_api::Operation::Reparent {
-                id,
-                parent,
-                in_place: true,
-            } => reparent_in_place(world, &id, parent.as_deref()),
-            operation => operation_of(world, names, operation).map(|operation| vec![operation]),
-        };
-        read.map_err(|error| {
+        operation_of(world, names, operation).map_err(|error| {
             let failure = failure(&error);
             if count == 1 {
                 return failure;
@@ -404,18 +412,7 @@ fn read_operations(
             )
         })
     });
-    let operations: Vec<Vec<Operation>> = operations.collect::<Result<_, _>>()?;
-    Ok(operations.into_iter().flatten().collect())
-}
-
-/// The operations of an `in_place` `reparent` of `id` under `parent`.
-///
-/// [`World::reparent_in_place`] finds them as the request comes. Outside a lockstep session the
-/// edit applies at once.
-fn reparent_in_place(world: &World, id: &str, parent: Option<&str>) -> Result<Vec<Operation>> {
-    let parent = parent.map(|parent| Subject::of(parent).resolve(world));
-    let parent = parent.transpose()?;
-    Ok(world.reparent_in_place(Subject::of(id).resolve(world)?, parent))
+    operations.collect()
 }
 
 fn operation_of(
@@ -495,10 +492,17 @@ fn operation_of(
             component: component.into(),
             path,
         },
-        Given::Reparent { id: of, parent, .. } => Operation::Reparent {
-            entity: id(&of)?,
-            parent: maybe(parent)?,
-        },
+        Given::Reparent {
+            id: of,
+            parent,
+            in_place,
+        } => {
+            let (entity, parent) = (id(&of)?, maybe(parent)?);
+            match in_place {
+                true => Operation::ReparentInPlace { entity, parent },
+                false => Operation::Reparent { entity, parent },
+            }
+        }
         Given::Unlink { id: of } => Operation::Unlink { entity: id(&of)? },
         Given::Revert {
             id: of,

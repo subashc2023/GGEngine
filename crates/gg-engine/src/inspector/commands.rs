@@ -36,7 +36,7 @@ pub(super) enum Command {
     /// Makes the entity the last of the second's children, or a root for `None`.
     ///
     /// The entity keeps where it is in the world, as
-    /// [`World::reparent_in_place`](crate::World::reparent_in_place) says.
+    /// [`ReparentInPlace`](crate::ecs::Operation::ReparentInPlace) says.
     Reparent(EntityId, Option<EntityId>),
     /// Sets the entity's [`Name`](crate::Name), or gives it one.
     Rename(EntityId, String),

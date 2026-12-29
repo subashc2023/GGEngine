@@ -1425,9 +1425,10 @@ copy plays, it's any edit. Fails with `api.stopped` while the game is stopped.
 Writes the prefab and its ID file at PATH, in a folder under the asset root that its scan reaches,
 made if missing, or in `prefabs` named after the entity, writing over nothing; and links ENTITY to
 it as one edit, which `undo` unlinks, leaving the file. Its entities keep their IDs. While a copy
-plays, it saves them as its scene as edited has them. Prints the prefab's path and name. ENTITY is
-an ID or a name, as `entity` takes it. The run that saves it has it loaded; a run started afresh has
-it only where code loads it (`Context::add_prefab`) or a scene names it, as a script's spawn needs.
+plays, it saves them as its scene as edited has them, and refuses where play took one of them away:
+`gg stop` first. Prints the prefab's path and name. ENTITY is an ID or a name, as `entity` takes it.
+The run that saves it has it loaded; a run started afresh has it only where code loads it
+(`Context::add_prefab`) or a scene names it, as a script's spawn needs.
 ",
             },
             Help {

@@ -310,63 +310,53 @@ impl World {
         })
     }
 
-    /// The operations that make `entity` the last child of `parent` (a root for `None`), keeping
-    /// its place in the world.
+    /// The set of `entity`'s [`Transform`] that keeps its place in the world as `operation`, a
+    /// [`ReparentInPlace`](Operation::ReparentInPlace) yet to apply, moves it.
     ///
-    /// An editor's reparent works like this. The operations are:
+    /// It's decomposed from the entity's and the new parent's world matrices, which loses any
+    /// shear and rounds a little.
     ///
-    /// - the reparent, which keeps its [`Transform`], so it moves with its new parent;
-    /// - a set of its transform to its place in the new parent's space, decomposed from the two
-    ///   world matrices. The decomposition loses any shear and rounds a little.
-    ///
-    /// Applied as one edit, they undo as one. The operations are only the reparent where there's
-    /// nothing to keep, or nothing can be kept:
+    /// `None` for other operations, and where there's nothing to keep, or nothing can be kept:
     ///
     /// - no transform: the entity goes to the new parent's origin;
     /// - the parent stays, or is flattened to no size;
     /// - the entity or parent isn't alive, or the parent is the entity or a descendant. The
-    ///   reparent refuses these when applied.
-    pub fn reparent_in_place(&self, entity: EntityId, parent: Option<EntityId>) -> Vec<Operation> {
-        let reparent = Operation::Reparent { entity, parent };
-        let Some(child) = self.entity(entity) else {
-            return vec![reparent];
+    ///   reparent refuses these.
+    pub(super) fn keeps_place(&self, operation: &Operation) -> Option<Operation> {
+        let &Operation::ReparentInPlace { entity, parent } = operation else {
+            return None;
         };
-        let to = match parent.map(|parent| self.entity(parent)) {
-            Some(None) => return vec![reparent],
-            Some(Some(to)) => Some(to),
+        let child = self.entity(entity)?;
+        let to = match parent {
+            Some(parent) => Some(self.entity(parent)?),
             None => None,
         };
-        let stays = self.parent(child).ok() == Some(to);
-        let (Some(_), false, Ok(placed)) = (
-            self.get::<Transform>(child),
-            stays,
-            self.global_transform(child),
-        ) else {
-            return vec![reparent];
-        };
-        let space = match to.map(|to| self.global_transform(to)) {
-            Some(Ok(global)) => global.matrix,
-            Some(Err(_)) => return vec![reparent],
+        self.get::<Transform>(child)?;
+        if self.parent_of(child.index) == to {
+            return None;
+        }
+        let placed = self.global_transform(child).ok()?;
+        let space = match to {
+            Some(to) => self.global_transform(to).ok()?.matrix,
             None => DAffine3::IDENTITY,
         };
         let (scale, rotation, translation) =
             (space.inverse() * placed.matrix).to_scale_rotation_translation();
         let finite = scale.is_finite() && rotation.is_finite() && translation.is_finite();
         if space.matrix3.determinant() == 0.0 || !finite {
-            return vec![reparent];
+            return None;
         }
         let local = Transform {
             translation,
             rotation: rotation.as_quat().normalize(),
             scale: scale.as_vec3(),
         };
-        let set = Operation::Set {
+        Some(Operation::Set {
             entity,
             component: "Transform".into(),
             path: String::new(),
             value: local.to_value(),
-        };
-        vec![reparent, set]
+        })
     }
 
     /// Where live `entity` is, as drawing places it.
@@ -950,9 +940,9 @@ pub(super) mod tests {
     /// A reparent in place keeps the entity's global transform, under another moved, turned and
     /// scaled parent and at the roots.
     ///
-    /// A set of its transform joins the reparent in one edit, and an undo takes the edit back
-    /// exactly. It's only the reparent where there's nothing to keep: no transform, the parent
-    /// stays, or a parent flattened to no size.
+    /// A set of its transform joins the reparent, and an undo takes the two back exactly. Its
+    /// transform stays where there's nothing to keep: no transform, the parent stays, or a parent
+    /// flattened to no size.
     #[test]
     fn a_reparent_in_place_keeps_where_its_entity_is_in_the_world() {
         use gg_core::math::Vec3;
@@ -975,10 +965,11 @@ pub(super) mod tests {
         let seen = world.global_transform(child).expect("alive").matrix;
         let mut log = crate::ecs::Log::default();
         for parent in [Some(to), None] {
-            let operations =
-                world.reparent_in_place(id(&world, child), parent.map(|p| id(&world, p)));
-            assert_eq!(operations.len(), 2, "{operations:?}");
-            log.apply_all(&mut world, operations).expect("applied");
+            let reparent = Operation::ReparentInPlace {
+                entity: id(&world, child),
+                parent: parent.map(|p| id(&world, p)),
+            };
+            log.apply(&mut world, reparent).expect("applied");
             assert_eq!(world.parent(child).expect("alive"), parent);
             let now = world.global_transform(child).expect("alive").matrix;
             assert!(now.abs_diff_eq(seen, 1e-4), "{now} from {seen}");
@@ -988,9 +979,14 @@ pub(super) mod tests {
         }
         assert!(same_snapshots(&state(&world), &before));
         for (entity, parent) in [(bare, from), (child, from), (child, flat)] {
-            let (entity, parent) = (id(&world, entity), Some(id(&world, parent)));
-            let alone = vec![Operation::Reparent { entity, parent }];
-            assert_eq!(world.reparent_in_place(entity, parent), alone);
+            let was = world.get::<Transform>(entity).copied();
+            let reparent = Operation::ReparentInPlace {
+                entity: id(&world, entity),
+                parent: Some(id(&world, parent)),
+            };
+            log.apply(&mut world, reparent).expect("applied");
+            assert_eq!(world.parent(entity).expect("alive"), Some(parent));
+            assert_eq!(world.get::<Transform>(entity).copied(), was);
         }
     }
 

@@ -39,6 +39,8 @@ use crate::codes;
 use crate::ecs::{Measured, WorldHash};
 use crate::edits::{Done, Edit};
 use crate::layer::Commands;
+#[cfg(feature = "dev")]
+use crate::layer::Passed;
 use crate::player_input::PlayerInput;
 use crate::recording::text::{self, Text};
 use crate::reflect::Value;
@@ -409,6 +411,13 @@ pub(crate) struct Lockstep {
     tickets: Ticket,
     /// What the edits and patches this peer offered did, by ticket, and the tick applied before.
     done: Vec<(Ticket, u64, Result<Done>)>,
+    /// The edits this peer offered that change only a playing copy.
+    #[cfg(feature = "dev")]
+    copy_only: Vec<Ticket>,
+    /// What became of this peer's edits past the playing copy, until [`passed`](Self::passed)
+    /// gives it.
+    #[cfg(feature = "dev")]
+    passed: Vec<(Ticket, Passed)>,
     /// The world's hash after each tick, this peer's and the other's, until compared.
     pub(super) hashes: [TickMap<WorldHash>; 2],
     #[cfg(feature = "dev")]
@@ -597,6 +606,10 @@ impl Lockstep {
             taken_lines: Vec::with_capacity(16),
             taken_packets: Vec::with_capacity(16),
             offered: Vec::new(),
+            #[cfg(feature = "dev")]
+            copy_only: Vec::new(),
+            #[cfg(feature = "dev")]
+            passed: Vec::new(),
             #[cfg(feature = "dev")]
             tickets: 0,
             done: Vec::new(),
@@ -1398,6 +1411,32 @@ impl Lockstep {
         self.tickets += 1;
         self.offered.push((Some(self.tickets), Outside::Edit(edit)));
         self.tickets
+    }
+
+    /// Has the edit offered with `ticket` change only this peer's playing copy, if one plays.
+    #[cfg(feature = "dev")]
+    pub(crate) fn keep_to_copy(&mut self, ticket: Ticket) {
+        self.copy_only.push(ticket);
+    }
+
+    /// Whether the edit offered with `ticket` changes only this peer's playing copy.
+    #[cfg(feature = "dev")]
+    pub(crate) fn keeps_to_copy(&self, ticket: Ticket) -> bool {
+        self.copy_only.contains(&ticket)
+    }
+
+    /// Keeps what became of the edit offered with `ticket` past the playing copy.
+    #[cfg(feature = "dev")]
+    pub(crate) fn did_pass(&mut self, ticket: Ticket, passed: Passed) {
+        self.passed.push((ticket, passed));
+    }
+
+    /// Takes what became of the edit offered with `ticket` past the playing copy, if one played.
+    #[cfg(feature = "dev")]
+    pub(crate) fn passed(&mut self, ticket: Ticket) -> Passed {
+        self.copy_only.retain(|&of| of != ticket);
+        let at = self.passed.iter().position(|(of, _)| *of == ticket);
+        at.map_or_else(Passed::default, |at| self.passed.swap_remove(at).1)
     }
 
     /// Offers `edit` like [`offer`](Self::offer), but unanswered. The edit logs what it did.

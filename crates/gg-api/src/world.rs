@@ -764,8 +764,9 @@ pub enum Operation {
     ///
     /// It keeps its `Transform`, so it moves with its new parent. With `in_place`, it keeps its
     /// place in the world, like an editor's reparent does. The same edit then sets its transform
-    /// to its place in the new parent's space, as the request finds the two. Any shear between
-    /// them is lost.
+    /// to its place in the new parent's space, as the operations before it left the two. While a
+    /// copy plays, the copy and the world as edited each keep the place they have it at. Any shear
+    /// between them is lost.
     Reparent {
         id: String,
         /// Required, `null` for a root, so that one left out isn't treated as a root.

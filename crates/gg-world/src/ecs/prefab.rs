@@ -481,18 +481,10 @@ impl World {
     ///
     /// Fails, changing nothing:
     ///
-    /// - with `reflect.has_component` if `root` has a `PrefabRoot`;
     /// - with `asset.no_prefab` for a prefab another context added;
     /// - like [`Expanding::template`], if the template fails to load;
     /// - like [`linkable`](Self::linkable).
     pub(super) fn link(&mut self, root: Entity, prefab: Prefab) -> Result<()> {
-        if self.get::<PrefabRoot>(root).is_some() {
-            return Err(Error::new(
-                codes::REFLECT_HAS_COMPONENT,
-                "it has a `PrefabRoot` already: it's an instance's root, which an unlink makes an \
-                 entity of its own",
-            ));
-        }
         if !self.assets.has_prefab(prefab) {
             let message = "it names a prefab the world's assets haven't, as another context's";
             return Err(Error::new(codes::ASSET_NO_PREFAB, message));
@@ -508,6 +500,7 @@ impl World {
     ///
     /// Passing means linking spawns nothing. Messages name the prefab `prefab`. Failures:
     ///
+    /// - `reflect.has_component` if `root` has a `PrefabRoot`;
     /// - `ecs.bad_id` for the one ID an entity mixes to zero;
     /// - `ecs.prefab_missing` for a given entity that isn't alive, or lacks a component given it
     ///   (the root too);
@@ -520,6 +513,13 @@ impl World {
         template: Arc<Template>,
         prefab: &str,
     ) -> Result<()> {
+        if self.get::<PrefabRoot>(root).is_some() {
+            return Err(Error::new(
+                codes::REFLECT_HAS_COMPONENT,
+                "it has a `PrefabRoot` already: it's an instance's root, which an unlink makes an \
+                 entity of its own",
+            ));
+        }
         let ids = template.ids(self.id(root).expect("alive"))?;
         let instance = Instance { template, ids };
         let link = self.component::<PrefabRoot>();
