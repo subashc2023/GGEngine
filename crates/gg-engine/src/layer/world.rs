@@ -26,6 +26,8 @@ use crate::edits::Authors;
 use crate::edits::{Done, Edit};
 use crate::package::{self, Files};
 use crate::perf;
+#[cfg(feature = "dev")]
+use crate::scene_files::AsSaved;
 use crate::scene_files::{self, SceneFile};
 #[cfg(doc)]
 use crate::{App, MeshDraw, Transform};
@@ -226,8 +228,9 @@ impl Context {
     ///
     /// `scene` is the file's path from the asset root, with `/` between parts. This is
     /// [`World::change_scene`], and the text is [`scene_text`](Self::scene_text)'s. While a copy
-    /// plays, a scene with unsaved edits goes in as edited. In a lockstep session it goes in as its
-    /// file has it, warning `scene.as_saved`, because the joiner has only the file.
+    /// plays, a scene with unsaved edits goes in as edited. Once a lockstep joiner has the world,
+    /// it goes in as its file has it, because the joiner has only the file. The world notes that
+    /// ([`AsSaved`]) for [`confirm_scene`](Self::confirm_scene) to warn of.
     ///
     /// Models and prefabs the scene names that no layer has added load first, and none stands in.
     /// Then textures and fonts load, standing in if they can't load. So whether the scene goes in
@@ -257,23 +260,10 @@ impl Context {
         let text = self.scene_text(scene)?;
         // A playing copy plays the scene as its authors edited it.
         #[cfg(feature = "dev")]
-        let text = match scene_files::text_as_edited(self, scene) {
-            // Every peer and client puts in the same text.
-            Some(edited)
-                if self.session.networked && (!self.session.served || self.session.client) =>
-            {
-                if edited != text && !self.session.follows {
-                    warn!(
-                        code = codes::SCENE_AS_SAVED.as_str(),
-                        scene,
-                        "{scene} plays as its file has it, without its unsaved edits, because \
-                         the session's joiner has only the file: `scene save` lets both play them"
-                    );
-                }
-                text
-            }
-            Some(edited) => edited,
-            None => text,
+        let (text, left_out) = match scene_files::text_as_edited(self, scene) {
+            Some(edited) if self.session.shared => (text, Some(edited)),
+            Some(edited) => (edited, None),
+            None => (text, None),
         };
         self.load_assets_of(scene, &text)?;
         let old_folder = self
@@ -295,6 +285,12 @@ impl Context {
             let message = format!("{scene}:{error}");
             error.with_message(message)
         })?;
+        // A guest's own scenes as edited are held aside from the session.
+        #[cfg(feature = "dev")]
+        if left_out.is_some_and(|edited| !self.guest() && self.differ(&text, &edited)) {
+            let changes = self.world.scene_changes();
+            self.world.insert_resource(AsSaved(changes));
+        }
         self.scene.cells.preparing.cells.clear();
         if let Some(folder) = old_folder {
             for cell in old_cells {
@@ -308,6 +304,29 @@ impl Context {
             .release_all(now, &mut self.scene.cells.evicted_texts);
         self.pin_roots_assets(&roots);
         Ok(roots.len())
+    }
+
+    /// Whether scene texts `a` and `b` hold other entities or values, however each is written.
+    #[cfg(feature = "dev")]
+    fn differ(&self, a: &str, b: &str) -> bool {
+        let canonical = |text| self.world.scene_canonical(text).ok();
+        a != b && canonical(a).is_none_or(|a| canonical(b) != Some(a))
+    }
+
+    /// How many scene changes the final world had as it last held its scene's unsaved edits.
+    ///
+    /// That's as many as it has now, unless the scene went in without them ([`AsSaved`]).
+    #[cfg(feature = "dev")]
+    pub(crate) fn held_edits_at(&self) -> u64 {
+        let changes = self.scene.changes_seen;
+        let as_saved = self.world.resource::<AsSaved>() == Some(&AsSaved(changes));
+        changes.saturating_sub(u64::from(as_saved))
+    }
+
+    /// Notes that the world holds its scene's unsaved edits, as once a save brought them.
+    #[cfg(feature = "dev")]
+    pub(crate) fn holds_edits(&mut self) {
+        self.world.remove_resource::<AsSaved>();
     }
 
     /// Loads what `text`, of scene `scene`, names that no layer has added.
@@ -631,6 +650,8 @@ impl Context {
     /// file takes the place of the layers' loads, whose entities went. It also logs the last change
     /// refused since, at the error level, with its code and count. A client's ticks are never
     /// final. Its server's world is.
+    ///
+    /// It warns `scene.as_saved` where the scene went in without its unsaved edits.
     pub(crate) fn confirm_scene(&mut self) {
         self.confirm_scene_from(None);
         self.reclaim_evicted_cells();
@@ -665,6 +686,8 @@ impl Context {
             .flatten()
             .and_then(|refused| refused.last.clone());
         let times = refused.saturating_sub(self.scene.refused_seen);
+        #[cfg(feature = "dev")]
+        let as_saved = world.resource::<AsSaved>() == Some(&AsSaved(changes));
         (self.scene.changes_seen, self.scene.refused_seen) = (changes, refused);
         if let Some((code, refused, message)) = last {
             error!(
@@ -683,6 +706,15 @@ impl Context {
             changes,
             "The scene's entities took the place of the world's"
         );
+        #[cfg(feature = "dev")]
+        if as_saved {
+            warn!(
+                code = codes::SCENE_AS_SAVED.as_str(),
+                scene = &*scene,
+                "{scene} plays as its file has it, without its unsaved edits, because the \
+                 session's joiner has only the file: `scene save` brings them to both"
+            );
+        }
         let file = (self.scene.scenes.cached.iter())
             .find(|file| file.author == scene)
             .cloned();

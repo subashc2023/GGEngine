@@ -25,15 +25,16 @@ use std::sync::Arc;
 #[cfg(feature = "dev")]
 use std::time::SystemTime;
 
-use gg_core::Result;
+use gg_core::{Error, Result};
 
 #[cfg(feature = "dev")]
+use crate::Entity;
+#[cfg(feature = "dev")]
 use crate::cells::Cell;
+use crate::ecs::Saved;
 use crate::edits::{Done, Edit};
 use crate::package::Files;
-use crate::{Context, EntityId};
-#[cfg(feature = "dev")]
-use crate::{Entity, World};
+use crate::{Context, EntityId, World};
 
 /// The text of the scene file at `path` from `files`, the disk or the game's package, whole.
 ///
@@ -632,6 +633,29 @@ fn own(cx: &mut Context, ids: &[EntityId]) {
     made.dedup();
 }
 
+/// How many scene changes the world had once a session's host put in a scene as its file has it,
+/// without its unsaved edits (`scene.as_saved`), until a save brings them.
+///
+/// It's a resource, so a rollback takes it back with the world, and a saved one, so a restart keeps
+/// it. A joiner's world has its host's, and nothing there reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct AsSaved(pub(crate) u64);
+
+impl Saved for AsSaved {
+    const NAME: &'static str = "as_saved";
+
+    fn save(&self, _: &World) -> Result<String> {
+        Ok(self.0.to_string())
+    }
+
+    fn load(text: &str, _: &World) -> Result<Self> {
+        text.parse().map(Self).map_err(|_| {
+            let message = format!("`{text}` isn't a count of scene changes");
+            Error::new(gg_world::codes::SNAPSHOT_BAD, message)
+        })
+    }
+}
+
 #[cfg(feature = "dev")]
 pub(crate) type SceneRead = Result<Arc<str>, gg_diag::Code>;
 
@@ -898,25 +922,24 @@ mod watch {
     ///
     /// Such a world only keeps the save's text as last applied. Applied, the save would set back
     /// what the ticks did to its entities since the edits in it, and block those edits' undo.
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub(crate) enum Holds {
-        Neither,
-        /// The world that plays. A joiner's own scene as edited, held aside as it plays its host's
-        /// world, takes no edits of the session's.
-        Playing,
-        /// That one, and what keeps edits while a copy plays: the world as edited and the kept
-        /// scenes.
-        Both,
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) struct Holds {
+        /// The world that plays, unless its scene went in without those edits
+        /// ([`AsSaved`](super::AsSaved)).
+        pub(crate) playing: bool,
+        /// What keeps edits while a copy plays: the world as edited and the kept scenes. A joiner's
+        /// own, held aside as it plays its host's world, take no edits of the session's.
+        pub(crate) kept: bool,
     }
 
     impl Holds {
-        /// Those of a run that `hosts`, or that joins, for a save the host `wrote` itself or that
-        /// someone else did.
-        pub(crate) fn here(wrote: bool, hosts: bool) -> Self {
-            match (wrote, hosts) {
-                (false, _) => Self::Neither,
-                (true, false) => Self::Playing,
-                (true, true) => Self::Both,
+        /// Those of a run that `hosts`, or that joins, whose playing world is `world`, for a save
+        /// the host `wrote` itself or that someone else did
+        /// ([`Outside::Scene`](crate::net::Outside::Scene)).
+        pub(crate) fn here(wrote: Option<u64>, world: &World, hosts: bool) -> Self {
+            Self {
+                playing: wrote == Some(world.scene_changes()),
+                kept: wrote.is_some() && hosts,
             }
         }
     }
@@ -955,20 +978,22 @@ mod watch {
             )]
             let _ = cx.load_scene_assets(&text);
         }
-        let applied = apply_file(cx, edit, author, text, holds != Holds::Neither);
+        let applied = apply_file(cx, edit, author, text, holds.playing);
         let took = (shown || cell).then_some(applied.is_ok());
-        let both = holds == Holds::Both;
-        let held = pass.map(|text| pass_save(cx, author, text, took, both));
+        let held = pass.map(|text| pass_save(cx, author, text, took, holds.kept));
         let held = match kept {
             Some((at, text)) => {
                 let took = shown.then_some(applied.is_ok());
-                Some(keep_save(cx, at, text, took, both))
+                Some(keep_save(cx, at, text, took, holds.kept))
             }
             None => held,
         };
         let authored = held.as_ref().map_or(applied.is_ok(), Result::is_ok);
-        if (applied.is_ok() || authored) && !both {
-            cx.dev.advance_edit(authored);
+        if (applied.is_ok() || authored) && !(holds.playing && holds.kept) {
+            cx.dev.advance_edit(authored && !holds.kept);
+        }
+        if holds.kept && shown && applied.is_ok() {
+            cx.holds_edits();
         }
         // A file may be only the copy's, or only the world's that keeps edits.
         let held = held.as_ref().and_then(|held| held.as_ref().err());

@@ -5202,7 +5202,7 @@ fn offered_edits_and_scene_saves_apply_on_both_peers() {
     transform.translation.x = 5.0;
     let wrote = file.save_scene(&[a]).expect("saved");
     let author = "scenes/level.ron".to_owned();
-    host.net().offer_save(author, wrote.clone(), true);
+    host.net().offer_save(author, wrote.clone(), Some(0));
     until(&mut host, &mut joiner, |host, joiner| {
         [host, joiner].map(|peer| *peer.cx.scene.scenes.files[0].text == wrote) == [true; 2]
     });
@@ -5371,7 +5371,7 @@ fn a_joiner_s_host_only_edits_and_saves_are_refused_on_both_peers() {
         .map(|edit| joiner.net().offer(edit))
         .collect();
     let (author, text) = scene();
-    joiner.net().offer_save(author, text, false);
+    joiner.net().offer_save(author, text, None);
     until(&mut host, &mut joiner, |_, joiner| {
         tickets.iter().all(|&ticket| joiner.net().is_done(ticket))
     });
@@ -8540,78 +8540,154 @@ fn a_gesture_that_turns_from_the_hosts_copy_splits_on_both_peers() {
     }
 }
 
-/// A scene with unsaved edits that the peers' ticks change to plays as its file has it on both,
-/// though the host's copy alone would play it as edited. The host's save gives both its edits.
+/// Loads the scene at this path from the asset root on attach, and changes scene as [`Stager`] does.
 #[cfg(feature = "dev")]
-#[test]
-fn peers_change_to_a_scene_with_the_hosts_unsaved_edits_alike() {
+struct Starting(&'static str);
+
+#[cfg(feature = "dev")]
+impl Layer for Starting {
+    fn attach(&mut self, cx: &mut Context) {
+        let root = cx.project.root.clone().expect("a root");
+        cx.load_scene_file(root.join(self.0)).expect("loaded");
+    }
+
+    fn ticks(&mut self) -> Option<Ticks> {
+        Stager.ticks()
+    }
+}
+
+/// Peers (rolling back if `rollback`) whose ticks change to a scene with the host's unsaved edits
+/// keep alike. The host's copy plays from scene `start`.
+///
+/// - Until a joiner comes, the copy shows the edits.
+/// - Then both play the scene as its file has it. The host warns once of a change, and of none to a
+///   scene that is as its file has it, however that is written.
+/// - The host's save gives both the edits, in the scene as it plays.
+#[cfg(feature = "dev")]
+fn peers_change_to_a_scene_with_unsaved_edits(rollback: bool, start: &'static str) {
+    use std::fs;
+
     use crate::Transform;
     use crate::dirs::tests::Scratch;
-    use crate::scene_files::tests::{look_now, project, set_x};
+    use crate::scene_files::tests::{create, look_now, project, set_x};
 
-    let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
-    let dir = Scratch::new("net-scene-change-edited");
+    let dir = Scratch::new(&format!("net-scene-change-edited-{rollback}"));
     let (_, ids) = project(&dir.0, 1);
-    std::fs::write(dir.0.join("scenes/menu.ron"), "(entities: {})\n").expect("the menu");
+    fs::write(dir.0.join("scenes/menu.ron"), "(entities: {})\n").expect("the menu");
+    let main = dir.0.join("scenes/main.ron");
+    let text = fs::read_to_string(&main).expect("read");
+    fs::write(&main, format!("// By hand.\n{text}")).expect("written");
+    let link = rollback.then_some(SLOW);
     let peer = |net: &Net, seed: u64| {
         let mut stack = Stack::default();
-        stack.push_layer(Stager);
+        stack.push_layer(Starting(start));
         let cx = Context::seeded(seed).project(&dir.0).expect("the project");
-        Peer::of(stack, net, cx, false, None)
+        Peer::of(stack, net, cx, rollback, link)
     };
     let mut host = peer(&Net::Host(crate::args::Listen::at("127.0.0.1:0")), 1);
     host.stack.play(&mut host.cx, 0);
-    let address = host.net().listening.expect("listening").to_string();
-    let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), 2);
-    join(&mut host, &mut joiner);
-    let x = |world: &crate::World| {
-        let entity = world.entity(ids[0])?;
-        Some(
-            world
-                .get::<Transform>(entity)
-                .expect("placed")
-                .translation
-                .x,
-        )
-    };
-    let enter = |host: &mut Peer, joiner: &mut Peer| {
-        let changes = host.cx.world().scene_changes();
+    let enter = |host: &mut Peer| {
         let queue = host.stack.commands_of(0).expect("it queues commands");
         let main = Stage("scenes/main.ron".to_owned());
         queue.push(&main.to_value()).expect("queued");
-        until(host, joiner, |host, joiner| {
-            [&*host, &*joiner]
-                .iter()
-                .all(|peer| peer.cx.world().scene_changes() > changes)
-        });
     };
-    enter(&mut host, &mut joiner);
-    let edit = Edit::Apply {
-        author: "gg".to_owned(),
-        operations: vec![set_x(ids[0], 5.0)],
+    let edit = |host: &mut Peer, operation: Operation| {
+        let edit = Edit::Apply {
+            author: "gg".to_owned(),
+            operations: vec![operation],
+        };
+        host.stack.offer(&mut host.cx, edit, false);
     };
-    host.stack.offer(&mut host.cx, edit, false);
-    until(&mut host, &mut joiner, |host, joiner| {
-        [&*host, &*joiner]
-            .iter()
-            .all(|peer| x(peer.cx.world()) == Some(5.0))
-    });
-    for shown in [0.0, 5.0] {
-        enter(&mut host, &mut joiner);
-        let at = host.next.max(joiner.next) + 20;
-        meet(&mut host, &mut joiner, at);
-        let shows = [&host, &joiner].map(|peer| x(peer.cx.world()));
-        assert_eq!(shows, [Some(shown); 2]);
-        assert_eq!(x(&host.cx.dev.kept[0].world), Some(5.0));
-        if shown == 0.0 {
-            crate::scene_files::save(&mut host.cx, None, true).expect("saved");
-            look_now(&mut host.cx, &mut host.stack);
-            meet(&mut host, &mut joiner, at + 20);
-        }
+    let x = |world: &World| {
+        let transform = world.get::<Transform>(world.entity(ids[0])?);
+        Some(transform.expect("placed").translation.x)
+    };
+    let keeping = |host: &Peer| {
+        let keeper = host.cx.keeper_made().expect("edited");
+        x(host.cx.kept_world(keeper))
+    };
+    // The scenes that went in as saved since the last call, and the saves applied.
+    let counted = || {
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
+        ["scene.as_saved", "scene.applied"]
+            .map(|counted| codes.iter().filter(|code| *code == counted).count())
+    };
+    let alone = |host: &mut Peer| (0..30).for_each(|_| host.turn());
+    enter(&mut host);
+    alone(&mut host);
+    edit(&mut host, set_x(ids[0], 5.0));
+    alone(&mut host);
+    enter(&mut host);
+    alone(&mut host);
+    assert_eq!((x(host.cx.world()), counted()), (Some(5.0), [0, 0]));
+    edit(&mut host, set_x(ids[0], 0.0));
+    alone(&mut host);
+
+    let address = host.net().listening.expect("listening").to_string();
+    let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), 2);
+    join(&mut host, &mut joiner);
+    let shown = |host: &mut Peer, joiner: &mut Peer| {
+        let at = host.next.max(joiner.next) + 30;
+        settle(host, joiner, at);
+        assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+        let world = host.cx.world();
+        (x(world), world.query::<crate::Entity>().count())
+    };
+    enter(&mut host);
+    assert_eq!(shown(&mut host, &mut joiner), (Some(0.0), 1));
+    assert_eq!(counted(), [0, 0], "as its file has it");
+    edit(&mut host, set_x(ids[0], 5.0));
+    edit(&mut host, create());
+    assert_eq!(shown(&mut host, &mut joiner), (Some(5.0), 2));
+    // A joiner's edit, which has a host that predicted none run the change again.
+    edit(&mut joiner, set_x(ids[0], 5.0));
+    for _ in 0..3 {
+        host.turn();
+        joiner.turn();
+        pause(&mut host);
     }
-    let codes: Vec<String> = logged.codes.try_iter().collect();
-    assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
+    enter(&mut host);
+    assert_eq!(shown(&mut host, &mut joiner), (Some(0.0), 1));
+    assert_eq!((keeping(&host), counted()), (Some(5.0), [1, 0]));
+
+    crate::scene_files::save(&mut host.cx, None, true).expect("saved");
+    look_now(&mut host.cx, &mut host.stack);
+    assert_eq!(shown(&mut host, &mut joiner), (Some(5.0), 2));
+    assert_eq!((keeping(&host), counted()), (Some(5.0), [0, 2]));
+    // From then on both hold what the host saves.
+    edit(&mut host, set_x(ids[0], 6.0));
+    assert_eq!(shown(&mut host, &mut joiner), (Some(6.0), 2));
+    crate::scene_files::save(&mut host.cx, None, true).expect("saved");
+    look_now(&mut host.cx, &mut host.stack);
+    assert_eq!(shown(&mut host, &mut joiner), (Some(6.0), 2));
+    enter(&mut host);
+    assert_eq!(shown(&mut host, &mut joiner), (Some(6.0), 2));
+    assert_eq!(counted(), [0, 0]);
+
+    // The host plays on alone once the joiner is gone.
+    edit(&mut host, set_x(ids[0], 7.0));
+    assert_eq!(shown(&mut host, &mut joiner), (Some(7.0), 2));
+    host.net().lose("the test has it gone");
+    drop(joiner);
+    enter(&mut host);
+    alone(&mut host);
+    assert_eq!((x(host.cx.world()), counted()), (Some(7.0), [0, 0]));
+}
+
+/// [`peers_change_to_a_scene_with_unsaved_edits`], the open scene, in lockstep.
+#[cfg(feature = "dev")]
+#[test]
+fn lockstep_peers_change_to_a_scene_with_unsaved_edits_alike() {
+    peers_change_to_a_scene_with_unsaved_edits(false, "scenes/main.ron");
+}
+
+/// [`peers_change_to_a_scene_with_unsaved_edits`], another than the open scene, with rollback.
+#[cfg(feature = "dev")]
+#[test]
+fn rollback_peers_change_to_a_scene_with_unsaved_edits_alike() {
+    peers_change_to_a_scene_with_unsaved_edits(true, "scenes/menu.ron");
 }
 
 /// A host defers a resync (`Turn::Send`) while an announced patch is in flight until the host has

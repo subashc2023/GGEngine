@@ -608,8 +608,9 @@ port the OS picks. Clients can:
     - Those edits outlast the copy as that scene's unsaved edits, and a restart keeps them.
     - The copy shows a scene as edited whenever it changes to it. So a level that restarts keeps an
       author's change.
-    - In a lockstep session a scene plays as its file has it (`scene.as_saved`). A joiner has only
-      the file, so the peers' worlds would part otherwise. The host's save gives both the edits.
+    - Once a lockstep joiner has the host's world, a scene plays as its file has it
+      (`scene.as_saved`). The joiner has only the file, so the peers' worlds would part otherwise.
+      The host's save brings the edits to both, in the scene as it plays.
     - A stop brings back the open scene. The view and `undo` stay with it. Opening another scene
       shows its edits and its authors' history.
   - An edit `play` marks (`gg set --play`) changes only the copy, like ticks do. So a test's setup
@@ -1707,6 +1708,8 @@ A game can also host and join sessions from its own UI, so its players need no f
     save would then apply differently on each peer.
   - Neither peer applies the host's own save, because its worlds hold those edits already. Applied,
     it would set back what the ticks did since.
+  - Both apply it where the scene that plays went in without those edits (`scene.as_saved`). The host
+    sends with each save the scene change up to which its worlds held them, so both tell alike.
   - Only development builds take edits and saves from a peer. A build without `dev` drops a peer
     that sends one, because both peers would apply a forged edit alike, unseen by the hashes.
 - **A joiner starts from the host's world**, sent as a snapshot file compressed by zstd. So a

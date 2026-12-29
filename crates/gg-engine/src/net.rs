@@ -351,14 +351,17 @@ pub(crate) type Ticket = u64;
 /// What applies before a tick besides the layers' commands.
 ///
 /// It is an edit, or in a development build a scene file's save (author and text). Each peer turns
-/// a save into the operations that take its world from the file's text as last applied. A save the
-/// host itself `wrote`, from its scene as edited, only becomes that text.
+/// a save into the operations that take its world from the file's text as last applied.
+///
+/// A save the host itself `wrote`, from its scenes as edited, gives how many scene changes the
+/// playing world had as it last held their edits. A world that has had as many holds them, and only
+/// keeps the text as last applied.
 pub(crate) enum Outside {
     Edit(Edit),
     Scene {
         author: String,
         text: String,
-        wrote: bool,
+        wrote: Option<u64>,
     },
 }
 

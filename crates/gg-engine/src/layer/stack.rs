@@ -544,7 +544,7 @@ impl Stack {
                         author,
                         text,
                         wrote,
-                    } => self.offer_save(cx, author, text, wrote),
+                    } => self.offer_save(cx, author, text, wrote.is_some()),
                 }
             }
         }
@@ -833,6 +833,11 @@ impl Stack {
         cx.session.networked = self.ticking.net.is_some();
         cx.session.served = self.served();
         cx.session.client = matches!(self.ticking.net, Some(Session::Client(_)));
+        // Until a session's next tick begins.
+        #[cfg(feature = "dev")]
+        {
+            cx.session.shared = false;
+        }
         cx.session.follows |= self.joins();
         cx.session.took_world |= self.took_world;
     }
@@ -870,7 +875,7 @@ impl Stack {
     /// - A lockstep joiner's scene files are its host's, and only the host watches them.
     /// - A server's scene files and its clients' would part.
     ///
-    /// A lockstep host's save goes to both peers, whose worlds hold it already
+    /// A lockstep host's save goes to both peers. Their worlds hold it already, or take it then
     /// ([`scene_files::save`](crate::scene_files)).
     #[cfg(feature = "dev")]
     pub(crate) fn save_refusal(&self) -> Option<&'static str> {
@@ -999,6 +1004,7 @@ impl Stack {
         wrote: bool,
     ) {
         cx.dev.revisions += 1;
+        let wrote = wrote.then(|| cx.held_edits_at());
         match &mut self.ticking.net {
             Some(Session::Peer(net)) => {
                 // What the save names loads now, so the host's names for those go out first. A
@@ -1020,7 +1026,7 @@ impl Stack {
                 net.offer_save(author, text, wrote);
             }
             _ => {
-                let holds = scene_files::Holds::here(wrote, true);
+                let holds = scene_files::Holds::here(wrote, cx.world(), true);
                 let edit = &mut |cx: &mut Context, edit| self.edit(cx, edit);
                 #[expect(
                     clippy::let_underscore_must_use,
@@ -2095,6 +2101,14 @@ impl Stack {
         tick: Tick,
     ) -> Merged {
         let merged = net.inputs(tick.number, cx);
+        #[cfg(feature = "dev")]
+        {
+            cx.session.shared = match net {
+                Session::Peer(peer) => peer.shares_world(),
+                Session::Server(_) => false,
+                Session::Client(_) => true,
+            };
+        }
         for (ticket, input) in &merged.inputs {
             let done = match input {
                 // A client's edit, on either peer. On the host, it passes through a playing copy
@@ -2136,7 +2150,7 @@ impl Stack {
                     wrote,
                 } => {
                     let hosts = matches!(net, Session::Peer(peer) if peer.hosts());
-                    let holds = scene_files::Holds::here(*wrote, hosts);
+                    let holds = scene_files::Holds::here(*wrote, cx.world(), hosts);
                     let mut edit = |cx: &mut Context, edit: Edit| {
                         if let Some(recorder) = recorder.as_mut() {
                             recorder.edited(&edit.to_value(), &cx.world);

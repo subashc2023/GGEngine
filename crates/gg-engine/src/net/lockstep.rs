@@ -678,6 +678,12 @@ impl Lockstep {
         self.player() == 0
     }
 
+    /// Whether the other peer has this one's world, or was sent it.
+    #[cfg(feature = "dev")]
+    pub(crate) fn shares_world(&self) -> bool {
+        !self.hosts() || self.from.is_some()
+    }
+
     /// The peer's numbers for the Network overlay.
     #[cfg(feature = "dev")]
     pub(super) fn stats(&self) -> super::NetStats {
@@ -1455,10 +1461,10 @@ impl Lockstep {
         self.offered.push((None, Outside::Edit(edit)));
     }
 
-    /// Offers `author`'s scene file save, its text now `text`, unanswered. `wrote` says that this
-    /// host's own save wrote it ([`Outside::Scene`]).
+    /// Offers `author`'s scene file save, its text now `text`, unanswered. `wrote` is for this
+    /// host's own save ([`Outside::Scene`]).
     #[cfg(feature = "dev")]
-    pub(crate) fn offer_save(&mut self, author: String, text: String, wrote: bool) {
+    pub(crate) fn offer_save(&mut self, author: String, text: String, wrote: Option<u64>) {
         let save = Outside::Scene {
             author,
             text,
@@ -1787,7 +1793,7 @@ impl Lockstep {
                     let save = vec![
                         Value::String(author),
                         Value::String(scene),
-                        Value::Bool(wrote),
+                        Value::Option(wrote.map(|changes| Box::new(Value::UInt(changes)))),
                     ];
                     text::write(&mut value, &Value::List(save), world);
                     inputs.scenes.push((ticket, value));
@@ -2614,8 +2620,16 @@ fn scene_saved(line: &str, world: &World) -> Option<Outside> {
         return None;
     };
     let [author, text, wrote] = <[Value; 3]>::try_from(save).ok()?;
-    match (author, text, wrote) {
-        (Value::String(author), Value::String(text), Value::Bool(wrote)) => Some(Outside::Scene {
+    let wrote = match wrote {
+        Value::Option(None) => None,
+        Value::Option(Some(changes)) => match *changes {
+            Value::UInt(changes) => Some(changes),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    match (author, text) {
+        (Value::String(author), Value::String(text)) => Some(Outside::Scene {
             author,
             text,
             wrote,

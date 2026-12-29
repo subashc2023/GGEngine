@@ -502,7 +502,7 @@ gg_diag::codes! {
     // Scenes and their files.
     /// A scene file's changes applied to the world.
     SCENE_APPLIED = "scene.applied";
-    /// In a lockstep session, a scene plays as its file has it, without its unsaved edits.
+    /// With a lockstep joiner, a scene plays without its unsaved edits until the host saves them.
     SCENE_AS_SAVED = "scene.as_saved";
     /// A scene's path that isn't one: empty, absolute, or outside the scenes' folders.
     SCENE_BAD_PATH = "scene.bad_path";

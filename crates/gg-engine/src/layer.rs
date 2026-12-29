@@ -882,6 +882,11 @@ pub(crate) struct SessionPart {
     /// Its world's cells come in only with its server's states: see
     /// [`stream_cells`](Context::stream_cells).
     pub(crate) client: bool,
+    /// Whether another run's world goes as this one's does, so what goes in must be alike in both,
+    /// as of the last tick begun: a lockstep joiner's, a client's, and a host's once its world was
+    /// sent.
+    #[cfg(feature = "dev")]
+    shared: bool,
     /// Whether the run follows another's, like a replay or a lockstep joiner.
     ///
     /// Such a run's texts name textures as the run it follows did. A texture they name that can't

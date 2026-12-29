@@ -292,6 +292,7 @@ impl Context {
             world.register_saved::<Physics2D>()?;
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;
+            world.register_saved::<crate::scene_files::AsSaved>()?;
             world.register_saved::<crate::luau::Random>()?;
             world.register_saved::<crate::luau::saves::Saves>()?;
             world.register_saved::<crate::player_input::Acting>()?;

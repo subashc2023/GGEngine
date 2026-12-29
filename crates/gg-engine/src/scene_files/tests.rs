@@ -65,7 +65,7 @@ pub(crate) fn started(dir: &Path) -> Context {
     cx
 }
 
-fn create() -> Operation {
+pub(crate) fn create() -> Operation {
     Operation::Create {
         entity: None,
         parent: None,
@@ -2119,11 +2119,15 @@ fn a_hosts_restart_keeps_its_scenes_as_edited() {
         let moved = Transform::from_translation(DVec3::X * 9.0);
         let copied = cx.world().entity(level).expect("alive");
         cx.world_mut().insert(copied, moved).expect("alive");
+        // As if the level had come in without its unsaved edits.
+        assert_eq!(cx.held_edits_at(), 1);
+        cx.world_mut().insert_resource(AsSaved(1));
         let hash = cx.world().hash();
         let logged = crate::testing::logged();
         let (mut cx, mut stack) = restarted(&dir, (cx, stack), in_place);
         assert!(!logged.codes.try_iter().any(|code| code == "snapshot.plays"));
         assert_eq!(cx.world().hash(), hash);
+        assert_eq!(cx.held_edits_at(), 0, "it lacks them still");
         assert_eq!(in_place, authors(&cx).is_empty());
         let edited = cx.dev.edited.as_ref().expect("a copy plays");
         assert!(edited.open.edited, "still unsaved");
@@ -4020,7 +4024,7 @@ fn a_scene_file_outside_the_asset_root_applies_its_saves() {
     file.insert(a, moved).expect("alive");
     let text = file.save_scene(&[a]).expect("saved");
     let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
-    super::apply_save(&mut cx, edit, &author, text, Holds::Neither).expect("applied");
+    super::apply_save(&mut cx, edit, &author, text, Holds::default()).expect("applied");
     assert_eq!(*cx.world().get::<Transform>(roots[0]).expect("one"), moved);
 }
 
@@ -4105,7 +4109,7 @@ fn edited_is_set_by_authors_edits_alone_and_cleared_by_saves() {
         &mut |cx, edit| cx.apply_edit(edit),
         "scenes/other.ron",
         other,
-        Holds::Neither,
+        Holds::default(),
     );
     saved.expect("applied");
     assert!(cx.scene.scenes.open.edited, "kept by others' edits");
@@ -4139,7 +4143,7 @@ fn edited_is_set_by_authors_edits_alone_and_cleared_by_saves() {
         &mut |cx, edit| cx.apply_edit(edit),
         "scenes/main.ron",
         text,
-        Holds::Neither,
+        Holds::default(),
     );
     applied.expect("applied");
     assert!(!cx.scene.scenes.open.edited, "its file applied");
