@@ -989,7 +989,7 @@ mod tests {
         let (making, taking) = (Arc::new(making), Arc::new(taking));
         let mut stream = Vec::new();
         let mut sealer = Sealer::new(Arc::clone(&making));
-        for text in ["hello\tgg-lockstep 14\tTested\n", "k\nt 5\n", "end\n"] {
+        for text in ["hello\tgg-lockstep 15\tTested\n", "k\nt 5\n", "end\n"] {
             sealer.write(&mut stream, text.as_bytes()).expect("written");
         }
         let mut packets = Vec::new();

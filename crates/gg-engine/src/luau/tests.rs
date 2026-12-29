@@ -9149,6 +9149,34 @@ fn tile_seen_picks_raised_terraces_and_charges_generator_digest() {
     assert!(spent >= 2, "paid placement and digest: {spent}");
 }
 
+/// A joiner loads two scripts that name each other's components as its host's folder loaded them:
+/// by path, though the host lists them by component.
+#[test]
+fn a_joiner_takes_scripts_that_need_each_other_in_its_hosts_order() {
+    let dir = Scratch::new("luau-take-pair-host");
+    let (mut host, _) = loaded(&dir, &[]);
+    let scripts = dir.0.join("scripts");
+    let a = "local Ant = gg.component(\"Ant\")\nreturn gg.declare(\"Zed\", { x = 1 })\n";
+    let b = "local x = gg.component(\"Zed\").x\nreturn gg.declare(\"Ant\", { y = 1 })\n";
+    for (name, text) in [("a.luau", a), ("b.luau", b)] {
+        fs::write(scripts.join(name), text).expect("written");
+    }
+    let mut ran = Scripts::new().expect("Luau starts");
+    ran.load_folder(&mut host, &scripts).expect("loaded");
+    let applied = host.script.hosts.applied();
+    assert_eq!(applied.len(), 2);
+
+    let dir = Scratch::new("luau-take-pair-joiner");
+    let (mut joiner, _) = loaded(&dir, &[]);
+    let mut ran = Scripts::new().expect("Luau starts");
+    let empty = dir.0.join("scripts");
+    ran.load_folder(&mut joiner, empty)
+        .expect("an empty folder");
+    let mut world = std::mem::take(joiner.world_mut());
+    joiner.script.take(&mut world, Some(&applied), &[], true);
+    assert_eq!(joiner.script.hosts.applied(), applied);
+}
+
 /// `Hosts::take` resolves mutually-referencing scripts, and a module that requires a later one, on
 /// a joiner lacking them on disk. It drops what only the joiner has.
 ///

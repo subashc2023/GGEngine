@@ -487,6 +487,8 @@ impl Context {
         for (kept, refits) in self.dev.kept.iter_mut().zip(kept_refits) {
             kept.world.refit_prefab(refits);
         }
+        // What the scenes hold may differ from their files now.
+        self.scene.scenes.changed();
         self.add_assets(|assets| {
             for (prefab, text) in texts {
                 assets.set_prefab_text(*prefab, Arc::clone(text));

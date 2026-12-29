@@ -198,6 +198,14 @@ impl Context {
         }
     }
 
+    /// Like [`kept_world`](Self::kept_world), to change it.
+    pub(crate) fn kept_world_mut(&mut self, keeper: Keeper) -> &mut World {
+        match keeper {
+            Keeper::Edited => &mut self.dev.edited.as_mut().expect("a copy plays").world,
+            Keeper::Kept(at) => &mut self.dev.kept[at].world,
+        }
+    }
+
     /// The path of the scene that keeps edits of the playing copy, where it isn't the open scene.
     pub(crate) fn kept_in(&self) -> Option<&str> {
         match self.keeper_made()? {

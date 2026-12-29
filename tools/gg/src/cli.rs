@@ -849,8 +849,11 @@ fn control_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 }
                 ("save", None) => json!({"action": "save"}),
                 ("save", Some(path)) => {
-                    let replace = parsed.switch("--replace");
-                    json!({"action": "save", "path": absolute(path)?, "replace": replace})
+                    let mut params = json!({"action": "save", "path": absolute(path)?});
+                    if parsed.switch("--replace") {
+                        params["replace"] = true.into();
+                    }
+                    params
                 }
                 ("new", None) => json!({"action": "new", "discard": parsed.switch("--discard")}),
                 _ => return Err(bad(format!("it's `gg {usage}`"))),
@@ -2035,7 +2038,7 @@ mod tests {
             (&["scene", "save"], json!({"action": "save"})),
             (
                 &["scene", "save", "scenes/level2.ron"],
-                json!({"action": "save", "path": level, "replace": false}),
+                json!({"action": "save", "path": level}),
             ),
             (
                 &["scene", "save", "scenes/level2.ron", "--replace"],

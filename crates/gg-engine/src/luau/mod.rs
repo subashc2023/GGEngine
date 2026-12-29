@@ -2012,7 +2012,10 @@ impl Hosts {
                 }
             }
         }
-        let (order, will_declare) = order_files(scripts);
+        // By path, as a folder's load takes them, so those that need each other load alike.
+        let mut scripts = scripts.to_vec();
+        scripts.sort_unstable();
+        let (order, will_declare) = order_files(&scripts);
         let prev_store = self.store.borrow().clone();
         let hosts: Vec<Common<Host>> = self.hosts().collect();
         let prev_scripts: Vec<Vec<Loaded>> = hosts

@@ -320,7 +320,7 @@ pub struct Scene {
     pub path: Option<PathBuf>,
     #[serde(default)]
     pub discard: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub replace: bool,
 }
 

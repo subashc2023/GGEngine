@@ -285,6 +285,11 @@ impl Through {
                 gesture,
                 mut operations,
             } if took => {
+                // The copy's frames and ticks made its generated maps. That world has neither, and
+                // a tile drawn on a map it hasn't made would stand for the whole.
+                if self.rows.iter().any(Option::is_some) {
+                    crate::tile_gen::fill(cx.kept_world_mut(keeper));
+                }
                 for (operation, rows) in operations.iter_mut().zip(self.rows) {
                     if let Some(from) = rows {
                         redraw(operation, &from, cx.kept_world(keeper));
@@ -687,6 +692,97 @@ mod tests {
         assert_eq!(tiles(cx.world()), ["o## "]);
         stack.stop(&mut cx);
         assert_eq!(tiles(cx.world()), ["o###"]);
+    }
+
+    /// A generated map in a context, by its ID.
+    fn generated() -> (Context, EntityId) {
+        let mut cx = Context::seeded(1);
+        let generator = crate::TileGen {
+            width: 12,
+            height: 8,
+            surface: 3,
+            ..crate::TileGen::default()
+        };
+        let map = cx.world_mut().spawn((TileMap::default(), generator));
+        let id = cx.world().id(map).expect("alive");
+        (cx, id)
+    }
+
+    fn tiles_of(world: &World, id: EntityId) -> Vec<String> {
+        let entity = world.entity(id).expect("alive");
+        world.get::<TileMap>(entity).expect("a map").tiles.clone()
+    }
+
+    fn setting(entity: EntityId, component: &'static str, path: &str, value: Value) -> Operation {
+        Operation::Set {
+            entity,
+            component: component.into(),
+            path: path.into(),
+            value,
+        }
+    }
+
+    /// A stroke on a generated map as the game plays leaves the scene as edited the map that shows,
+    /// though no frame or tick has made that scene's: as the game starts, and once an author gave
+    /// the map another seed.
+    #[test]
+    fn a_stroke_on_a_generated_map_keeps_the_map_that_shows() {
+        for seeded in [false, true] {
+            let mut stack = Stack::default();
+            let (mut cx, id) = generated();
+            stack.attach(&mut cx).expect("attached");
+            stack.play(&mut cx, 0);
+            crate::tile_gen::fill(&mut cx.world);
+            if seeded {
+                let edit = Edit::Apply {
+                    author: "a".into(),
+                    operations: vec![setting(id, "TileGen", "seed", Value::UInt(99))],
+                };
+                offer_now(&mut stack, &mut cx, edit, false).expect("set");
+                crate::tile_gen::fill(&mut cx.world);
+            }
+            let mut rows = tiles_of(cx.world(), id);
+            rows[1].replace_range(4..5, "o");
+            let value = rows.iter().cloned().map(Value::String).collect();
+            let edit = Edit::Amend {
+                author: "a".into(),
+                gesture: 1,
+                operations: vec![setting(id, "TileMap", "tiles", Value::List(value))],
+            };
+            offer_now(&mut stack, &mut cx, edit, false).expect("painted");
+            assert!(stack.take_not_kept().is_none());
+            stack.stop(&mut cx);
+            crate::tile_gen::fill(&mut cx.world);
+            assert_eq!(tiles_of(cx.world(), id), rows, "{seeded}");
+        }
+    }
+
+    /// Edits of a generated map between two ticks leave it alike whether a frame drew between them,
+    /// as in a run, or none did, as in its replay.
+    #[test]
+    fn edits_leave_a_generated_map_alike_without_frames() {
+        let run = |frames: bool| {
+            let (mut cx, id) = generated();
+            crate::tile_gen::fill(&mut cx.world);
+            let row = Value::String("oooooooooooo".into());
+            let sets = [
+                setting(id, "TileGen", "seed", Value::UInt(99)),
+                setting(id, "TileMap", "tiles[1]", row),
+            ];
+            for set in sets {
+                let edit = Edit::Apply {
+                    author: "a".into(),
+                    operations: vec![set],
+                };
+                cx.apply_edit(edit).expect("applied");
+                if frames {
+                    cx.draw_world(1.0, 0.0, 0);
+                }
+            }
+            crate::tile_gen::fill(&mut cx.world);
+            (tiles_of(cx.world(), id), cx.world().hash())
+        };
+        assert_eq!(run(true), run(false));
     }
 
     fn check_dropped(cx: &Context, remaining: usize) {

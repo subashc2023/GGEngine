@@ -3165,10 +3165,12 @@ fn what_is_under_an_entity_its_prefab_no_longer_gives_moves_up() {
         "\"0000000000000012\": (Parent: (\"{}\"), Transform: ()),\n",
         part(0x10, 0xb3)
     );
-    let (dir, path, mut cx, _) = lamps("part-gone", &lamp_scene("a.prefab", &more));
+    let (dir, path, mut cx, mut stack) = lamps("part-gone", &lamp_scene("a.prefab", &more));
     let id = |n: u64| EntityId::new(n).expect("not zero");
     let root = cx.world().entity(id(0x10)).expect("alive");
     let linked = cx.world().get::<crate::PrefabRoot>(root).expect("linked").0;
+    stack.play(&mut cx, 0);
+    assert!(!open_scene::unsaved(&mut cx, 0));
     let _ = logged.codes.try_iter().count();
     cx.reload_prefab(
         linked,
@@ -3178,7 +3180,9 @@ fn what_is_under_an_entity_its_prefab_no_longer_gives_moves_up() {
     );
     let codes: Vec<String> = logged.codes.try_iter().collect();
     let left = codes.iter().filter(|code| *code == "ecs.prefab_left");
-    assert_eq!(left.count(), 2, "{codes:?}");
+    assert_eq!(left.count(), 2 * 2, "in the copy and as edited: {codes:?}");
+    assert!(open_scene::unsaved(&mut cx, 0));
+    stack.stop(&mut cx);
     let world = cx.world();
     for n in [0x11, 0x12] {
         let entity = world.entity(id(n)).expect("kept");
