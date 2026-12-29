@@ -21,7 +21,7 @@ mod unlinked;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::{fmt, mem};
+use std::{fmt, iter, mem};
 
 use gg_core::{Error, Result};
 use gg_diag::About;
@@ -113,7 +113,8 @@ pub enum Operation {
     /// under its parent's copy, in the originals' order. Copies' IDs are `copies`: `entity`'s
     /// first, parents before children. They are drawn if `copies` is empty, and applying writes
     /// them in. Copies of models' nodes take no ID from `copies`. They are the nodes of their
-    /// roots' copies, with IDs mixed from those.
+    /// roots' copies, with IDs mixed from those. Nor do copies of what an instance among the
+    /// originals gives, `entity` too where code moved it above the instance's root.
     Duplicate {
         entity: EntityId,
         copies: Vec<EntityId>,
@@ -351,7 +352,8 @@ enum Undo {
         #[cfg(feature = "dev")]
         instances: Vec<(EntityId, Arc<Template>)>,
     },
-    /// Applies `undo`, then sets the exclusive fields `excluded` to `to`.
+    /// Applies `undo`, then sets the exclusive fields `excluded` to `to`, except on an entity that
+    /// `undo` took out.
     ///
     /// `to` is true to undo an operation that made them false for another entity's true, and
     /// false to redo it.
@@ -404,6 +406,26 @@ enum Undo {
     /// Refused (`ops.lost`), for this reason: a restart couldn't keep what it applied.
     #[cfg(feature = "dev")]
     Lost(Arc<str>),
+}
+
+impl Undo {
+    /// The entities it keeps out of the world until it's applied.
+    fn taken(&self) -> Box<dyn Iterator<Item = &Taken> + '_> {
+        match self {
+            Undo::Restore { taken, .. } => Box::new(taken.iter()),
+            Undo::Relink { put, .. } => Box::new(put.taken.iter().chain(&put.nodes)),
+            Undo::Model { inner, nodes, .. } => Box::new(inner.taken().chain(nodes)),
+            Undo::Exclusive { undo, .. } => undo.taken(),
+            Undo::Apply(_)
+            | Undo::TakeOut { .. }
+            | Undo::Set { .. }
+            | Undo::Put { .. }
+            | Undo::Uncreate(_)
+            | Undo::Link { .. } => Box::new(iter::empty()),
+            #[cfg(feature = "dev")]
+            Undo::Lost(_) => Box::new(iter::empty()),
+        }
+    }
 }
 
 /// What a prefab change took out of an instance's root; [`Undo::Relink`] puts it back.
@@ -470,7 +492,14 @@ impl World {
             (Operation::Create { entity, .. }, Undo::Uncreate(made)) => {
                 *entity = made.first().copied()
             }
-            (Operation::Duplicate { copies, .. }, Undo::Uncreate(made)) => copies.clone_from(made),
+            (Operation::Duplicate { copies, .. }, Undo::Uncreate(made)) => {
+                copies.clone_from(made);
+                let root = self.entity(made[0]).expect("made");
+                let claims = self.claims(&[root], &mut Expanding::default());
+                if claims.is_ok_and(|claims| claims.has(made[0])) {
+                    copies.remove(0);
+                }
+            }
             _ => {}
         }
         let mut undo = self.exclude(operation, undo);
@@ -770,18 +799,21 @@ impl World {
             to,
         } = undo
         {
-            // Checked first, so a refusal changes nothing.
-            for excluded in &*excluded {
+            // Checked first, so a refusal changes nothing. One that `inner` keeps out of the world
+            // comes back with it.
+            let out: HashSet<EntityId> = inner.taken().map(|taken| taken.id).collect();
+            for excluded in excluded.iter().filter(|one| !out.contains(&one.entity)) {
                 self.can_reset(excluded, *to)?;
             }
             self.revert_inner(inner, exact, fit_models)?;
-            for Excluded {
-                entity,
-                component,
-                field,
-            } in &*excluded
-            {
-                let entity = self.entity(*entity).expect("checked alive");
+            for excluded in &*excluded {
+                // `inner` may have taken it out, under an entity that code moved it to. A restart
+                // may have changed the component of one that came back.
+                if self.can_reset(excluded, *to).is_err() {
+                    continue;
+                }
+                let entity = self.entity(excluded.entity).expect("checked alive");
+                let (component, field) = (&excluded.component, excluded.field);
                 let set = self.set_field(entity, component, field, &Value::Bool(*to));
                 set.expect("checked: a `bool` of a component the entity has");
             }
@@ -1218,6 +1250,7 @@ impl World {
         };
         let id = operation.entity().expect("an applied create has its ID");
         let entity = self.entity(id).expect("applied: alive");
+        let created = matches!(operation, Operation::Create { .. });
         let mut excluded = Vec::new();
         for (component, path) in written {
             let of = self.named(component).expect("applied: registered");
@@ -1238,6 +1271,11 @@ impl World {
             for other in others {
                 let set = self.set_field(other, component, field, &Value::Bool(false));
                 set.expect("a `bool` of a component it has");
+                // What a create's prefab gave goes and comes back with its root, the field false.
+                let mut above = iter::successors(Some(other), |&at| self.parent(at).ok().flatten());
+                if created && above.any(|above| above == entity) {
+                    continue;
+                }
                 excluded.push(Excluded {
                     entity: self.id(other).expect("alive"),
                     component: component.to_owned().into(),
@@ -2219,7 +2257,7 @@ impl World {
     }
 
     /// Copies `entity`'s subtree ([`Operation::Duplicate`]) under `ids` (drawn if empty) and
-    /// returns the copies' IDs, `entity`'s first, omitting models' nodes' copies.
+    /// returns the copies' IDs, `entity`'s first, omitting the others that take none of `ids`.
     fn duplicate(&mut self, entity: EntityId, ids: &[EntityId]) -> Result<Vec<EntityId>> {
         let root = self.living(entity)?;
         let originals = self.subtree(root);
@@ -2329,10 +2367,23 @@ impl World {
             })
             .collect();
         let root_parent = self.parent(root).expect("alive");
-        let mut made: Vec<(Entity, EntityId)> = Vec::with_capacity(rows.len());
+        let copies: Vec<Entity> = originals.iter().map(|_| self.take_slot()).collect();
+        // The IDs given or drawn come first, because code may have moved an entity an instance
+        // gives above the instance's root, whose copy's ID mixes its own.
+        let mut copy_ids: Vec<Option<EntityId>> = vec![None; originals.len()];
         let mut given = ids.iter().copied();
+        for at in (0..originals.len()).filter(|&at| !mixes[at]) {
+            let instance = instance_at[at].map(|instance| &claims.instances[instance].1);
+            copy_ids[at] = Some(match given.next() {
+                Some(id) => {
+                    self.find_by_id(id, copies[at]);
+                    id
+                }
+                None => self.draw_copys_id(copies[at], ids, instance),
+            });
+        }
         for (at, (mut row, &(_, under))) in rows.into_iter().zip(&originals).enumerate() {
-            let parent = under.map_or(root_parent, |under| Some(made[under].0));
+            let parent = under.map_or(root_parent, |under| Some(copies[under]));
             if let Some(parent) = parent {
                 let column: Box<dyn AnyColumn> = Box::new(vec![Parent(parent)]);
                 row.push((parent_id, column));
@@ -2348,7 +2399,7 @@ impl World {
                 let mut up = under;
                 while let Some(above) = up {
                     if self.get::<ModelRoot>(originals[above].0).is_some() {
-                        let id = nodes::node_id(made[above].1, part as usize);
+                        let id = nodes::node_id(copy_ids[above]?, part as usize);
                         return id.filter(|&id| !self.reserved(id) && !given_ids.contains(&id));
                     }
                     up = originals[above].1;
@@ -2358,49 +2409,33 @@ impl World {
             // An instance entity's copy has an ID mixed from its root copy's. The checks above or
             // the root copy's draw made it free. It's drawn only if another copy took it by chance.
             let linked = claimed[at].and_then(|(instance, part)| {
-                let copy_root = made[root_at[instance]].1;
+                let copy_root = copy_ids[root_at[instance]]?;
                 let template = &claims.instances[instance].1.template;
                 let copied = copied_ids[instance]
                     .get_or_insert_with(|| template.ids(copy_root).unwrap_or_default());
                 let id = copied.get(part).copied();
                 id.filter(|&id| !self.reserved(id) && !given_ids.contains(&id))
             });
-            let id = match (is_node[at], claimed[at]) {
-                (true, _) => mixed,
-                (false, Some(_)) => linked,
-                (false, None) => given.next(),
-            };
-            let copy = self.take_slot();
-            let id = match (id, instance_at[at]) {
-                (Some(id), _) => {
+            let copy = copies[at];
+            let id = match (copy_ids[at], if is_node[at] { mixed } else { linked }) {
+                (Some(id), _) => id,
+                (None, Some(id)) => {
                     self.find_by_id(id, copy);
                     id
                 }
-                (None, None) => self.draw_id(copy, ids),
-                // An instance root's copy's ID is drawn until its instance copy's IDs are free,
-                // like in a create.
-                (None, Some(instance)) => loop {
-                    let id = self.draw_id(copy, ids);
-                    let template = &claims.instances[instance].1.template;
-                    let mixed = template.ids(id).ok();
-                    let free =
-                        |mixed: Vec<EntityId>| mixed[1..].iter().all(|&id| !self.reserved(id));
-                    if mixed.is_some_and(free) {
-                        break id;
-                    }
-                    self.by_id.remove(&id);
-                    self.stream.reseed();
-                },
+                (None, None) => {
+                    let instance = instance_at[at].map(|instance| &claims.instances[instance].1);
+                    self.draw_copys_id(copy, ids, instance)
+                }
             };
+            copy_ids[at] = Some(id);
             self.place(copy, id, row);
             if let Some(parent) = parent {
                 self.append(parent.index, copy.index);
             }
-            made.push((copy, id));
         }
         // References among the originals now point to their copies. This is done typed, so the
         // rest stays as copied even where a set would refuse it. Exclusive fields are made false.
-        let copies: Vec<Entity> = made.iter().map(|&(copy, _)| copy).collect();
         let mut retarget = |entity: &mut Entity| {
             if let Some(&at) = at_of.get(entity) {
                 *entity = copies[at];
@@ -2427,8 +2462,34 @@ impl World {
                 }
             }
         }
-        let named = made.into_iter().zip(mixes).filter(|&(_, mixed)| !mixed);
-        Ok(named.map(|((_, id), _)| id).collect())
+        // The root's comes first, even where an instance under it gives it.
+        let named = copy_ids.into_iter().zip(mixes).enumerate();
+        let named = named.filter(|&(at, (_, mixed))| at == 0 || !mixed);
+        Ok(named.filter_map(|(_, (id, _))| id).collect())
+    }
+
+    /// Draws the ID of a duplicate's `copy`, none of `given`.
+    ///
+    /// For the root of a copy of `instance`, it's drawn until the IDs it mixes are free, like a
+    /// create's.
+    fn draw_copys_id(
+        &mut self,
+        copy: Entity,
+        given: &[EntityId],
+        instance: Option<&Instance>,
+    ) -> EntityId {
+        loop {
+            let id = self.draw_id(copy, given);
+            let free = instance.is_none_or(|instance| {
+                let mixed = instance.template.ids(id);
+                mixed.is_ok_and(|mixed| mixed[1..].iter().all(|&id| !self.reserved(id)))
+            });
+            if free {
+                return id;
+            }
+            self.by_id.remove(&id);
+            self.stream.reseed();
+        }
     }
 
     /// Whether the component a remove took, `component`, can go back on `entity`.
@@ -3064,26 +3125,7 @@ fn taken_subtree_height(taken: &[Taken]) -> u32 {
 impl Inverse {
     /// How many slots it keeps.
     pub(super) fn kept(&self) -> usize {
-        fn kept(undo: &Undo) -> usize {
-            match undo {
-                Undo::Restore { taken, .. } => taken.len(),
-                Undo::Relink {
-                    put: Linked { taken, nodes, .. },
-                    ..
-                } => taken.len() + nodes.len(),
-                Undo::Model { inner, nodes, .. } => kept(inner) + nodes.len(),
-                Undo::Exclusive { undo, .. } => kept(undo),
-                Undo::Apply(_)
-                | Undo::TakeOut { .. }
-                | Undo::Set { .. }
-                | Undo::Put { .. }
-                | Undo::Uncreate(_)
-                | Undo::Link { .. } => 0,
-                #[cfg(feature = "dev")]
-                Undo::Lost(_) => 0,
-            }
-        }
-        kept(&self.undo)
+        self.undo.taken().count()
     }
 
     /// Whether a set's inverse keeps the component as it was before, for its undo.

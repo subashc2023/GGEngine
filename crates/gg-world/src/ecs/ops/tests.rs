@@ -737,10 +737,15 @@ impl crate::Component for Lamp {
 
 impl crate::ecs::Writable for Lamp {}
 
+/// A lamp of 40 watts.
+pub(in super::super) fn lamp(lit: bool) -> Lamp {
+    Lamp { lit, watts: 40 }
+}
+
 /// Three lamps, the first two lit by code, and an entity without one.
 pub(in super::super) fn lamps() -> (World, [Entity; 3], Entity) {
     let mut world = World::seeded(0x1a3b);
-    let lamps = [true, true, false].map(|lit| world.spawn(Lamp { lit, watts: 40 }));
+    let lamps = [true, true, false].map(|lit| world.spawn(lamp(lit)));
     let bare = world.spawn(());
     (world, lamps, bare)
 }
@@ -923,6 +928,81 @@ fn a_load_holding_an_exclusive_field_true_makes_it_false_on_the_worlds_others() 
     assert_eq!(lit_now, 1, "the new instance's lamp alone");
     world.undo(&mut redo).expect("undone");
     world.release(redo);
+}
+
+/// A step that takes out a lamp it would light or put out goes through, and its reverse gives the
+/// world back. The lamp goes with what it's under, as code moved it there or a prefab gives it.
+#[test]
+fn a_step_that_takes_out_a_lamp_it_would_set_goes_through_and_back() {
+    let steps = |world: &mut World, inverse: &mut Inverse, case: &str| {
+        let before = sorted(world);
+        world
+            .undo(inverse)
+            .unwrap_or_else(|error| panic!("{case}: {error}"));
+        let stepped = sorted(world);
+        assert!(!same_snapshots(&stepped, &before), "{case}");
+        for state in [&before, &stepped, &before] {
+            world
+                .undo(inverse)
+                .unwrap_or_else(|error| panic!("{case}: {error}"));
+            assert!(same_snapshots(&sorted(world), state), "{case}");
+        }
+        check_ids(world);
+    };
+    // Undoing a link whose prefab's lamp put lamp b out, once b is under that lamp.
+    let (mut world, [a, b, c], bare) = lamps();
+    world.register::<PrefabRoot>().expect("registered");
+    let path = || "stand.prefab".into();
+    let text = r#"(entities: {
+        "00000000000000f1": (),
+        "00000000000000f2": (Lamp: (lit: true, watts: 60), Parent: ("00000000000000f1")),
+    })"#;
+    let stand = (world.assets_mut()).add_prefab(path(), path(), Some(text.into()));
+    let link = PrefabRoot(stand).to_value();
+    let mut add = Operation::Add {
+        entity: world.id(bare).expect("alive"),
+        component: "PrefabRoot".into(),
+        value: link.clone(),
+    };
+    let mut inverse = world.apply(&mut add).expect("linked");
+    assert_eq!(lit(&world, [a, b, c]), [false; 3]);
+    let bulb = children(&world, bare)[0];
+    world.set_parent(b, Some(bulb)).expect("no cycle");
+    steps(&mut world, &mut inverse, "a link");
+    world.release(inverse);
+    // Redoing a delete whose undo put lamp b out, once b is under the lamp it takes.
+    let (mut world, [a, b, _], _) = lamps();
+    world.get_mut::<Lamp>(b).expect("a lamp").lit = false;
+    let mut delete = Operation::Delete {
+        entity: world.id(a).expect("alive"),
+    };
+    let mut inverse = world.apply(&mut delete).expect("deleted");
+    world.get_mut::<Lamp>(b).expect("a lamp").lit = true;
+    world.undo(&mut inverse).expect("undone");
+    assert!(!world.get::<Lamp>(b).expect("a lamp").lit);
+    world.set_parent(b, Some(a)).expect("no cycle");
+    steps(&mut world, &mut inverse, "a delete");
+    world.release(inverse);
+    // Undoing a create whose root's lamp put out the one its prefab gives.
+    let (mut world, ..) = lamps();
+    world.register::<PrefabRoot>().expect("registered");
+    let stand = (world.assets_mut()).add_prefab(path(), path(), Some(text.into()));
+    let mut create = Operation::Create {
+        entity: None,
+        parent: None,
+        components: vec![
+            named("PrefabRoot", PrefabRoot(stand).to_value()),
+            named("Lamp", lamp(true).to_value()),
+        ],
+    };
+    let mut inverse = world.apply(&mut create).expect("created");
+    let root = world.entity(create.entity().expect("written in"));
+    let root = root.expect("alive");
+    let bulb = children(&world, root)[0];
+    assert!(world.get::<Lamp>(root).expect("a lamp").lit);
+    assert!(!world.get::<Lamp>(bulb).expect("a lamp").lit);
+    steps(&mut world, &mut inverse, "a create");
+    world.release(inverse);
 }
 
 /// An undo that would relight a lamp since gone or no longer a lamp is refused, changing nothing.
@@ -1368,4 +1448,58 @@ fn a_reparent_into_an_instance_is_undone_unless_another_author_linked_it_since()
     let error = mine.undo(&mut world).expect_err("the instance's since");
     assert_eq!(error.code(), codes::ECS_PREFAB_ENTITY, "{error}");
     assert_eq!(world.parent(b).expect("alive"), Some(root));
+}
+
+/// A duplicate copies an instance's entity that code moved above the instance's root, up to the
+/// very entity it copies. The copy is the copied instance's, under the ID its root's mixes.
+#[test]
+fn a_duplicate_copies_an_instances_entity_moved_above_its_root() {
+    // The entity duplicated, by its place among those below: the group, or the moved entity.
+    for of in [0, 1] {
+        let (mut world, prefab, [root, b, c, d]) = instance();
+        let [group, shelf] = [(); 2].map(|()| world.spawn(Transform::IDENTITY));
+        for (child, up) in [(b, group), (shelf, b), (root, shelf)] {
+            world.set_parent(child, Some(up)).expect("no cycle");
+        }
+        let mut duplicate = Operation::Duplicate {
+            entity: world.id([group, b][of]).expect("alive"),
+            copies: Vec::new(),
+        };
+        let mut redo = round_trip(&mut world, duplicate.clone());
+        world.release(redo);
+        redo = world.apply(&mut duplicate).expect("copied");
+        let Operation::Duplicate { copies, .. } = &duplicate else {
+            unreachable!("applied as it was")
+        };
+        let copies: Vec<EntityId> = copies.clone();
+        let copied = |world: &World, id| world.entity(id).expect("alive");
+        let root_id = *copies.last().expect("the root's");
+        let new_root = copied(&world, root_id);
+        assert_eq!(copies.len(), 3 - of, "none for what the instance gives");
+        assert_eq!(world.get::<PrefabRoot>(new_root), Some(&PrefabRoot(prefab)));
+        let of_new = |n| {
+            let id = crate::ecs::linked(root_id, EntityId::new(n).expect("not zero"));
+            copied(&world, id.expect("an ID"))
+        };
+        let [new_b, new_c, new_d] = [2, 3, 4].map(of_new);
+        let new_shelf = copied(&world, copies[1 - of]);
+        let up = |entity| world.parent(entity).expect("alive");
+        let new_group = [(); 1].map(|()| copied(&world, copies[0]))[0];
+        assert_eq!(up(new_b), Some([new_group, group][of]));
+        assert_eq!(
+            [up(new_shelf), up(new_root)],
+            [Some(new_b), Some(new_shelf)]
+        );
+        assert_eq!([up(new_c), up(new_d)], [Some(new_root), Some(new_b)]);
+        assert_eq!([up(c), up(d)], [Some(root), Some(b)], "the originals'");
+        // Applied again under the IDs it wrote in, as a replay does, it makes the same.
+        let after = world.hash().content;
+        world.undo(&mut redo).expect("undone");
+        world.release(redo);
+        redo = world.apply(&mut duplicate).expect("copied again");
+        assert_eq!(world.hash().content, after);
+        world.release(redo);
+        check_ids(&world);
+        check_links(&world);
+    }
 }
