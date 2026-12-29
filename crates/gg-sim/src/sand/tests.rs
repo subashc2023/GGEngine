@@ -421,6 +421,98 @@ fn shapes_make_the_grid_and_scenes_save_them_alone() {
     assert_eq!(field("made"), Some(Value::UInt(0)));
 }
 
+/// A shape paints a material given after it, and paints the same one once others move its place in
+/// the list.
+#[test]
+fn shapes_follow_the_materials_they_name() {
+    let lava = SandMaterial::new("lava", SandMotion::Liquid, 2.0, Vec4::ONE);
+    let form = SandForm::Rect {
+        x: 0,
+        y: 0,
+        width: 4,
+        height: 1,
+    };
+    let mut sand = Sand {
+        shapes: vec![SandShape {
+            material: "lava".into(),
+            form,
+            ..SandShape::default()
+        }],
+        ..Sand::new(4, 2, materials())
+    };
+    sand.make();
+    assert_eq!(sand.name_at(0, 0), Some("air"));
+    sand.materials.push(lava);
+    sand.make();
+    assert_eq!(sand.name_at(0, 0), Some("lava"));
+    sand.materials.insert(1, SandMaterial::default());
+    sand.make();
+    assert_eq!(sand.name_at(0, 0), Some("lava"));
+    // A material no shape names leaves the grid as play has it.
+    sand.set(3, 1, 1);
+    sand.materials.push(SandMaterial::default());
+    sand.make();
+    assert_eq!(sand.cells.material(3, 1), Some(1));
+}
+
+/// Frames of a stopped game show a drawn grid at the size and shapes it's given, and lose none of
+/// its cells: another size, an undo or a restart finds them. A step takes the grid as shown.
+#[test]
+fn a_drawn_grid_keeps_its_cells_until_a_step() {
+    use crate::ecs::{Log, Operation};
+
+    let mut world = World::seeded(1);
+    let entity = world.spawn((grid(&[".......#", "########"]),));
+    let id = world.id(entity).expect("alive");
+    let drawn = world.get::<Sand>(entity).expect("a grid").clone();
+    let mut log = Log::default();
+    let mut edit = |world: &mut World, path: &str, value: Value| {
+        let set = Operation::Set {
+            entity: id,
+            component: "Sand".into(),
+            path: path.into(),
+            value,
+        };
+        log.apply(world, set).expect("set");
+        show(world);
+    };
+    let shown = |world: &World| rows(world.get::<Sand>(entity).expect("a grid"));
+    edit(&mut world, "width", Value::UInt(1));
+    assert_eq!(shown(&world), [".", "#"]);
+    edit(&mut world, "width", Value::UInt(9));
+    assert_eq!(shown(&world), [".......#.", "########."], "typed over");
+    let rock = SandShape {
+        material: "rock".into(),
+        form: SandForm::Rect {
+            x: 0,
+            y: 0,
+            width: 9,
+            height: 2,
+        },
+        ..SandShape::default()
+    };
+    edit(&mut world, "shapes", vec![rock].to_value());
+    assert_eq!(shown(&world), ["#########"; 2]);
+    let held = world.get::<Sand>(entity).expect("a grid").to_value();
+    for _ in 0..3 {
+        assert!(log.undo(&mut world).expect("undone"));
+        show(&mut world);
+    }
+    assert_eq!(world.get::<Sand>(entity), Some(&drawn));
+    assert_eq!(shown(&world), [".......#", "########"]);
+
+    // As a restart reads it back, shaped still.
+    let mut read = Sand::from_value(&held).expect("read back");
+    read.shapes.clear();
+    read.width = 3;
+    *world.get_mut::<Sand>(entity).expect("a grid") = read;
+    show(&mut world);
+    step(&mut world);
+    world.get_mut::<Sand>(entity).expect("a grid").width = 8;
+    show(&mut world);
+    assert_eq!(shown(&world), ["........", "###....."], "a step cropped it");
+}
+
 /// Painting pours a circle of a material where a point is in the world, over what it's told, and
 /// reading finds the material there.
 #[test]

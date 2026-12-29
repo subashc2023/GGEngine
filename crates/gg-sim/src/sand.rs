@@ -8,8 +8,8 @@ mod tests;
 
 use gg_core::math::{UVec2, Vec2, Vec4};
 
-pub(crate) use cells::Rect;
 pub use cells::SandCells;
+pub(crate) use cells::{Kept, Rect};
 pub use step::step;
 
 use crate::ecs::{ComponentId, Hooks, Mut, Writable};
@@ -40,9 +40,13 @@ pub fn raw_cells(cells: &SandCells) -> &[u16] {
 /// - **A step.** Each tick [`step_animation`](crate::step_animation) steps every grid that isn't
 ///   `paused` once, before physics. See [`SandMotion`] and [`SandReaction`].
 /// - **Shapes.** An empty grid, or one whose shapes or size changed since they made it (`made`),
-///   is made from `shapes`, painted in order over air. A scene saves a grid with shapes without its
-///   cells, as [`TileGen`](crate::TileGen)'s maps save: a scene is where play starts. Snapshots keep
-///   the cells.
+///   is made from `shapes`, painted in order over air. So is one whose shapes' names now find other
+///   materials. A scene saves a grid with shapes without its cells, as
+///   [`TileGen`](crate::TileGen)'s maps save: a scene is where play starts. Snapshots keep the
+///   cells.
+/// - **Editing.** A stopped game's frames show the grid that its size and shapes call for, and keep
+///   the cells it holds. So another size or an undo finds cells that a smaller size or a first
+///   shape hid. The next step takes the grid as shown.
 /// - **Drawing.** The grid draws as a texture of a pixel a cell, sampled nearest, at its entity's
 ///   depth among sprites. A frame writes only the chunks that changed since the last.
 /// - **Colliding.** On an entity with a [`RigidBody2D`](crate::RigidBody2D), static and powder
@@ -53,7 +57,8 @@ pub fn raw_cells(cells: &SandCells) -> &[u16] {
 ///   numbers aren't drawn.
 #[derive(Debug, PartialEq, Reflect)]
 pub struct Sand {
-    /// Cells across. A change keeps the cells at their places, unless shapes make the grid again.
+    /// Cells across. A change keeps the cells at their places, unless shapes make the grid again. A
+    /// step drops those past a smaller size.
     #[reflect(min = 1, max = 4096, default = 256)]
     pub width: u32,
     /// Cells down, at most 4,096 like `width`.
@@ -133,7 +138,7 @@ impl Component for Sand {
     /// counts a grid at its size before it's made, and alike after.
     fn made_bytes(&self, _world: &World) -> u64 {
         let size = u64::from(self.width).saturating_mul(u64::from(self.height));
-        let held = self.cells.cells.len() as u64;
+        let held = self.cells.kept().cells.len() as u64;
         cells::cells_bytes(size.saturating_sub(held))
     }
 
@@ -496,13 +501,50 @@ impl Sand {
     /// made it, and to its size. Steps and frames make every grid first, so code needs this only
     /// before reading a grid nothing has stepped or drawn.
     pub fn make(&mut self) {
-        let digest = self.shapes_digest();
-        if !self.shapes.is_empty() && (self.cells.is_empty() || self.made != digest) {
+        self.cells.take_kept();
+        if self.repaints() {
             self.cells = self.painted();
-            self.made = digest;
+            self.made = self.shapes_digest();
         } else if (self.cells.width, self.cells.height) != (self.width, self.height) {
-            self.cells.resize(self.width, self.height);
+            self.cells = self.cells.resized(self.width, self.height);
         }
+    }
+
+    /// Whether its shapes make its cells again: it has none, or the shapes changed since they made
+    /// them.
+    fn repaints(&self) -> bool {
+        !self.shapes.is_empty() && (self.cells.is_empty() || self.made != self.shapes_digest())
+    }
+
+    /// Whether [`make`](Self::make) changes it.
+    fn unmade(&self) -> bool {
+        self.cells.kept.is_some()
+            || self.repaints()
+            || (self.cells.width, self.cells.height) != (self.width, self.height)
+    }
+
+    /// Whether [`show`](Self::show) changes it.
+    fn unshown(&self) -> bool {
+        match &self.cells.kept {
+            Some(kept) => kept.shown_for != self.shapes_digest(),
+            None => self.unmade(),
+        }
+    }
+
+    /// Shows the cells [`make`](Self::make) would make, keeping those it holds
+    /// ([`SandCells`]). An empty grid has none to keep, so it's made.
+    fn show(&mut self) {
+        self.cells.take_kept();
+        if !self.unmade() || self.cells.is_empty() {
+            return self.make();
+        }
+        let shown = match self.repaints() {
+            true => self.painted(),
+            false => self.cells.resized(self.width, self.height),
+        };
+        let cells = std::mem::replace(&mut self.cells, shown);
+        let shown_for = self.shapes_digest();
+        self.cells.kept = Some(Box::new(Kept { cells, shown_for }));
     }
 
     /// Puts material `material` at `x` of row `y`, and returns whether the cell changed. The cell
@@ -523,10 +565,12 @@ impl Sand {
     }
 
     /// The bytes of its shapes, which a digest of them reads ([`shapes_digest`](Self::shapes_digest)):
-    /// their names, a word or so of each, and a polygon's points.
+    /// their names, a word or so of each, a polygon's points, and the materials' names that theirs
+    /// may be compared with.
     ///
     /// It walks the shapes: a caller pays for them first.
     fn shapes_bytes(&self) -> u64 {
+        let named = self.materials.len().min(256) as u64;
         let shape = |shape: &SandShape| {
             let points = match &shape.form {
                 SandForm::Polygon { points } => points.len() as u64,
@@ -534,6 +578,7 @@ impl Sand {
             };
             let names = (shape.material.len() + shape.over.len()) as u64;
             names
+                .saturating_mul(1 + named)
                 .saturating_add(24)
                 .saturating_add(points.saturating_mul(8))
         };
@@ -548,11 +593,8 @@ impl Sand {
     /// It digests the shapes, and a polygon's bounds read its points: a caller pays for the
     /// shapes' bytes first ([`shapes_bytes`](Self::shapes_bytes)).
     fn making_work(&self) -> (u64, u64) {
-        // As `make` tells.
-        let painted =
-            !self.shapes.is_empty() && (self.cells.is_empty() || self.made != self.shapes_digest());
         let mut cells = u64::from(self.width).saturating_mul(u64::from(self.height));
-        if !painted {
+        if !self.repaints() {
             let sized = (self.cells.width, self.cells.height) == (self.width, self.height);
             return (if sized { 0 } else { cells }, 0);
         }
@@ -707,15 +749,18 @@ impl Sand {
         cells
     }
 
-    /// A digest of what makes the grid: its size and shapes.
+    /// A digest of what makes the grid: its size, its shapes, and where in `materials` those find
+    /// the materials they name.
     fn shapes_digest(&self) -> u64 {
         let mut digest = Digester::default();
         digest.word(u64::from(self.width));
         digest.word(u64::from(self.height));
         digest.word(self.seed);
         for shape in &self.shapes {
-            digest.text(&shape.material);
-            digest.text(&shape.over);
+            for name in [&shape.material, &shape.over] {
+                digest.text(name);
+                digest.word(self.material(name).map_or(u64::MAX, u64::from));
+            }
             digest.word(u64::from(shape.fill.to_bits()));
             match &shape.form {
                 SandForm::Rect {
@@ -777,14 +822,14 @@ pub(crate) use crate::tile_gen::mix;
 
 /// Hashes words and text into one word.
 #[derive(Default)]
-struct Digester(u64);
+pub(crate) struct Digester(pub(crate) u64);
 
 impl Digester {
     fn word(&mut self, word: u64) {
         self.0 = mix(self.0 ^ word);
     }
 
-    fn text(&mut self, text: &str) {
+    pub(crate) fn text(&mut self, text: &str) {
         self.word(text.len() as u64);
         for chunk in text.as_bytes().chunks(8) {
             let mut word = [0; 8];
@@ -857,24 +902,31 @@ impl Sand {
     }
 }
 
-/// Makes each grid that isn't made ([`Sand::make`]).
+/// Makes each grid that isn't made ([`Sand::make`]), as a tick starts. A frame shows them
+/// ([`show`]) instead.
 ///
 /// It allocates nothing while every grid is made.
 pub fn fill(world: &mut World) {
-    if world.component::<Sand>().is_none() {
+    each(world, Sand::unmade, Sand::make);
+}
+
+/// Has each grid's cells be those a step would take up, for a frame to draw, and keeps those it
+/// holds: a frame between two edits of a stopped game loses no cell drawn by hand.
+///
+/// It allocates nothing while every grid shows what its size and shapes call for.
+pub fn show(world: &mut World) {
+    each(world, Sand::unshown, Sand::show);
+}
+
+/// Has `make` write each grid that is `stale`.
+fn each(world: &mut World, stale: fn(&Sand) -> bool, make: fn(&mut Sand)) {
+    if world.component::<Sand>().is_none() || !world.query::<&Sand>().any(stale) {
         return;
     }
-    let unmade = |sand: &Sand| {
-        (!sand.shapes.is_empty() && (sand.cells.is_empty() || sand.made != sand.shapes_digest()))
-            || (sand.cells.width, sand.cells.height) != (sand.width, sand.height)
-    };
-    if !world.query::<&Sand>().any(unmade) {
-        return;
-    }
-    // Only the grids made are written, so the others' cells aren't hashed again.
+    // Only the stale grids are written, so the others' cells aren't hashed again.
     for mut sand in world.query_mut::<Mut<Sand>>() {
-        if unmade(&sand) {
-            sand.make();
+        if stale(&sand) {
+            make(&mut sand);
         }
     }
 }

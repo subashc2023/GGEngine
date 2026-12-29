@@ -335,6 +335,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 |---|---|---|
 | Feet slide when a model moves slower than a blend's slowest point, such as an agent slowing at its destination. Past its points, a blend plays its nearest clip at that clip's own rate, here full rate | Scale a state's speed by a parameter, or blend in a still pose (a clip of no length) at 0 | Slow walking visibly slides |
 | Skinned vertices posed past what their clips reach (by code, IK or a ragdoll) clamp to the box that views cull by | Grow the box from the posed joints | A game poses joints past its clips |
+| A `Sand` grid's cells name their materials by index. So in a grid drawn by hand, a material inserted, moved or removed in `materials` turns the cells of those after it into other materials, until an undo. A grid with shapes is made again instead, once the change moves a material they name | Map the cells by their materials' names as the list changes | Someone edits the materials of a drawn grid |
 
 ## Navigation
 

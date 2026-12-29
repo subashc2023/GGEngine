@@ -1166,7 +1166,7 @@ once its chunk has run.
     | `gg.carve`: each map's rows in reach; the bytes of those rows it steps over, from each row's start; the bytes it may move, a row's for each tile in reach; each tile world's tiles in reach | an interrupt; an interrupt for 4 bytes; for 64 bytes; 2 interrupts a tile |
     | each entry of a legend or of a grid's materials a call reads: each legend `gg.carve` looks its tiles up in, a map's whose rows it reaches and every tile world's, once and 128 more, and whole for each tile it looks at; the legend `gg.fits` looks its footprint's tiles up in, once and 128 more, and whole for each tile of its footprint; the legend a temperature or fire of `gg.field_at` or `gg.room_field` reads, once and 128 more, and each character of its fields' matter, plus one a matter, for the tile, or for 128 and each tile of the room; each grid's materials `gg.paint_sand` looks its names up in, three times, and for each cell it changes, an entry for each 16 materials, which it looks at to wake the cells round it | an interrupt for 2 |
     | each word of a `TerrainGen`'s digest, which a call on a tile world reads to find its generator's maker: each of its numbers, its lists' and strings' lengths, and each byte of its strings; the tile world's for `gg.tile`, `gg.set_tile`, `gg.fits` and a temperature or fire of `gg.field_at` and `gg.room_field`, and every tile world's for `gg.carve` and the 2D casts | 2 interrupts |
-    | `gg.paint_sand`: each grid's shapes; the bytes of its names its grids' materials may compare, in each of its three lookups, of the shapes of the grids it paints, which it digests twice, and of the names a grid's making compares | an interrupt; an interrupt for 8 bytes |
+    | `gg.paint_sand`: each grid's shapes; the bytes of its names its grids' materials may compare, in each of its three lookups, of the shapes of the grids it paints and of their names, once for each of the grid's materials, which it digests twice, and of the names a grid's making compares | an interrupt; an interrupt for 8 bytes |
     | each tile of a tile world a 2D cast reads on its way, paid once they're read | 2 interrupts |
     | each cell of `gg.paint_sand`'s grids in reach; where the paint makes a grid's cells, each cell, and each cell of each shape's bounds, a polygon's once for each of its points | 2 interrupts |
     | each prototype `data.extend` puts in `data.raw` | 160 interrupts |
@@ -1181,7 +1181,7 @@ once its chunk has run.
     `math` functions, such as `math.floor`, pay for a string as a library function's number
     (above).
   - A tick's scripts find every `Sand` grid and every map a `TileGen` or `TerrainGen` generates
-    made: they're made before the scripts run, as a frame makes them, so a headless run, a replay
+    made: they're made before the scripts run, as a frame shows them, so a headless run, a replay
     and every peer find them alike. A paint pays to make a grid only after a write of the same
     pass changed it, such as of its seed, size or shapes.
   - `gg.find_path`'s search stops where its budget runs out, and the call fails. A game's search

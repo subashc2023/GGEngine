@@ -31,6 +31,9 @@ pub(crate) fn cells_bytes(cells: u64) -> u64 {
 /// - **Kept beside it.** Which chunks the next step looks at and which cells are solid. Neither is
 ///   the simulation's: a grid read from text wakes every chunk, which steps as the sleeping ones
 ///   would have, and finds its solid cells again.
+/// - **Shown.** A frame of a stopped game may show other cells than the grid holds, once an edit
+///   changed its size or shapes. Then the calls here read those shown. The text, the world's hash
+///   and `==` read those it holds.
 #[derive(Debug, Default)]
 pub struct SandCells {
     pub(crate) width: u32,
@@ -46,6 +49,16 @@ pub struct SandCells {
     pub(crate) solid_of: [u64; 4],
     /// The digest of the materials the awake chunks were found by. Another wakes every chunk.
     pub(crate) materials_seen: u64,
+    /// The cells the grid holds, while a frame shows others.
+    pub(crate) kept: Option<Box<Kept>>,
+}
+
+/// The cells a grid holds while a frame shows others.
+#[derive(Clone, Debug)]
+pub(crate) struct Kept {
+    pub(crate) cells: SandCells,
+    /// The digest of the size and shapes that call for those shown.
+    pub(crate) shown_for: u64,
 }
 
 /// Copies into the memory it holds, as a world's copies do.
@@ -65,6 +78,7 @@ impl Clone for SandCells {
             solid,
             solid_of,
             materials_seen,
+            kept,
         } = source;
         (self.width, self.height) = (*width, *height);
         self.cells.clone_from(cells);
@@ -72,16 +86,18 @@ impl Clone for SandCells {
         self.solid.clone_from(solid);
         self.solid_of = *solid_of;
         self.materials_seen = *materials_seen;
+        self.kept.clone_from(kept);
     }
 }
 
 /// Equal when their sizes and materials are: shades and what's kept beside them don't count.
 impl PartialEq for SandCells {
     fn eq(&self, other: &Self) -> bool {
-        self.width == other.width
-            && self.height == other.height
-            && self.cells.len() == other.cells.len()
-            && (self.cells.iter().zip(&other.cells)).all(|(a, b)| (a ^ b) & 0xff == 0)
+        let (this, other) = (self.kept(), other.kept());
+        this.width == other.width
+            && this.height == other.height
+            && this.cells.len() == other.cells.len()
+            && (this.cells.iter().zip(&other.cells)).all(|(a, b)| (a ^ b) & 0xff == 0)
     }
 }
 
@@ -129,6 +145,18 @@ impl SandCells {
         cells
     }
 
+    /// The cells the grid holds: these, unless a frame shows others.
+    pub(crate) fn kept(&self) -> &Self {
+        self.kept.as_ref().map_or(self, |kept| &kept.cells)
+    }
+
+    /// Goes back to the cells the grid holds, if a frame shows others.
+    pub(crate) fn take_kept(&mut self) {
+        if let Some(kept) = self.kept.take() {
+            *self = kept.cells;
+        }
+    }
+
     /// Cells across.
     pub fn width(&self) -> u32 {
         self.width
@@ -164,25 +192,26 @@ impl SandCells {
 
     /// The grid `width` by `height`, keeping the cells both hold at their places and filling the
     /// rest with air.
-    pub(crate) fn resize(&mut self, width: u32, height: u32) {
+    pub(crate) fn resized(&self, width: u32, height: u32) -> Self {
         let mut resized = Self::air(width, height);
         let (across, down) = (width.min(self.width), height.min(self.height));
         for y in 0..down as usize {
             let from = &self.cells[y * self.width as usize..][..across as usize];
             resized.cells[y * width as usize..][..across as usize].copy_from_slice(from);
         }
-        *self = resized;
+        resized
     }
 
     /// Its text: the size and runs of materials.
     #[doc(hidden)]
     pub fn text(&self) -> String {
         let mut text = String::new();
-        if self.cells.is_empty() {
+        let kept = self.kept();
+        if kept.cells.is_empty() {
             return text;
         }
-        write!(text, "{}x{}:", self.width, self.height).expect("a string takes any text");
-        let mut runs = self.cells.chunk_by(|a, b| (a ^ b) & 0xff == 0).peekable();
+        write!(text, "{}x{}:", kept.width, kept.height).expect("a string takes any text");
+        let mut runs = kept.cells.chunk_by(|a, b| (a ^ b) & 0xff == 0).peekable();
         while let Some(run) = runs.next() {
             let material = run[0] & 0xff;
             match run.len() {
@@ -328,13 +357,14 @@ impl Reflect for SandCells {
     /// The size, then the materials eight to a word: what the text holds. A measure counts the
     /// cells as the grid holds them, two bytes and a bit each, without reading them.
     fn digest(&self, to: &mut Digest<'_>) {
+        let kept = self.kept();
         if to.measuring() {
-            to.count(16 + cells_bytes(self.cells.len() as u64));
+            to.count(16 + cells_bytes(kept.cells.len() as u64));
             return;
         }
-        to.word(u64::from(self.width));
-        to.word(u64::from(self.height));
-        let (words, rest) = self.cells.as_chunks::<8>();
+        to.word(u64::from(kept.width));
+        to.word(u64::from(kept.height));
+        let (words, rest) = kept.cells.as_chunks::<8>();
         for word in words {
             to.word(u64::from_le_bytes(word.map(|cell| cell as u8)));
         }

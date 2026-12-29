@@ -1654,7 +1654,7 @@ impl Scripts {
     /// Allocates nothing the scripts don't.
     ///
     /// It first makes each [`Sand`](crate::Sand) grid and each generated map that isn't made, as a
-    /// step or a frame would. So the scripts find them alike on every peer, drawn or not.
+    /// step would. So the scripts find them alike on every peer, drawn or not.
     pub fn run(&mut self, world: &mut World) {
         let mut host = self.host.borrow_mut();
         if !host.scripts.is_empty() {
@@ -1665,9 +1665,9 @@ impl Scripts {
 }
 
 /// Makes each [`Sand`](crate::Sand) grid and each map a [`TileGen`](crate::TileGen) or
-/// [`TerrainGen`](crate::TerrainGen) generates that isn't made, as a step or a frame would.
+/// [`TerrainGen`](crate::TerrainGen) generates that isn't made, as a step would.
 ///
-/// A frame makes them before the next tick, and a headless run, a replay and a peer draw none. So
+/// A frame makes maps before the next tick, and a headless run, a replay and a peer draw none. So
 /// a tick's scripts find them made on every peer, and what their calls read and pay for is alike:
 /// only a write in the same pass leaves one to make. It allocates nothing while all are made.
 pub(super) fn made_for_scripts(world: &mut World) {

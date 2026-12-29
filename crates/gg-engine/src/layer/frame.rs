@@ -779,7 +779,7 @@ impl Context {
         let _region = crate::hang::region(crate::hang::Region::Draw);
         // A stopped game's generated maps and grids show too.
         crate::tile_gen::fill(&mut self.world);
-        crate::sand::fill(&mut self.world);
+        crate::sand::show(&mut self.world);
         (self.drawing.scratch.sand).prepare(&self.world, &mut self.gpu.textures);
         self.drawing.past.resolve(&self.world);
         if let Some(motion) = self.drawing.look_motion {

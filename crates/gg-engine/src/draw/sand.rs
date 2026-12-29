@@ -269,7 +269,30 @@ mod tests {
     use gg_renderer::Textures;
 
     use super::SandTextures;
-    use crate::{Sand, SandMaterial, World};
+    use crate::reflect::{Reflect, Value};
+    use crate::{Context, Sand, SandCells, SandMaterial, World};
+
+    /// A frame between two edits of a grid's size shows it at the size it has, and loses none of
+    /// the cells drawn by hand.
+    #[test]
+    fn a_frame_keeps_a_drawn_grid_s_cells() {
+        let mut cx = Context::seeded(1);
+        let drawn = "4x1:0*3,1";
+        let cells = SandCells::from_value(&Value::String(drawn.to_owned())).expect("cells");
+        let entity = cx.world_mut().spawn((Sand {
+            height: 1,
+            cells,
+            ..Sand::default()
+        },));
+        for width in [1, 4] {
+            let sand = cx.world_mut().get_mut::<Sand>(entity).expect("alive");
+            sand.width = width;
+            cx.draw_world(1.0, 0.0, 0);
+            let cells = &cx.world().get::<Sand>(entity).expect("alive").cells;
+            assert_eq!((cells.width(), &*cells.text()), (width, drawn));
+            assert_eq!(cells.material(width - 1, 0), Some(u8::from(width == 4)));
+        }
+    }
 
     /// A grid that can't get a texture warns `sand.no_texture` once across repeated frames and
     /// recovers when room returns.
