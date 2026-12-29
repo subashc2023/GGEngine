@@ -1105,7 +1105,19 @@ fn a_map_drawn_on_in_its_prefab_reaches_the_undrawn_instances() {
     ];
     let tiles = vec![named("TileMap", &["tiles"])];
     let logged = crate::testing::logged();
-    for (text, digs) in [(by_hand, digests), (text, tiles)] {
+    let warned = || {
+        let codes = logged.codes.try_iter();
+        codes.filter(|code| code == "tile_gen.kept").count()
+    };
+    // The tiles of `root` as a scene that saves it loads.
+    let loaded = |world: &World, root| {
+        let text = world.save_scene(&[root]).expect("saved");
+        let mut loaded = world.emptied();
+        let root = loaded.load_scene(&text).expect("loaded")[0];
+        crate::tile_gen::fill(&mut loaded);
+        loaded.get::<TileMap>(root).expect("a map").tiles.clone()
+    };
+    for (text, digs) in [(by_hand, digests), (text.clone(), tiles)] {
         refit(world, prefab, text.into());
         crate::tile_gen::fill(world);
         let tiles = spawned.map(|root| world.get::<TileMap>(root).expect("a map").tiles.clone());
@@ -1119,13 +1131,25 @@ fn a_map_drawn_on_in_its_prefab_reaches_the_undrawn_instances() {
         );
         let changed = world.overrides(dug).expect("loads").expect("a root");
         assert_eq!(changed.fields, digs);
-        let text = world.save_scene(&[dug]).expect("saved");
-        let mut loaded = world.emptied();
-        let root = loaded.load_scene(&text).expect("loaded")[0];
-        crate::tile_gen::fill(&mut loaded);
-        assert_eq!(loaded.get::<TileMap>(root).expect("a map").tiles, own);
+        assert_eq!(loaded(world, undrawn), drawn);
+        assert_eq!(loaded(world, dug), own);
+        assert_eq!(warned(), 0);
+        // Another seed warns as it comes, and no load of it does.
+        let seeded = prefab.spawn(world, Transform::IDENTITY).expect("spawned");
+        crate::tile_gen::fill(world);
+        assert_eq!(warned(), 0);
+        world.get_mut::<TileGen>(seeded).expect("one").seed = 9;
+        crate::tile_gen::fill(world);
+        assert_eq!(warned(), 1);
+        assert_eq!((loaded(world, seeded), warned()), (drawn.clone(), 0));
+        world.despawn(seeded).expect("alive");
     }
-    assert!(!logged.codes.try_iter().any(|code| code == "tile_gen.kept"));
+    // So does a seed changed by hand in the prefab's file.
+    refit(world, prefab, text.replace("seed: 0,", "seed: 5,").into());
+    crate::tile_gen::fill(world);
+    assert_eq!(world.get::<TileGen>(undrawn).expect("one").seed, 5);
+    assert!(warned() > 0);
+    assert_eq!((loaded(world, undrawn), warned()), (drawn, 0));
 }
 
 /// An entity whose prefab's file now puts it under an entity code moved under it stays where it is,

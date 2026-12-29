@@ -454,7 +454,7 @@ impl World {
                     let differ = now.iter().zip(was);
                     let differ = differ.filter(|((field, now), (_, was))| {
                         !super::diff::same(now, self, was, self)
-                            && self.overrides_field(entity, component, field, given)
+                            && self.overrides_field(entity, component, field, was, given)
                     });
                     differ.map(|((field, _), _)| field.to_string()).collect()
                 }

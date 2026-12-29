@@ -33,10 +33,10 @@ pub struct Hooks {
     #[doc(hidden)]
     pub saved: Option<SavedForm>,
     /// The field that a field of its module's types only tells of, as a digest of a map's tiles
-    /// tells of the tiles.
+    /// tells of the tiles. It's 0 where it tells nothing.
     ///
-    /// An instance's field that tells of one as its prefab gives it isn't an override, whatever its
-    /// value (`World::overrides_field`).
+    /// An instance's field that tells of one as its prefab gives it isn't an override where the
+    /// prefab's is 0 (`World::overrides_field`).
     #[doc(hidden)]
     pub tells_of: Option<TellsOf>,
     /// Makes again what the world holds beside its entities, after a load of another run's world:
@@ -116,8 +116,9 @@ impl World {
         saved.fold(value, |value, saved| saved(self, entity, component, value))
     }
 
-    /// Whether `field` of `entity`'s `component`, which differs from its prefab's, is an override:
-    /// not one that only tells of a field as the prefab gives it ([`Hooks::tells_of`]).
+    /// Whether `field` of `entity`'s `component`, which differs from `was`, its prefab's, is an
+    /// override: not one that only tells of a field as the prefab gives it, where the prefab's
+    /// tells nothing ([`Hooks::tells_of`]).
     ///
     /// `given` is what the prefab gives the entity of a component.
     pub(super) fn overrides_field(
@@ -125,11 +126,12 @@ impl World {
         entity: Entity,
         component: ComponentId,
         field: &str,
+        was: &Value,
         given: impl Fn(ComponentId) -> Option<Value>,
     ) -> bool {
         let hooks = self.components.hooks().iter();
         let mut told = hooks.filter_map(|hooks| hooks.tells_of?(self, component, field));
-        let Some((of, field)) = told.next() else {
+        let Some((of, field)) = told.next().filter(|_| *was == Value::UInt(0)) else {
             return true;
         };
         let now = self.get_field(entity, self.components.name(of), "").ok();

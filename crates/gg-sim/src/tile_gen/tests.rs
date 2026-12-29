@@ -139,12 +139,18 @@ fn a_generated_map_fills_and_saves_as_its_generator() {
 }
 
 /// A map drawn by hand keeps its tiles as an edit gives it a generator, or changes the generator
-/// they were drawn over, and as the edit is undone.
+/// they were drawn over, and as the edit is undone. It warns except where the generator is the
+/// map's first.
 #[test]
 fn a_drawn_map_keeps_its_tiles_through_a_generator_s_edits() {
     use crate::ecs::{Log, Operation};
     use crate::reflect::Ident;
 
+    let logged = crate::testing::logged();
+    let warned = || {
+        let codes = logged.codes.try_iter();
+        codes.filter(|code| code == "tile_gen.kept").count()
+    };
     let mut world = maps();
     let mut log = Log::default();
     let drawn = vec!["#.#".to_owned(), ".#.".to_owned()];
@@ -155,9 +161,9 @@ fn a_drawn_map_keeps_its_tiles_through_a_generator_s_edits() {
     let entity = world.spawn((Transform::IDENTITY, map));
     let id = world.id(entity).expect("alive");
     let tiles = |world: &World| world.get::<TileMap>(entity).expect("a map").tiles.clone();
-    for (name, value) in [
-        ("TileGen", small().to_value()),
-        ("TerrainGen", TerrainGen::default().to_value()),
+    for (name, value, warns) in [
+        ("TileGen", small().to_value(), 0),
+        ("TerrainGen", TerrainGen::default().to_value(), 1),
     ] {
         let component = Ident::from(name.to_owned());
         let add = Operation::Add {
@@ -167,7 +173,7 @@ fn a_drawn_map_keeps_its_tiles_through_a_generator_s_edits() {
         };
         log.apply(&mut world, add).expect("added");
         fill(&mut world);
-        assert_eq!(tiles(&world), drawn, "{name}");
+        assert_eq!((tiles(&world), warned()), (drawn.clone(), warns), "{name}");
         // Drawn over what it made: another seed, and back.
         world
             .get_mut::<TileMap>(entity)
@@ -188,7 +194,7 @@ fn a_drawn_map_keeps_its_tiles_through_a_generator_s_edits() {
         fill(&mut world);
         assert!(log.undo(&mut world).expect("undone"));
         fill(&mut world);
-        assert_eq!(tiles(&world), over, "{name}");
+        assert_eq!((tiles(&world), warned()), (over, 2), "{name}");
         world
             .get_mut::<TileMap>(entity)
             .expect("a map")

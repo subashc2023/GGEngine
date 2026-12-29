@@ -667,7 +667,7 @@ impl<'w> Writer<'w> {
                         let fields = fields.iter().zip(was);
                         let differ = fields.filter(|((name, now), (_, was))| {
                             !same(now, world, was, world)
-                                && world.overrides_field(entity, component, name, given)
+                                && world.overrides_field(entity, component, name, was, given)
                         });
                         let differ: Vec<reflect::Ident> =
                             differ.map(|((name, _), _)| name.clone()).collect();

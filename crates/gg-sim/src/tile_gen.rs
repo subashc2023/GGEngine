@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::codes;
 use crate::ecs::{ComponentId, Hooks, Writable};
@@ -21,8 +21,9 @@ mod tests;
 ///   (`made`). Ticks fill it before animation steps ([`step_animation`](crate::step_animation)),
 ///   and frames fill it before drawing, so a stopped game shows it too.
 /// - **Drawn and dug tiles.** A map whose tiles aren't those a generator last made
-///   ([`TileMap::made_tiles`]) keeps them as its generator changes or comes, warning
-///   (`tile_gen.kept`). Empty its `tiles` to have it made again.
+///   ([`TileMap::made_tiles`]) keeps them as its generator changes, warning (`tile_gen.kept`). One
+///   drawn by hand keeps them as its first generator comes, and the log says so. Empty its `tiles`
+///   to have it made again.
 /// - **Layers.** Each column's surface is at row `surface`, up or down by as many as `hills`
 ///   rows, and topped with grass. Dirt goes `dirt` rows down, give or take 2; stone goes on to the
 ///   bottom. Caves take about `caves` of the ground, and tunnels wind through it, from 3 rows under
@@ -256,11 +257,15 @@ impl<'g> Generator<'g> {
     /// another filled the map fills it again.
     #[doc(hidden)]
     pub fn needs_fill(self, map: &TileMap) -> bool {
-        let made = match self {
+        map.tiles.is_empty() || self.made() != self.digest() ^ map.made_tiles
+    }
+
+    /// Its `made`: 0 before it has filled a map, or let its tiles be.
+    fn made(self) -> u64 {
+        match self {
             Self::Side(generator) => generator.made,
             Self::Terrain(generator) => generator.made,
-        };
-        map.tiles.is_empty() || made != self.digest() ^ map.made_tiles
+        }
     }
 
     /// The words [`world_maker`](Self::world_maker) digests to find a maker it keeps: a
@@ -598,7 +603,8 @@ pub fn mark_making(mark: fn(&mut dyn FnMut())) {
 /// Fills each map with a [`Generator`] that's empty or whose generator changed since it filled,
 /// within what [`mark_making`] gave.
 ///
-/// A map drawn on or dug since keeps its tiles, warning (`tile_gen.kept`).
+/// A map drawn on or dug since keeps its tiles, warning (`tile_gen.kept`). So does one drawn by
+/// hand whose first generator came, without the warning.
 ///
 /// It allocates nothing while no map needs filling. It writes only the maps it fills, so the
 /// others, whose tiles the hash reads whole, aren't marked changed.
@@ -634,12 +640,22 @@ fn fill_maps(world: &mut World) {
             made_tiles
         } else {
             let id = world.id(entity).expect("found alive");
-            warn!(
-                code = codes::TILE_GEN_KEPT.as_str(),
-                entity = %id,
-                "Entity {id}'s generator changed, but its TileMap was drawn on or dug, so the map \
-                 keeps its tiles; empty them to have it made again"
-            );
+            // Without digests, no generator has filled the map or let its tiles be, so none
+            // changed: its first one came, or a file written by hand gives both.
+            if (generator.made(), map.made_tiles) == (0, 0) {
+                info!(
+                    entity = %id,
+                    "Entity {id}'s TileMap has tiles its generator didn't make, so the map keeps \
+                     them; empty them to have it made"
+                );
+            } else {
+                warn!(
+                    code = codes::TILE_GEN_KEPT.as_str(),
+                    entity = %id,
+                    "Entity {id}'s generator changed, but its TileMap was drawn on or dug, so the \
+                     map keeps its tiles; empty them to have it made again"
+                );
+            }
             map.made_tiles
         };
         let made = digest ^ made_tiles;
