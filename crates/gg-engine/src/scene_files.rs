@@ -1800,10 +1800,10 @@ mod open_scene {
     ///
     /// A lockstep host's save is `sent`. It writes only the files, keeping nothing yet. So its next
     /// look sends each file to both peers, and both keep its text as last applied at the same tick
-    /// ([`Holds`]). If the host kept the save now, its texts last applied would part from its
-    /// joiner's, and the next save of the file would apply differently on each. Such a save goes
-    /// only to the open scene's own file, because another file isn't watched. It is refused with
-    /// `scene.watched` otherwise.
+    /// ([`Holds`](super::Holds)). If the host kept the save now, its texts last applied would part
+    /// from its joiner's, and the next save of the file would apply differently on each. Such a save
+    /// goes only to the open scene's own file, because another file isn't watched. It is refused
+    /// with `scene.watched` otherwise.
     fn save_open(cx: &mut Context, to: Option<SaveTo>, sent: bool) -> Result<()> {
         let _zone = gg_core::zone!();
         let cached = cached_as_edited(cx);

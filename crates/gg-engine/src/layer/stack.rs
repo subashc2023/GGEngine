@@ -855,8 +855,7 @@ impl Stack {
     ///
     /// Both peers apply an offered edit before the same tick. A server's client refuses the edit
     /// (`net.no_edit`), because the server's next state would undo it. An edit that `play` marks
-    /// changes only a playing copy, as [`Through`](super::through::Through) says. Where no copy
-    /// plays, it's any edit.
+    /// changes only a playing copy, as [`Through`] says. Where no copy plays, it's any edit.
     #[cfg(feature = "dev")]
     pub(crate) fn offer(&mut self, cx: &mut Context, edit: Edit, play: bool) -> Offered {
         self.passed = Passed::default();
@@ -1354,12 +1353,11 @@ impl Stack {
     /// Plays a copy of `cx`'s world, the world as edited, at `ticks`, in its place.
     ///
     /// This is the tool API's `play` of a stopped run, and a project's game's start. Authors'
-    /// edits pass through to the world as edited ([`Through`](super::through::Through)). The world
-    /// as edited is held aside until [`stop`](Self::stop), with its ticks, scene files, open scene
-    /// and the authors' edits. The copy takes copies of the authors' logs, so an undo there steps
-    /// on into edits made before. It also takes a copy of the open scene. The layers are told
-    /// nothing. What they hold of the world holds of the copy, which goes on exactly as the world
-    /// would.
+    /// edits pass through to the world as edited ([`Through`]). The world as edited is held aside
+    /// until [`stop`](Self::stop), with its ticks, scene files, open scene and the authors' edits.
+    /// The copy takes copies of the authors' logs, so an undo there steps on into edits made before.
+    /// It also takes a copy of the open scene. The layers are told nothing. What they hold of the
+    /// world holds of the copy, which goes on exactly as the world would.
     #[cfg(feature = "dev")]
     pub(crate) fn play(&mut self, cx: &mut Context, ticks: u64) {
         let _zone = gg_core::zone!();
