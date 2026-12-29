@@ -1644,9 +1644,12 @@ impl Snapshot {
     #[cfg(feature = "dev")]
     fn share_named(&self, world: &mut World) -> Arc<crate::assets::Assets> {
         let own = Arc::clone(world.shared_assets());
-        let alike = own.named_from((0, 0, 0, 0)).count() == self.names.len()
-            && (own.named_from((0, 0, 0, 0)))
-                .all(|(name, path)| self.names.get(path).is_some_and(|theirs| **theirs == *name));
+        // By path, because two assets of one file's go by one name.
+        let named: HashMap<&str, &str> = (own.named_from((0, 0, 0, 0)))
+            .map(|(name, path)| (path, name))
+            .collect();
+        let alike = named.len() == self.names.len()
+            && (self.names.iter()).all(|(path, name)| named.get(&**path) == Some(&&**name));
         if !alike {
             let mut theirs = (*own).clone();
             theirs.rename(&self.names);

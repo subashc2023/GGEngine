@@ -2677,14 +2677,26 @@ fn a_joiner_finds_what_a_host_that_ran_alone_finds() {
         meet(&mut host, &mut joiner, at);
         assert_eq!(host.cx.world().hash(), joiner.cx.world().hash(), "at {at}");
     }
+    // The host tells the joiner the ID of a prefab that both add from then on.
+    let new = "00000000000000f2";
+    let meta = gg_api::asset::Meta::new(new.parse().expect("an ID"));
+    fs::write(ours.0.join("new.prefab.meta"), meta.text()).expect("its ID file");
+    for (peer, dir) in [(&mut host, &ours), (&mut joiner, &theirs)] {
+        let path = dir.0.join("new.prefab");
+        fs::copy(dir.0.join("late.prefab"), &path).expect("copied");
+        peer.cx.scan_assets(false);
+        peer.cx.add_prefab("new.prefab", &path).expect("added");
+    }
+    let from = host.next.max(joiner.next);
+    for at in from + 1..from + 12 {
+        meet(&mut host, &mut joiner, at);
+        assert_eq!(host.cx.world().hash(), joiner.cx.world().hash(), "at {at}");
+    }
     let found = |peer: &Peer| {
         let assets = peer.cx.world().assets();
-        ["gone.prefab", id].map(|name| assets.prefab(name).is_some())
+        ["gone.prefab", id, new].map(|name| assets.prefab(name).is_some())
     };
-    assert_eq!(
-        (found(&host), found(&joiner)),
-        ([false, true], [false, true])
-    );
+    assert_eq!([found(&host), found(&joiner)], [[false, true, true]; 2]);
     let codes: Vec<String> = logged.codes.try_iter().collect();
     let parted = |code: &String| code.starts_with("net.desync") || code == "asset.stand_in";
     assert!(!codes.iter().any(parted), "{codes:?}");

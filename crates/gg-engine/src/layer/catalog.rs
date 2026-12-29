@@ -69,7 +69,8 @@ impl Context {
     /// The reload thread then follows each texture, model, font and prefab whose file moved since
     /// ([`HotReload::follow`]). What was refused for want of an asset found since is offered again
     /// ([`offer_refused_again`](Self::offer_refused_again)). Each asset whose ID file came since it
-    /// loaded goes by its ID ([`name_by_ids`](Self::name_by_ids)).
+    /// loaded goes by its ID ([`name_by_ids`](Self::name_by_ids)). A scene's file that names a
+    /// moved asset by its old path no longer loads.
     #[cfg(feature = "dev")]
     fn set_catalog(&mut self, catalog: Catalog) {
         // Replays and joiners take their paths from the other run.
@@ -106,6 +107,9 @@ impl Context {
             }
             assets.set_catalog(catalog);
         });
+        if !moved.is_empty() {
+            self.scene.scenes.changed_under();
+        }
         self.name_by_ids();
         CATALOG_CHANGES.fetch_add(1, Ordering::Relaxed);
         let catalog = self.project.assets.catalog();

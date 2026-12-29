@@ -1165,6 +1165,8 @@ lines.
   - An asset that loads before its ID file comes goes by its path until a scan finds the ID, and by
     the ID from then on. In a session or a recorded run it keeps its path, because the other run
     was told that.
+  - Once an asset's file moves, no text finds it by the old path, as in the next run. Only a scene's
+    file as last applied reads by it, to compare the next save with.
   - A development run serving the tool API maintains ID files, except a lockstep joiner
     ([asset.rs](crates/gg-api/src/asset.rs), [assets.rs](crates/gg-engine/src/assets.rs),
     [asset_watch.rs](crates/gg-engine/src/asset_watch.rs)). Such a run:

@@ -332,7 +332,8 @@ impl SceneFiles {
 
     /// [`changed`](Self::changed), and the files may no longer load though their texts are the same.
     ///
-    /// Called when what texts load by changed: a prefab's text, a component's fields or the build.
+    /// Called when what texts load by changed: a prefab's text, a component's fields, the build or
+    /// an asset's path.
     #[cfg(feature = "dev")]
     pub(crate) fn changed_under(&mut self) {
         self.changed();
@@ -1225,11 +1226,19 @@ mod watch {
         let _ = cx.load_scene_assets(&text);
         let path = file.path.display();
         let author = || file.author.clone();
-        // The file as last applied, or what still reads of it once a rebuild took a field away or a
-        // prefab lost an entity. Where nothing does, the world's entities stand for it.
+        // The file as last applied, by its assets' names now if one was renamed since, or what still
+        // reads of it once a rebuild took a field away or a prefab lost an entity. Where nothing
+        // does, the world's entities stand for it.
         let mut cut = Vec::new();
-        let old = match cx.world().scene_loads(&file.text) {
-            Ok(()) => Some(Arc::clone(&file.text)),
+        let last = match cx.world().scene_loads(&file.text) {
+            Ok(()) => Ok(Arc::clone(&file.text)),
+            Err(error) => {
+                let renamed = cx.world().scene_renamed(&file.text);
+                renamed.map(Arc::from).ok_or(error)
+            }
+        };
+        let old = match last {
+            Ok(text) => Some(text),
             Err(error) => {
                 warn!(
                     code = codes::SCENE_OLD_TEXT.as_str(),
@@ -2547,7 +2556,8 @@ mod open_scene {
     /// that of any of its cells in doesn't. So the next run can't load it.
     ///
     /// It's so once a prefab's file drops an entity that the scene has something under, or names.
-    /// It's so in a build without a component that the scene has.
+    /// It's so in a build without a component that the scene has, and once an asset that it names by
+    /// path is renamed.
     ///
     /// The files are read only once something may have done that ([`SceneFiles::changed_under`]),
     /// because each snapshot asks between frames, and a large scene takes long to read.

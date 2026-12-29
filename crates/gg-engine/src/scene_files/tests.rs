@@ -1285,7 +1285,8 @@ fn edits_that_a_save_from_outside_lacks_stay_unsaved() {
 /// a cell, and the world that a restart brings back.
 ///
 /// - It's so once a prefab's file drops the part that something in the scene is under, or another
-///   prefab is saved in its place, or a script drops the field that something sets.
+///   prefab is saved in its place, or its file is renamed, or a script drops the field that
+///   something sets.
 /// - A copy that changes back to the scene plays it as edited. Where only a cell's file no longer
 ///   loads, it plays the scene's own, as a shipped game does.
 /// - Until then a snapshot compares nothing, because that takes long in a large scene.
@@ -1321,6 +1322,19 @@ fn a_scene_whose_file_no_longer_loads_counts_as_unsaved_edits() {
     let (_dir, _, mut cx, _) = lamps("dropped-prefab", &lamp_scene("a.prefab", ""));
     cx.add_saved_prefab("a.prefab", "a.prefab", less.clone());
     assert!(unsaved_edits(&mut cx, 0));
+
+    let (dir, _, mut cx, mut stack) = lamps("renamed-prefab", &lamp_scene("a.prefab", ""));
+    stack.play(&mut cx, 0);
+    write_id(&dir.0, "a.prefab", 0xf1);
+    cx.scan_assets(true);
+    assert!(!unsaved_edits(&mut cx, 0));
+    rename(&dir.0, "a.prefab", "moved.prefab");
+    cx.scan_assets(true);
+    assert!(unsaved_edits(&mut cx, 0));
+    change(&mut cx, "scenes/main.ron");
+    assert!(cx.world().entity(under).is_some());
+    saved(&mut cx);
+    started(&dir.0);
 
     let dir = Scratch::new("dropped-part-cell");
     let cell = world_project(&dir.0).join("cells/2_0_0.ron");
@@ -3634,6 +3648,37 @@ fn a_prefab_without_instances_keeps_the_text_that_loads() {
     assert_eq!(text(&cx), lantern);
 }
 
+/// A scene's file that linked a prefab by the path it had before a rename, saved with the link by
+/// its new path or its ID, changes nothing else: the unsaved edits of the instance stay.
+#[test]
+fn a_file_whose_link_follows_its_prefab_keeps_the_instances_unsaved_edits() {
+    let (dir, path, mut cx, mut stack) = lamps("link-follows", &lamp_scene("a.prefab", ""));
+    stack.attach(&mut cx).expect("attached");
+    write_id(&dir.0, "a.prefab", 0xf1);
+    cx.scan_assets(true);
+    stack.play(&mut cx, 0);
+    let [root, part] = [EntityId::new(0x10).expect("an ID"), part(0x10, 0xb3)];
+    apply(
+        &mut cx,
+        &mut stack,
+        "gg",
+        vec![set_x(root, 7.0), set_x(part, 6.0)],
+    );
+    let follows = |cx: &mut Context, stack: &mut Stack, link: &str, saves: u64| {
+        save(&path, &lamp_scene(link, ""), saves);
+        look_now(cx, stack);
+        assert_eq!(cx.dev.reload.as_ref().expect("applied").error, None);
+        let edited = &cx.dev.edited.as_ref().expect("a copy plays").world;
+        for world in [cx.world(), edited] {
+            assert_eq!((x(world, root), x(world, part)), (7.0, 6.0), "{link}");
+        }
+    };
+    rename(&dir.0, "a.prefab", "moved.prefab");
+    cx.scan_assets(true);
+    follows(&mut cx, &mut stack, "moved.prefab", 2);
+    follows(&mut cx, &mut stack, "00000000000000f1", 4);
+}
+
 /// An asset of each kind for [`write_assets`], by the end of its file's name.
 const KINDS: [&str; 4] = [".prefab", ".png", ".ttf", ".glb"];
 
@@ -3641,7 +3686,7 @@ const KINDS: [&str; 4] = [".prefab", ".png", ".ttf", ".glb"];
 fn write_assets(dir: &Path, name: &str) {
     let (color, depth) = (png::ColorType::Rgba, png::BitDepth::Eight);
     let files = [
-        prefab(&[(0xa1, None)]).into_bytes(),
+        prefab(&[(0xa1, None), (0xb2, Some(0xa1))]).into_bytes(),
         crate::image::tests::png(color, depth, 1, &[9; 4], None),
         crate::font::INTER.file.to_vec(),
         crate::gltf::tests::model(),
@@ -3654,9 +3699,22 @@ fn write_assets(dir: &Path, name: &str) {
 /// Writes the ID files of [`write_assets`]' files, whose IDs are `first` and those after it.
 fn write_ids(dir: &Path, name: &str, first: u64) {
     for (kind, id) in KINDS.iter().zip(first..) {
-        let id = format!("{id:016x}").parse().expect("an ID");
-        let text = gg_api::asset::Meta::new(id).text();
-        fs::write(dir.join(format!("{name}{kind}.meta")), text).expect("written");
+        write_id(dir, &format!("{name}{kind}"), id);
+    }
+}
+
+/// Writes the ID file of the asset file `file` in `dir`, holding `id`.
+fn write_id(dir: &Path, file: &str, id: u64) {
+    let id = format!("{id:016x}").parse().expect("an ID");
+    let text = gg_api::asset::Meta::new(id).text();
+    fs::write(dir.join(format!("{file}.meta")), text).expect("written");
+}
+
+/// Renames the asset file `from` in `dir`, its ID file with it.
+fn rename(dir: &Path, from: &str, to: &str) {
+    for end in ["", ".meta"] {
+        let [from, to] = [from, to].map(|name| dir.join(format!("{name}{end}")));
+        fs::rename(from, to).expect("renamed");
     }
 }
 
@@ -3773,10 +3831,7 @@ fn an_asset_goes_by_its_id_once_that_comes() {
     };
     edited(&mut cx, &mut stack, 6.0);
     for kind in KINDS {
-        for end in ["", ".meta"] {
-            let file = |name: &str| dir.0.join(format!("{name}{kind}{end}"));
-            fs::rename(file("late"), file("moved")).expect("renamed");
-        }
+        rename(&dir.0, &format!("late{kind}"), &format!("moved{kind}"));
     }
     cx.scan_assets(true);
     edited(&mut cx, &mut stack, 7.0);
@@ -3935,6 +3990,93 @@ fn a_restart_warns_of_a_deleted_asset_only_where_something_uses_it() {
     let back = assets.prefab(&id(".prefab")).expect("loaded");
     assert!(assets.prefab_text(back).is_some());
     assert!(assets.texture(&id(".png")).is_some());
+}
+
+/// An asset that a restart forgot loads again once its files are back. Its names then find it, and
+/// not the one forgotten, through each restart after: for the world, whose save keeps the edits of
+/// a prefab's part, and for an undo that alone names it, once its files are gone again.
+///
+/// Once they're back, a save names each by its ID, and the model that stands in for one too.
+#[test]
+fn an_asset_back_after_a_restart_forgot_it_goes_on_as_any_other() {
+    let dir = Scratch::new("forgotten-and-back");
+    project(&dir.0, 0);
+    let put = || {
+        write_assets(&dir.0, "back");
+        write_ids(&dir.0, "back", 0xf0);
+    };
+    let take = || {
+        for file in KINDS
+            .iter()
+            .flat_map(|kind| [format!("back{kind}"), format!("back{kind}.meta")])
+        {
+            fs::remove_file(dir.0.join(file)).expect("removed");
+        }
+    };
+    let path = dir.0.join("scenes/main.ron");
+    let none = "(entities: {\n})\n";
+    // Not the model's image, which no stand-in has.
+    let named = naming(0x20, "back", id_in(0xf0));
+    let named: Vec<&str> = named.lines().take(KINDS.len()).collect();
+    let used = format!("(entities: {{\n{}\n}})\n", named.join("\n"));
+    put();
+    save(&path, none, 0);
+    let (mut cx, mut stack) = (started(&dir.0), Stack::default());
+    stack.attach(&mut cx).expect("attached");
+    look_now(&mut cx, &mut stack);
+    // Loaded, and used by nothing.
+    assert!(cx.load_scene_assets(&used).expect("reads").is_empty());
+    take();
+    let logged = crate::testing::logged();
+    let warned = || {
+        let codes = logged.codes.try_iter();
+        let codes = codes.filter(|code| ["asset.stand_in", "snapshot.hash"].contains(&&**code));
+        codes.collect::<Vec<_>>()
+    };
+    let (mut cx, mut stack) = restarted(&dir, (cx, stack), false);
+    assert!(warned().is_empty());
+
+    put();
+    cx.scan_assets(true);
+    save(&path, &used, 2);
+    look_now(&mut cx, &mut stack);
+    let part = part(0x20, 0xb2);
+    apply(&mut cx, &mut stack, "gg", vec![set_x(part, 5.0)]);
+    let draws = |cx: &Context| cx.world().query::<&crate::MeshDraw>().count();
+    let drawn = draws(&cx);
+    let (mut cx, mut stack) = restarted(&dir, (cx, stack), false);
+    assert!(warned().is_empty());
+    assert!(drawn > 0 && draws(&cx) == drawn);
+    open_scene::save(&mut cx, None, false).expect("saved");
+    assert_eq!(x(started(&dir.0).world(), part), 5.0);
+    let named = cx.world().assets().named_from((0, 0, 0, 0));
+    let mut paths: Vec<&str> = named.map(|(_, path)| path).collect();
+    paths.sort_unstable();
+    assert!(paths.windows(2).all(|pair| pair[0] != pair[1]), "{paths:?}");
+
+    let delete = |id| Operation::Delete {
+        entity: EntityId::new(id).expect("an ID"),
+    };
+    let deletes = (0x20..0x24).map(delete).collect();
+    apply(&mut cx, &mut stack, "gg", deletes);
+    take();
+    let (mut cx, mut stack) = restarted(&dir, (cx, stack), false);
+    assert_eq!(warned(), ["asset.stand_in"; 4]);
+    client(&mut cx, &mut stack, step("gg", true));
+    put();
+    cx.scan_assets(true);
+    open_scene::save(&mut cx, None, false).expect("saved");
+    let text = fs::read_to_string(&path).expect("read");
+    assert!(!text.contains("\"back"), "{text}");
+    let again = started(&dir.0);
+    assert_eq!((x(again.world(), part), draws(&again)), (5.0, drawn));
+    // A text that names the model loads it.
+    let model = id_in(0xf0)(".glb");
+    let model = format!("(entities: {{\"0000000000000030\": (ModelRoot: (\"{model}\"))}})");
+    assert!(cx.load_scene_assets(&model).expect("reads").is_empty());
+    let mut world = cx.world().emptied();
+    world.load_scene(&model).expect("loads");
+    assert!(world.query::<&ModelNode>().next().is_some());
 }
 
 /// Unlinking an instance puts its entities into the open scene, which a save then writes.

@@ -154,7 +154,7 @@ pub struct Assets {
     by_name: HashMap<Arc<str>, Texture>,
     models: Vec<NamedModel>,
     model_names: HashMap<Arc<str>, Model>,
-    fonts: Vec<(Arc<str>, Arc<str>)>,
+    fonts: Vec<NamedFont>,
     font_names: HashMap<Arc<str>, Font>,
     prefabs: Vec<NamedPrefab>,
     prefab_names: HashMap<Arc<str>, Prefab>,
@@ -190,6 +190,11 @@ pub struct Assets {
     /// The asset database, as `Context::scan_assets` last left it.
     #[cfg(feature = "dev")]
     catalog: Catalog,
+    /// Each path an asset lost as its file moved, with the asset. Only a text that loaded before
+    /// reads by it ([`with_lost_paths`](Self::with_lost_paths)), because the next run finds nothing
+    /// by it.
+    #[cfg(feature = "dev")]
+    lost: HashMap<Arc<str>, Value>,
     /// A serial no other assets' names have had, taken anew as names change. Two with one serial
     /// name each asset both hold alike, so the world's hash keeps terms that read them.
     names: u64,
@@ -214,6 +219,8 @@ struct Named {
     path: Arc<str>,
     /// See [`Assets::remove_texture`].
     removed: bool,
+    /// See [`Assets::forget`].
+    forgotten: bool,
     /// Its baked sheet's description, if a `.sheet` was beside its file.
     sheet: Option<Arc<Described>>,
 }
@@ -229,6 +236,17 @@ struct NamedModel {
     kept: Arc<Nodes>,
     /// See [`Assets::remove_model`].
     removed: bool,
+    /// See [`Assets::forget`].
+    forgotten: bool,
+}
+
+/// A font as [`Assets`] holds it, named like a texture.
+#[derive(Clone, Debug)]
+struct NamedFont {
+    name: Arc<str>,
+    path: Arc<str>,
+    /// See [`Assets::forget`].
+    forgotten: bool,
 }
 
 #[cfg(feature = "dev")]
@@ -247,6 +265,8 @@ struct NamedPrefab {
     name: Arc<str>,
     path: Arc<str>,
     text: Option<Arc<str>>,
+    /// See [`Assets::forget`].
+    forgotten: bool,
 }
 
 /// How many textures, models, fonts and prefabs there are, including the white texture.
@@ -343,6 +363,8 @@ impl Default for Assets {
             failed: HashMap::new(),
             #[cfg(feature = "dev")]
             catalog: Catalog::default(),
+            #[cfg(feature = "dev")]
+            lost: HashMap::new(),
             names: crate::ecs::next_serial(),
             revision: crate::ecs::next_serial(),
             packed: Arc::default(),
@@ -460,17 +482,24 @@ impl Assets {
 
     /// Each texture, model, font and prefab from `from` on (see [`counts`](Self::counts)), in the
     /// order added: the value a component holds of it, its name and its path.
+    ///
+    /// It leaves out those that go by no name ([`forget`](Self::forget)).
     pub fn each_from(&self, from: Counts) -> impl Iterator<Item = (Value, &str, &str)> {
         let textures = self.textures.iter().skip(from.0).flatten();
-        let textures =
-            textures.map(|named| (Value::Texture(named.texture), &named.name, &named.path));
+        let textures = textures
+            .filter(|named| !named.forgotten)
+            .map(|named| (Value::Texture(named.texture), &named.name, &named.path));
         let models = self.models.iter().enumerate().skip(from.1);
-        let models =
-            models.map(|(at, model)| (Value::Model(Model::new(at)), &model.name, &model.path));
+        let models = models
+            .filter(|(_, model)| !model.forgotten)
+            .map(|(at, model)| (Value::Model(Model::new(at)), &model.name, &model.path));
         let fonts = self.fonts.iter().enumerate().skip(from.2);
-        let fonts = fonts.map(|(at, (name, path))| (Value::Font(Font::new(at)), name, path));
+        let fonts = fonts
+            .filter(|(_, font)| !font.forgotten)
+            .map(|(at, font)| (Value::Font(Font::new(at)), &font.name, &font.path));
         let prefabs = self.prefabs.iter().enumerate().skip(from.3);
         let prefabs = prefabs
+            .filter(|(_, prefab)| !prefab.forgotten)
             .map(|(at, prefab)| (Value::Prefab(Prefab::new(at)), &prefab.name, &prefab.path));
         let each = textures.chain(models).chain(fonts).chain(prefabs);
         each.map(|(asset, name, path)| (asset, &**name, &**path))
@@ -518,6 +547,7 @@ impl Assets {
             name: name.clone(),
             path: path.clone(),
             text,
+            forgotten: false,
         });
         self.alias_prefab(prefab, name);
         self.alias_prefab(prefab, path);
@@ -549,13 +579,13 @@ impl Assets {
 
     /// The name of `font`.
     pub fn font_name(&self, font: Font) -> &str {
-        &self.fonts[font.index()].0
+        &self.fonts[font.index()].name
     }
 
     /// For people, in the Inspector.
     #[cfg(feature = "dev")]
     pub fn font_path(&self, font: Font) -> &str {
-        &self.fonts[font.index()].1
+        &self.fonts[font.index()].path
     }
 
     /// The font named `name`, by its name or path.
@@ -574,7 +604,11 @@ impl Assets {
         );
         self.font_names.entry(name.clone()).or_insert(font);
         self.font_names.entry(path.clone()).or_insert(font);
-        self.fonts.push((name, path));
+        self.fonts.push(NamedFont {
+            name,
+            path,
+            forgotten: false,
+        });
         self.bump_revision();
     }
 
@@ -631,16 +665,29 @@ impl Assets {
         found.collect()
     }
 
-    /// Has `asset` go by no name from here on, so a text that names it loads its file, as in any
-    /// start. `line` is its line's place among [`added`](Self::added).
+    /// Has `asset` go by no name for good, so a text that names it loads its file, as in any start.
+    /// `line` is its line's place among [`added`](Self::added).
     ///
     /// It keeps its place, which other assets' indices count.
     pub fn forget(&mut self, asset: &Value, line: usize) {
         match *asset {
-            Value::Texture(texture) => self.by_name.retain(|_, named| *named != texture),
-            Value::Model(model) => self.model_names.retain(|_, named| *named != model),
-            Value::Font(font) => self.font_names.retain(|_, named| *named != font),
-            Value::Prefab(prefab) => self.prefab_names.retain(|_, named| *named != prefab),
+            Value::Texture(texture) => {
+                self.by_name.retain(|_, named| *named != texture);
+                let named = self.textures[texture.index() as usize].as_mut();
+                named.expect("a texture of a file is named").forgotten = true;
+            }
+            Value::Model(model) => {
+                self.model_names.retain(|_, named| *named != model);
+                self.models[model.index()].forgotten = true;
+            }
+            Value::Font(font) => {
+                self.font_names.retain(|_, named| *named != font);
+                self.fonts[font.index()].forgotten = true;
+            }
+            Value::Prefab(prefab) => {
+                self.prefab_names.retain(|_, named| *named != prefab);
+                self.prefabs[prefab.index()].forgotten = true;
+            }
             _ => unreachable!("each is an asset"),
         }
         self.added[line] = format!("forgotten {}", self.added[line]).into();
@@ -693,6 +740,7 @@ impl Assets {
             kept: kept(&nodes),
             nodes,
             removed: false,
+            forgotten: false,
         });
         self.alias_model(model, name);
         self.alias_model(model, path);
@@ -727,6 +775,7 @@ impl Assets {
             name: name.clone(),
             path: path.clone(),
             removed: false,
+            forgotten: false,
             sheet: None,
         };
         self.put_texture(texture, Some(named));
@@ -841,7 +890,8 @@ impl Assets {
 
     /// Names each asset whose path `names` has by that name, and every other asset by its path.
     ///
-    /// This is how a run takes the names that its recording's run, or its lockstep host, gave.
+    /// This is how a run takes the names that its recording's run, or its lockstep host, gave. One
+    /// that goes by no name still does ([`forget`](Self::forget)).
     #[cfg(feature = "dev")]
     pub fn rename(&mut self, names: &HashMap<Arc<str>, Arc<str>>) {
         self.names = crate::ecs::next_serial();
@@ -857,28 +907,29 @@ impl Assets {
             prefab_names,
             ..
         } = self;
-        for (index, prefab) in prefabs.iter_mut().enumerate() {
+        for (index, prefab) in (prefabs.iter_mut().enumerate()).filter(|(_, one)| !one.forgotten) {
             let at = Prefab::new(index);
             if prefab.name != prefab.path && prefab_names.get(&prefab.name) == Some(&at) {
                 prefab_names.remove(&prefab.name);
             }
             prefab.name = names.get(&prefab.path).unwrap_or(&prefab.path).clone();
         }
-        for (index, prefab) in prefabs.iter().enumerate() {
+        for (index, prefab) in (prefabs.iter().enumerate()).filter(|(_, one)| !one.forgotten) {
             let at = Prefab::new(index);
             prefab_names.entry(prefab.name.clone()).or_insert(at);
         }
-        for (index, (name, path)) in fonts.iter_mut().enumerate() {
+        for (index, font) in (fonts.iter_mut().enumerate()).filter(|(_, one)| !one.forgotten) {
             let at = Font::new(index);
-            if name != path && font_names.get(name) == Some(&at) {
-                font_names.remove(name);
+            if font.name != font.path && font_names.get(&font.name) == Some(&at) {
+                font_names.remove(&font.name);
             }
-            *name = names.get(path).unwrap_or(path).clone();
+            font.name = names.get(&font.path).unwrap_or(&font.path).clone();
         }
-        for (index, (name, _)) in fonts.iter().enumerate() {
-            font_names.entry(name.clone()).or_insert(Font::new(index));
+        for (index, font) in (fonts.iter().enumerate()).filter(|(_, one)| !one.forgotten) {
+            let at = Font::new(index);
+            font_names.entry(font.name.clone()).or_insert(at);
         }
-        for (index, model) in models.iter_mut().enumerate() {
+        for (index, model) in (models.iter_mut().enumerate()).filter(|(_, one)| !one.forgotten) {
             let at = Model::new(index);
             if model.name != model.path && model_names.get(&model.name) == Some(&at) {
                 model_names.remove(&model.name);
@@ -887,7 +938,7 @@ impl Assets {
         }
         // Unremoved models go first, because a name finds one loaded since in place of one removed.
         for removed in [false, true] {
-            let kept = models.iter().enumerate();
+            let kept = models.iter().enumerate().filter(|(_, one)| !one.forgotten);
             for (index, model) in kept.filter(|(_, model)| model.removed == removed) {
                 model_names
                     .entry(model.name.clone())
@@ -895,16 +946,17 @@ impl Assets {
             }
         }
         // Every old name goes before any new one comes, because one texture may take another's.
-        for named in textures.iter().flatten() {
+        for named in textures.iter().flatten().filter(|one| !one.forgotten) {
             if named.name != named.path && by_name.get(&named.name) == Some(&named.texture) {
                 by_name.remove(&named.name);
             }
         }
-        for named in textures.iter_mut().flatten() {
+        for named in (textures.iter_mut().flatten()).filter(|one| !one.forgotten) {
             named.name = names.get(&named.path).unwrap_or(&named.path).clone();
         }
         for removed in [false, true] {
-            for named in (textures.iter().flatten()).filter(|named| named.removed == removed) {
+            let kept = textures.iter().flatten().filter(|one| !one.forgotten);
+            for named in kept.filter(|named| named.removed == removed) {
                 by_name.entry(named.name.clone()).or_insert(named.texture);
             }
         }
@@ -916,7 +968,8 @@ impl Assets {
         &self.catalog
     }
 
-    /// Follows the paths of loaded assets whose IDs moved. Their names stay the same.
+    /// Follows the paths of loaded assets whose IDs moved. Their names stay the same, and their old
+    /// paths are lost ([`with_lost_paths`](Self::with_lost_paths)).
     #[cfg(feature = "dev")]
     pub fn follow_paths(
         &mut self,
@@ -928,6 +981,7 @@ impl Assets {
             entries: impl Iterator<Item = (H, &'a Arc<str>, &'a mut Arc<str>)>,
             index: impl Fn(H) -> usize,
             moved: &HashMap<Arc<str>, Arc<str>>,
+            mut lose: impl FnMut(Arc<str>, H),
         ) {
             let mut keep = HashMap::new();
             let mut insert = Vec::new();
@@ -943,44 +997,59 @@ impl Assets {
             }
             // Discard all spellings of a moved file's old path before inserting any new
             // ones. Two assets can exchange paths in one scan.
-            names.retain(|key, handle| keep.get(&index(*handle)).is_none_or(|name| *name == key));
+            names.retain(|key, handle| {
+                let keeps = keep.get(&index(*handle)).is_none_or(|name| *name == key);
+                if !keeps {
+                    lose(key.clone(), *handle);
+                }
+                keeps
+            });
             names.extend(insert);
         }
+        let lost = &mut self.lost;
         follow(
             &mut self.by_name,
             self.textures
                 .iter_mut()
                 .flatten()
+                .filter(|t| !t.forgotten)
                 .map(|t| (t.texture, &t.name, &mut t.path)),
             |t| t.index() as usize,
             moved,
+            |path, texture| drop(lost.insert(path, Value::Texture(texture))),
         );
         follow(
             &mut self.model_names,
             self.models
                 .iter_mut()
                 .enumerate()
+                .filter(|(_, m)| !m.forgotten)
                 .map(|(i, m)| (Model::new(i), &m.name, &mut m.path)),
             Model::index,
             moved,
+            |path, model| drop(lost.insert(path, Value::Model(model))),
         );
         follow(
             &mut self.prefab_names,
             self.prefabs
                 .iter_mut()
                 .enumerate()
+                .filter(|(_, p)| !p.forgotten)
                 .map(|(i, p)| (Prefab::new(i), &p.name, &mut p.path)),
             Prefab::index,
             moved,
+            |path, prefab| drop(lost.insert(path, Value::Prefab(prefab))),
         );
         follow(
             &mut self.font_names,
             self.fonts
                 .iter_mut()
                 .enumerate()
-                .map(|(i, (name, path))| (Font::new(i), &*name, path)),
+                .filter(|(_, f)| !f.forgotten)
+                .map(|(i, f)| (Font::new(i), &f.name, &mut f.path)),
             Font::index,
             moved,
+            |path, font| drop(lost.insert(path, Value::Font(font))),
         );
         // A snapshot must tell a joiner to load from the path it gives the asset's ID.
         for line in &mut self.added {
@@ -1013,7 +1082,7 @@ impl Assets {
                     self.alias_model(model, name);
                 }
                 Value::Font(font) => {
-                    self.fonts[font.index()].0 = name.clone();
+                    self.fonts[font.index()].name = name.clone();
                     self.alias_font(font, name);
                 }
                 Value::Prefab(prefab) => {
@@ -1023,6 +1092,36 @@ impl Assets {
                 _ => unreachable!("each is an asset"),
             }
         }
+    }
+
+    /// These assets with each path that one lost finding it again, except one that names another by
+    /// now. `None` if none lost a path.
+    ///
+    /// It's for reading a text that loaded before then. A text that comes later loads by the names
+    /// there are, as the next run loads it.
+    #[cfg(feature = "dev")]
+    pub fn with_lost_paths(&self) -> Option<Self> {
+        if self.lost.is_empty() {
+            return None;
+        }
+        let mut before = self.clone();
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "each path goes to its own asset"
+        )]
+        for (path, asset) in &self.lost {
+            let path = Arc::clone(path);
+            match *asset {
+                Value::Texture(texture) => _ = before.by_name.entry(path).or_insert(texture),
+                Value::Model(model) => _ = before.model_names.entry(path).or_insert(model),
+                Value::Font(font) => _ = before.font_names.entry(path).or_insert(font),
+                Value::Prefab(prefab) => _ = before.prefab_names.entry(path).or_insert(prefab),
+                _ => unreachable!("each is an asset"),
+            }
+        }
+        // Templates are kept by revision.
+        before.bump_revision();
+        Some(before)
     }
 
     /// See `Catalog::bind`.

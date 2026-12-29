@@ -850,6 +850,20 @@ impl World {
         loaded.save_scene(&roots)
     }
 
+    /// Scene `text`, which loaded before the file of an asset it names by path moved, in canonical
+    /// form with the names that assets have now.
+    ///
+    /// `None` where no asset's file moved, or the text doesn't load by the paths from before either.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn scene_renamed(&self, text: &str) -> Option<String> {
+        let mut loaded = self.emptied();
+        loaded.assets = std::sync::Arc::new(self.assets.with_lost_paths()?);
+        let roots = loaded.load_scene(text).ok()?;
+        loaded.assets = std::sync::Arc::clone(&self.assets);
+        loaded.save_scene(&roots).ok()
+    }
+
     /// The world's content as text, a line per field, in the order
     /// [`difference`](Self::difference) walks them.
     ///

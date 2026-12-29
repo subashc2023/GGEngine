@@ -745,7 +745,8 @@ impl Context {
     ///
     /// What names the model reads, though its roots spawn nothing. The world's hash parts from its
     /// run's where their nodes were. The stand-in never gives way to its file, because a run that
-    /// follows another takes no later nodes.
+    /// follows another takes no later nodes. In a run alone, a text that names it once a scan has
+    /// found its file's ID loads the file as another model ([`name_by_ids`](Self::name_by_ids)).
     fn stand_in_model(&mut self, name: &str, path: Option<&str>, why: &Error) {
         let (path, named): (Arc<str>, Arc<str>) = match path {
             Some(path) => {
@@ -1115,8 +1116,11 @@ impl Context {
     /// in the worlds, and in what their cells keep.
     ///
     /// Not in a session, a recorded run or a run given its names ([`name_as`](Self::name_as)),
-    /// because ticks read the names, and another run was told the paths. Nor a model or prefab that
-    /// stands in for a file: a text that names the ID loads the file.
+    /// because ticks read the names, and another run was told the paths.
+    ///
+    /// Nor a prefab that stands in for a file: a text that names the ID loads the file. So does one
+    /// that names a model's stand-in, which counts as removed from then on
+    /// ([`Assets::remove_model`]), though what holds it is saved by the ID.
     #[cfg(feature = "dev")]
     pub(super) fn name_by_ids(&mut self) {
         if self.dev.given.is_some() || self.session.networked || self.session.own.recorded {
@@ -1127,7 +1131,7 @@ impl Context {
             by.is_none_or(|by| by == asset)
         }
         let (assets, loaded) = (&self.project.assets, &self.project.loaded);
-        let (mut paths, mut named) = (Vec::new(), Vec::new());
+        let (mut paths, mut named, mut stand_ins) = (Vec::new(), Vec::new(), Vec::new());
         for (asset, name, path) in assets.each_from((0, 0, 0, 0)) {
             let id = assets.catalog().name(path).filter(|_| name == path);
             let Some(id) = id else { continue };
@@ -1137,8 +1141,12 @@ impl Context {
                         && free(assets.live_texture(&id), texture)
                 }
                 Value::Model(model) => {
-                    loaded.models.values().any(|&loaded| loaded == model)
-                        && free(assets.live_model(&id), model)
+                    let read = loaded.models.values().any(|&loaded| loaded == model);
+                    // A stand-in gives way to the model that a text loads by the ID.
+                    if !read {
+                        stand_ins.push(model);
+                    }
+                    !read || free(assets.live_model(&id), model)
                 }
                 Value::Font(font) => {
                     assets.font(path) == Some(font) && free(assets.font(&id), font)
@@ -1159,7 +1167,12 @@ impl Context {
             return;
         }
         let before = Arc::clone(assets);
-        self.add_assets(|assets| assets.name_anew(named));
+        self.add_assets(|assets| {
+            assets.name_anew(named);
+            for model in stand_ins {
+                assets.remove_model(model);
+            }
+        });
         self.world.rename_in_cells(&before, &paths);
         if let Some(edited) = &mut self.dev.edited {
             edited.world.rename_in_cells(&before, &paths);
