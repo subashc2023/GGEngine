@@ -3159,6 +3159,17 @@ impl Inverse {
         unlinked(&self.undo)
     }
 
+    /// The entity whose link it puts back, and the prefab linked, if it reverses an undo or redo
+    /// of a link change that took the link out.
+    #[cfg(feature = "dev")]
+    pub(super) fn relinked(&self) -> Option<(EntityId, Prefab)> {
+        let Undo::Relink { entity, put, .. } = self.innermost() else {
+            return None;
+        };
+        let link = put.link.as_ref()?.vec::<PrefabRoot>().first()?;
+        Some((*entity, link.0))
+    }
+
     /// Lets go of what only a [roll back](World::roll_back) reads, once nothing will roll its
     /// operation back.
     ///

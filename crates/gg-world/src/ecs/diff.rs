@@ -221,19 +221,34 @@ impl World {
                 remade.extend(instance.ids[1..].iter().copied().filter(own));
             }
         }
-        // An instance the file drops, while it holds one of its entities itself, is unlinked. The
-        // rest then deletes it and keeps that one.
-        let mut dropped: Vec<EntityId> = scene_ids(&before)
+        // An instance that goes with what the file drops, while it holds one of its entities itself,
+        // is unlinked. The rest then deletes it and keeps that one.
+        let dropped: HashSet<EntityId> = scene_ids(&before)
             .filter(|id| after.entity(*id).is_none() && !given_now.contains(id))
             .collect();
-        dropped.sort_unstable();
-        for id in dropped {
-            let Some(entity) = self.entity(id) else {
-                continue;
-            };
-            let instance = self.instance(entity, &mut expanding)?;
-            if instance.is_some_and(|instance| instance.ids[1..].iter().any(own)) {
-                unlinks.push(Operation::Unlink { entity: id });
+        let under_dropped = |mut at: Entity| loop {
+            if dropped.contains(&self.id(at).expect("alive")) {
+                break true;
+            }
+            match self.parent(at).expect("alive") {
+                Some(up) => at = up,
+                None => break false,
+            }
+        };
+        if !dropped.is_empty() {
+            let linked = self.query::<(Entity, &crate::PrefabRoot)>();
+            let linked = linked.filter(|&(entity, _)| under_dropped(entity));
+            let linked = linked.map(|(entity, _)| (self.id(entity).expect("alive"), entity));
+            let linked = linked.filter(|(id, _)| !given_now.contains(id));
+            let mut linked: Vec<_> = linked
+                .filter(|(id, _)| after.entity(*id).is_none())
+                .collect();
+            linked.sort_unstable_by_key(|&(id, _)| id);
+            for (id, entity) in linked {
+                let instance = self.instance(entity, &mut expanding)?;
+                if instance.is_some_and(|instance| instance.ids[1..].iter().any(own)) {
+                    unlinks.push(Operation::Unlink { entity: id });
+                }
             }
         }
         for &id in &order {
@@ -266,6 +281,13 @@ impl World {
                 let mut expanding = Expanding::default();
                 let giving = self.instance(entity, &mut expanding)?;
                 let giving = giving.map_or_else(Vec::new, |instance| instance.ids);
+                // A link that only the world has may give what the file holds itself, by both its
+                // texts. An unlink first keeps that.
+                let keeps = |id: &EntityId| own(id) && !remade.contains(id);
+                if giving.iter().skip(1).any(keeps) {
+                    unlinks.push(Operation::Unlink { entity: id });
+                    continue;
+                }
                 let to_give = after.instance(after.entity(id).expect("alive"), &mut expanding)?;
                 let to_give = to_give.expect("linked").ids;
                 let (out, held, again) = self.cleared_for(&giving, &to_give, &given_now, &after);
@@ -435,13 +457,21 @@ impl World {
                             value: rehome(&is, &after, self),
                         });
                     }
-                    (Some(was), Some(is), Some(_)) => {
+                    (Some(was), Some(is), Some(now)) => {
                         let mut changed = Vec::new();
                         changes(&was, held, &is, &after, String::new(), &mut changed);
                         for (path, value) in cut {
                             if changed.iter().all(|(at, _)| at != path) {
                                 changed.push((path.to_owned(), value));
                             }
+                        }
+                        // An entity made again has its old ID, but what held it holds none: one
+                        // that a changed link gives, or that a prefab's file dropped and gave back.
+                        if self.holds_dead(&now) {
+                            let mut lost = Vec::new();
+                            self.dead_in(&now, &is, &after, String::new(), &mut lost);
+                            lost.retain(|(path, _)| changed.iter().all(|(at, _)| at != path));
+                            changed.append(&mut lost);
                         }
                         for (path, value) in changed {
                             let now = self.get_field(entity, name, &path).ok();
@@ -513,6 +543,70 @@ impl World {
             .collect();
         operations.extend(deletes);
         Ok(SceneEdit::Changes(operations))
+    }
+
+    /// Whether `value`, one of this world's, holds an entity that's gone.
+    #[cfg(feature = "dev")]
+    fn holds_dead(&self, value: &Value) -> bool {
+        match value {
+            &Value::Entity(held) => self.id(held).is_none(),
+            Value::Option(Some(held)) => self.holds_dead(held),
+            Value::List(held) => held.iter().any(|held| self.holds_dead(held)),
+            Value::Struct(held) | Value::Variant(_, held) => {
+                held.iter().any(|(_, held)| self.holds_dead(held))
+            }
+            _ => false,
+        }
+    }
+
+    /// Each path under `path` where `now`, a value of this world, holds a dead entity and `is`, of
+    /// `after`, one whose ID an entity here has, with `is`'s value.
+    #[cfg(feature = "dev")]
+    fn dead_in(
+        &self,
+        now: &Value,
+        is: &Value,
+        after: &World,
+        path: String,
+        out: &mut Vec<(String, Value)>,
+    ) {
+        match (now, is) {
+            (&Value::Entity(held), &Value::Entity(named)) => {
+                let there = after.id(named).is_some_and(|id| self.entity(id).is_some());
+                if self.id(held).is_none() && there {
+                    out.push((path, is.clone()));
+                }
+            }
+            (Value::Option(Some(held)), Value::Option(Some(named))) => {
+                let mut found = Vec::new();
+                self.dead_in(held, named, after, String::new(), &mut found);
+                if !found.is_empty() {
+                    out.push((path, is.clone()));
+                }
+            }
+            (Value::Struct(held), Value::Struct(named)) if same_names(held, named) => {
+                for ((name, held), (_, named)) in held.iter().zip(named) {
+                    self.dead_in(held, named, after, reflect::join(&path, name), out);
+                }
+            }
+            (Value::List(held), Value::List(named)) if held.len() == named.len() => {
+                for (i, (held, named)) in held.iter().zip(named).enumerate() {
+                    self.dead_in(held, named, after, format!("{path}[{i}]"), out);
+                }
+            }
+            (Value::Variant(m, held), Value::Variant(n, named))
+                if m == n && same_names(held, named) =>
+            {
+                let mut found = Vec::new();
+                for ((_, held), (_, named)) in held.iter().zip(named) {
+                    self.dead_in(held, named, after, String::new(), &mut found);
+                }
+                if !found.is_empty() {
+                    out.push((path, is.clone()));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The moves out, the deletes and the moves back around a change of an instance's link.

@@ -718,12 +718,31 @@ impl Log {
     #[cfg(feature = "dev")]
     #[doc(hidden)]
     pub fn unlinked(&self, undone: bool) -> Vec<(super::EntityId, crate::registry::Prefab)> {
+        self.last_inverses(undone)
+            .filter_map(Inverse::unlinked)
+            .collect()
+    }
+
+    /// Like [`unlinked`](Self::unlinked), for the links that the last step took out as it changed
+    /// them, with the entities the prefab gave.
+    ///
+    /// An undo or redo forced past another author's link leaves those that one gave in the world.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn relinked(&self, undone: bool) -> Vec<(super::EntityId, crate::registry::Prefab)> {
+        self.last_inverses(undone)
+            .filter_map(Inverse::relinked)
+            .collect()
+    }
+
+    /// The inverses of the last step, as [`unlinked`](Self::unlinked) takes it.
+    #[cfg(feature = "dev")]
+    fn last_inverses(&self, undone: bool) -> impl Iterator<Item = &Inverse> {
         let last = match undone {
             true => self.undone.last(),
             false => self.done.back(),
         };
-        let inverses = last.into_iter().flat_map(|entry| &entry.inverses);
-        inverses.filter_map(Inverse::unlinked).collect()
+        last.into_iter().flat_map(|entry| &entry.inverses)
     }
 
     /// Adds the prefab of each instance of `world` that an undo or a redo may link again or put

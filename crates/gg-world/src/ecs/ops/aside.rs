@@ -46,7 +46,8 @@ impl World {
     /// What goes from under `root` with a prefab that gives the entities `given` and the root's
     /// `components`. The root's model's nodes go with its `ModelRoot`.
     ///
-    /// An entity that code moved under one that stays, stays with it.
+    /// - An entity that code moved under one that stays, stays with it.
+    /// - One of `given` that links a prefab of its own since takes along what that one gives.
     pub(super) fn leaving(
         &self,
         root: Entity,
@@ -56,12 +57,17 @@ impl World {
         let model = self.component::<ModelRoot>();
         let nodes = model.is_some_and(|model| components.contains(&model));
         let mut leaving = Leaving::default();
+        let mut expanding = Expanding::default();
+        let mut linked = HashSet::new();
         let mut next = vec![root];
         while let Some(up) = next.pop() {
             for child in self.children(up).expect("alive") {
                 let id = self.id(child).expect("alive");
                 let is_node = self.get::<ModelNode>(child).is_some();
-                if given.contains(&id) || is_node && (nodes || up != root) {
+                if given.contains(&id) || linked.contains(&id) || is_node && (nodes || up != root) {
+                    if let Ok(Some(gave)) = self.instance(child, &mut expanding) {
+                        linked.extend(gave.ids);
+                    }
                     leaving.ids.insert(id);
                     next.push(child);
                     if up == root && !is_node {

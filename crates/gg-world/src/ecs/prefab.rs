@@ -706,7 +706,10 @@ impl World {
     ///
     /// An instance of another prefab, whose text doesn't load as it is, takes nothing.
     ///
-    /// Fails like `Expanding::template` for a prefab as it was or as `texts` hold it, with
+    /// Fails with `ecs.id_taken` where a text gives an entity that the world has one of its own
+    /// for, linked otherwise.
+    ///
+    /// It also fails like `Expanding::template` for a prefab as it was or as `texts` hold it, with
     /// instances here or without. An example is `scene.prefab_cycle` for a text that links its own
     /// prefab.
     #[cfg(feature = "dev")]
@@ -743,6 +746,7 @@ impl World {
                     continue;
                 }
             };
+            self.can_take_in(&old, &new)?;
             claimed.extend(old.ids[1..].iter().copied());
             instances.push((old, new));
         }
@@ -753,6 +757,35 @@ impl World {
             world: self.serial,
             instances,
         })
+    }
+
+    /// Checks that an entity which `new` gives and `old` didn't links what `new` has it link, where
+    /// the world holds one with its ID. An unlink leaves such entities as the world's own.
+    ///
+    /// Fails with `ecs.id_taken` otherwise, because a scene saved with both links doesn't load.
+    #[cfg(feature = "dev")]
+    fn can_take_in(&self, old: &Instance, new: &Instance) -> Result<()> {
+        let had: HashSet<EntityId> = old.ids.iter().copied().collect();
+        let link = self.component::<PrefabRoot>();
+        for (part, &id) in new.ids.iter().enumerate().skip(1) {
+            let Some(entity) = self.entity(id).filter(|_| !had.contains(&id)) else {
+                continue;
+            };
+            let mut row = new.template.parts[part].row.iter();
+            let gives = row.find(|(component, _)| Some(*component) == link);
+            let gives = gives.map(|(_, column)| column.vec::<PrefabRoot>()[0].0);
+            let holds = self.get::<PrefabRoot>(entity).map(|link| link.0);
+            if gives != holds {
+                let message = format!(
+                    "the prefab's file now gives entity {id} to instance {}, but the scene has an \
+                     entity of its own with that ID, which links otherwise: delete that one first",
+                    new.ids[0]
+                );
+                let about = self.name_of(entity).about();
+                return Err(Error::new(codes::ECS_ID_TAKEN, message).with_about(about));
+            }
+        }
+        Ok(())
     }
 
     /// Has each instance take what its prefabs' files hold now, per `refits` from
@@ -973,9 +1006,18 @@ impl World {
                 planned.push((part, actions));
             }
         }
-        let went: Vec<EntityId> = (old.ids[1..].iter().copied())
-            .filter(|id| !new_parts.contains(id) && self.entity(*id).is_some())
-            .collect();
+        let goes = |id: &EntityId| !new_parts.contains(id) && self.entity(*id).is_some();
+        let mut went: Vec<EntityId> = old.ids[1..].iter().copied().filter(goes).collect();
+        // One that an author gave another prefab takes along what that one gave it.
+        let mut listed: HashSet<EntityId> = went.iter().copied().collect();
+        for at in 0..went.len() {
+            let root = self.entity(went[at]).expect("alive");
+            let gave = self.instance(root, &mut Expanding::default());
+            let Ok(Some(gave)) = gave else {
+                continue;
+            };
+            went.extend((gave.ids.iter().copied()).filter(|id| goes(id) && listed.insert(*id)));
+        }
         self.move_out_of(&went);
         for id in went {
             if let Some(entity) = self.entity(id) {

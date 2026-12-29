@@ -3388,6 +3388,8 @@ fn a_file_that_takes_entities_of_an_instance_as_its_own_applies() {
     // Its root sorts after its parts, by depth.
     let deep = under("0000000000000005") + &link("b.prefab");
     let kid = own(id(0x12), &under(&b3.to_string()));
+    let follows = format!("CameraFollow: (target: Some(\"{b2}\")), ");
+    let follows = own(id(0x13), &follows);
     let cases = [
         // Another prefab, with an entity of the old one's kept, and what's under it.
         (
@@ -3411,6 +3413,11 @@ fn a_file_that_takes_entities_of_an_instance_as_its_own_applies() {
             scene(own(id(0x10), "") + &own(b2, &(under(root) + &link("a.prefab")))),
             scene(own(id(0x10), &link("b.prefab"))),
         ),
+        // Linked, with a camera that follows an entity the prefab now gives.
+        (
+            scene(own(id(0x10), "") + &own(b2, &under(root)) + &follows),
+            scene(own(id(0x10), &link("b.prefab")) + &follows),
+        ),
     ];
     for (at, (old, new)) in cases.into_iter().enumerate() {
         let named = own(id(0x40), &link("a.prefab")) + &own(id(0x41), &link("b.prefab"));
@@ -3427,11 +3434,56 @@ fn a_file_that_takes_entities_of_an_instance_as_its_own_applies() {
     }
 }
 
+/// A saved scene file keeps the entities it holds itself where an unsaved link gives them.
+#[test]
+fn a_file_keeps_its_entities_from_an_authors_link() {
+    let entity = EntityId::new(0x10).expect("not zero");
+    let b3 = part(0x10, 0xb3);
+    let of_b = "\"0000000000000012\": (PrefabRoot: (\"b.prefab\"), Transform: ()),\n";
+    let applies = |cx: &mut Context, stack: &mut Stack, path: &Path, new: &str| {
+        let before = cx.world().dump();
+        save(path, new, 4);
+        look_now(cx, stack);
+        assert_eq!(cx.dev.reload.as_ref().expect("applied").error, None);
+        check_holds(cx, new);
+        client(cx, stack, step("scenes/main.ron", true));
+        assert_eq!(cx.world().dump(), before);
+    };
+
+    // The file links the instance to another prefab, and an undo had linked it again.
+    let (_dir, path, mut cx, mut stack) = lamps("own-past-an-undo", &lamp_scene("a.prefab", of_b));
+    let unlink = vec![Operation::Unlink { entity }];
+    apply(&mut cx, &mut stack, "agent", unlink);
+    open_scene::save(&mut cx, None, false).expect("saved");
+    client(&mut cx, &mut stack, step("agent", true));
+    let own = format!("\"{b3}\": (Parent: (\"{entity}\"), Transform: ()),\n{of_b}");
+    applies(&mut cx, &mut stack, &path, &lamp_scene("b.prefab", &own));
+
+    // The file drops an entity that an author put an instance under, and holds a part of that.
+    let scene = lamp_scene("a.prefab", of_b);
+    let (_dir, path, mut cx, mut stack) = lamps("own-of-one-that-goes", &scene);
+    let a = cx.world().assets().prefab("a.prefab").expect("loaded");
+    let make = Operation::Create {
+        entity: EntityId::new(0x15),
+        parent: Some(entity),
+        components: vec![("PrefabRoot".into(), crate::PrefabRoot(a).to_value())],
+    };
+    apply(&mut cx, &mut stack, "agent", vec![make]);
+    let own = format!("\"{}\": (Transform: ()),\n{of_b}", part(0x15, 0xb3));
+    applies(
+        &mut cx,
+        &mut stack,
+        &path,
+        &format!("(entities: {{\n{own}}})\n"),
+    );
+}
+
 /// A save writes what an unlink leaves in the world, whoever unlinked the instance.
 ///
 /// - An edit that also takes an entity out of the instance and deletes the rest.
 /// - A saved file, of an instance that an author gave another prefab.
 /// - An undo of a file's save that linked it, after a save of the scene linked.
+/// - An undo or redo of a change of its link, forced past another author's.
 #[test]
 fn a_save_writes_what_any_unlink_leaves() {
     let entity = EntityId::new(0x10).expect("not zero");
@@ -3495,6 +3547,80 @@ fn a_save_writes_what_any_unlink_leaves() {
     assert!(!text.contains(&format!("\"{b3}\": (")), "{text}");
     client(&mut cx, &mut stack, step("scenes/main.ron", true));
     saved(&mut cx, &path, &[b2, b3]);
+
+    let (_dir, path, mut cx, mut stack) = started("unlink-forced");
+    let remove = Operation::Remove {
+        entity,
+        component: "PrefabRoot".into(),
+    };
+    apply(&mut cx, &mut stack, "bob", vec![remove]);
+    client(&mut cx, &mut stack, step("bob", true));
+    let b = cx.world().assets().prefab("b.prefab").expect("loaded");
+    let set = Operation::Set {
+        entity,
+        component: "PrefabRoot".into(),
+        path: String::new(),
+        value: crate::PrefabRoot(b).to_value(),
+    };
+    apply(&mut cx, &mut stack, "agent", vec![set]);
+    let (author, force) = ("bob".to_owned(), true);
+    client(&mut cx, &mut stack, Edit::Redo { author, force });
+    saved(&mut cx, &path, &[b4]);
+
+    // What that undo takes out takes along what its own link gives.
+    let (_dir, path, mut cx, mut stack) = started("unlink-forced-under");
+    let prefab = |cx: &Context, name: &str| {
+        let prefab = cx.world().assets().prefab(name).expect("loaded");
+        crate::PrefabRoot(prefab).to_value()
+    };
+    let set = Operation::Set {
+        entity,
+        component: "PrefabRoot".into(),
+        path: String::new(),
+        value: prefab(&cx, "b.prefab"),
+    };
+    apply(&mut cx, &mut stack, "bob", vec![set]);
+    let link = Operation::Add {
+        entity: b4,
+        component: "PrefabRoot".into(),
+        value: prefab(&cx, "a.prefab"),
+    };
+    let unlink = vec![Operation::Unlink { entity }, link];
+    apply(&mut cx, &mut stack, "agent", unlink);
+    let (author, force) = ("bob".to_owned(), true);
+    client(&mut cx, &mut stack, Edit::Undo { author, force });
+    assert!(cx.world().entity(part(b4.get(), 0xb2)).is_none());
+    saved(&mut cx, &path, &[]);
+}
+
+/// A prefab's file that gives an entity whose ID one of the scene's own has, linked otherwise, is
+/// refused until that one goes. A save would write a scene that doesn't load.
+#[test]
+fn a_prefabs_file_takes_over_no_linked_entity() {
+    let b4 = part(0x10, 0xb4);
+    let own = format!(
+        "\"{b4}\": (Parent: (\"0000000000000010\"), PrefabRoot: (\"b.prefab\"), Transform: ()),\n"
+    );
+    let scene = lamp_scene("a.prefab", &own);
+    let (dir, path, mut cx, mut stack) = lamps("prefab-takes-linked", &scene);
+    let a = cx.world().assets().prefab("a.prefab").expect("loaded");
+    let gives = prefab(&[(0xa1, None), (0xb2, Some(0xa1)), (0xb4, Some(0xa1))]);
+    let file = dir.0.join("a.prefab");
+    let before = cx.world().dump();
+    cx.reload_prefab(a, &file, gives.clone(), false);
+    assert_eq!(cx.world().dump(), before);
+    open_scene::save(&mut cx, None, false).expect("saved");
+    check_holds(&cx, &fs::read_to_string(&path).expect("read"));
+
+    apply(
+        &mut cx,
+        &mut stack,
+        "agent",
+        vec![Operation::Delete { entity: b4 }],
+    );
+    cx.reload_prefab(a, &file, gives, false);
+    let given = cx.world().entity(b4).expect("given");
+    assert!(cx.world().get::<crate::PrefabRoot>(given).is_none());
 }
 
 /// A prefab's file saved without some of its entities keeps what it didn't give under them.

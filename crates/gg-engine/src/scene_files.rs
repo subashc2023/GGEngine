@@ -599,10 +599,21 @@ pub(crate) fn edit_open(
 /// Adds what the prefabs gave the instances that `author`'s last step unlinked, or if `undone`,
 /// its last undo, for those that `cx`'s open scene or its cells hold.
 ///
-/// It counts one whose root the same edit deleted, because the rest of it may stay.
+/// - It counts one whose root the same edit deleted, because the rest of it may stay.
+/// - It counts one whose link an undo or redo took out, forced past the author who gave it, because
+///   the entities that link gave stay.
 #[cfg(feature = "dev")]
 fn own_unlinked(cx: &mut Context, author: &str, undone: bool) {
-    let mut unlinked = cx.scene.authors.unlinked(cx.world(), author, undone);
+    let world = cx.world();
+    let mut unlinked = cx.scene.authors.unlinked(world, author, undone);
+    let relinked = cx.scene.authors.relinked(world, author, undone);
+    unlinked.extend(relinked.into_iter().filter(|&(root, prefab)| {
+        let link = |root| world.get::<crate::PrefabRoot>(root);
+        let now = world.entity(root).and_then(link);
+        let now = now.map_or_else(Vec::new, |link| world.given_by(root, link.0));
+        let gave = world.given_by(root, prefab);
+        (gave.iter()).any(|id| world.entity(*id).is_some() && !now.contains(id))
+    }));
     if unlinked.is_empty() {
         return;
     }
