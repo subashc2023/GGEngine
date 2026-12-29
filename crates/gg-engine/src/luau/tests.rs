@@ -5172,6 +5172,47 @@ fn a_restored_folder_keeps_the_component_of_a_script_that_lost_its_declaration()
     );
 }
 
+/// A script's file emptied loads as a module where its old text doesn't load any more, as one that
+/// names a type the code dropped, and the modules its old text needs stay as their files have them.
+/// A module that returns nothing is one still, though it names `gg.declare`.
+#[test]
+fn a_restored_folder_takes_an_emptied_script_whose_old_text_fails() {
+    let dir = Scratch::new("luau-folder-emptied");
+    let restored = |applied: &[(&str, &str)], files: &[(&str, &str)]| {
+        let (mut cx, mut host) = loaded(&dir, &[]);
+        for (name, text) in files {
+            fs::write(dir.0.join("scripts").join(name), text).expect("written");
+        }
+        let logged = crate::testing::logged();
+        let applied = applied.iter();
+        let applied = applied.map(|(name, text)| (format!("scripts/{name}"), (*text).to_owned()));
+        cx.script.hosts.keep(&applied.collect::<Vec<_>>());
+        let declared = host.load_folder(&mut cx, "scripts");
+        cx.script.hosts.keep(&[]);
+        let codes = logged.codes.try_iter().filter(|code| !code.is_empty());
+        (declared.expect("loaded"), codes.collect::<Vec<_>>())
+    };
+    let ally = "local lib = require(\"./lib\")\nreturn gg.declare(\"Ally\", { by = lib.by })\n";
+    let foe = "local lib = require(\"./lib\")\nreturn gg.declare(\"Foe\", { by = lib.by })\n";
+    let old = "local Gone = gg.component(\"Gone\")\nreturn { by = 1 }\n";
+    let applied = [("a-foe.luau", foe), ("ally.luau", ally), ("lib.luau", old)];
+    let files = [
+        ("a-foe.luau", ""),
+        ("ally.luau", ally),
+        ("lib.luau", "return { by = 2 }\n"),
+    ];
+    let (ally, refused) = (vec!["Ally".to_owned()], vec!["script.bad".to_owned()]);
+    assert_eq!(restored(&applied, &files), (ally, refused));
+
+    let module = "local function make() return gg.declare(\"Foe\", {}) end\n";
+    let edited = format!("{module}local more = 1\n");
+    for now in [module, &edited] {
+        let files = [("a-foe.luau", now), ("ally.luau", ""), ("lib.luau", "")];
+        let loaded = restored(&[("a-foe.luau", module)], &files);
+        assert_eq!(loaded, (Vec::new(), Vec::new()), "{now}");
+    }
+}
+
 /// A restore that takes a module's text from its snapshot runs again each module that required the
 /// file's text. So the script runs on the snapshot's module, and what it keeps of that module is
 /// checked against the text that made it.

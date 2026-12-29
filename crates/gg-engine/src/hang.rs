@@ -662,6 +662,35 @@ mod tests {
         assert!(watched() && watching.0.lock().mods.is_empty());
     }
 
+    /// The game's own mod is no stranger where a restart loads it as its snapshot held it, its data
+    /// or its manifest broken.
+    #[test]
+    fn a_game_s_own_mod_loaded_as_held_is_no_stranger() {
+        use crate::{Context, GameMod, Grant, Mods};
+
+        let manifest = "(name: \"own\", version: \"1.0.0\", game: \"Modded\", \
+                        capabilities: [], data: [\"data.luau\"])";
+        let load = |manifest, text, kept| {
+            let watching = watch(None, None);
+            let files = &[("data.luau", text)];
+            let mut cx = Context::seeded(1).mods("Modded", "/nowhere");
+            cx.script.mods.kept = kept;
+            let _mods = Mods::load_with(&mut cx, Grant::all(), &[GameMod { manifest, files }]);
+            assert!(!watching.0.lock().watched);
+            cx.script.mods.applied()
+        };
+        let data = "local own = 1";
+        let held = load(manifest, data, Vec::new());
+        assert_eq!(held.len(), 1);
+        for (manifest, data) in [(manifest, "error(1)"), ("(name: \"own\"", data)] {
+            assert_eq!(
+                load(manifest, data, held.clone()),
+                held,
+                "{manifest} {data}"
+            );
+        }
+    }
+
     /// A main thread that goes on once the hang is logged, as after a wait for the log, keeps its
     /// run. Were the run ended, the tests' process would be.
     #[test]

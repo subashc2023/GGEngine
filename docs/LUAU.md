@@ -127,8 +127,8 @@ Lifecycle, in order:
    - A restart from a snapshot loads each script from its file. If the file, or a module it
      requires, fails, the script and its modules load as the snapshot held them, with a warning
      of the failure's code. So does a script whose file now returns nothing, because the file may
-     be read as it's written. The game then reads the files again, so a fixed file reloads as it
-     would on save.
+     be read as it's written. If its old text fails too, that file loads as a module. The game then
+     reads the files again, so a fixed file reloads as it would on save.
    - Files saved together load in the order they need each other: a module before what requires it,
      and a script before one that names its component. New files that need each other load once the
      game starts again.
@@ -1373,9 +1373,10 @@ A mod loads in two stages, as Factorio's do: its `data` scripts declare prototyp
 - The game must register its Rust component types before it loads mods (`ecs.registered_late`).
 - A game may ship mods in its code (`GameMod`), which load before those installed. The showcase
   ships `games/showcase/mods/factory`: its factory's recipes and machines, and a sink.
-- Mods load as the run starts, so an edit of a mod reaches the game at its next start. Where a
-  restart from a snapshot refuses a mod that the snapshot held, the mods load as the snapshot held
-  them, with a warning of the refusal's code. So the world keeps the mods' components.
+- Mods load as the run starts, so an edit of a mod reaches the game at its next start. A mod that a
+  restart from a snapshot refuses loads as the snapshot held it, with a warning of the refusal's
+  code. So the world keeps the mod's components. The other mods load from their files, or as held
+  too where one of them fails beside it. A mod taken out stays out.
 - A run that a mod hangs ends itself (`engine.hung`): after a tick of 15 s, minutes of ticks of over
   2 s each, or a load of mods of 30 s. Builds with debug assertions give 5 times as long. A player's
   game then starts again.

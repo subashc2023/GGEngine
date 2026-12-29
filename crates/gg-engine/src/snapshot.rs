@@ -23,8 +23,8 @@
 //!   lockstep joiner runs these in place of its own, and a server's client keeps its own. A
 //!   restored run reads its files, and runs these where a file fails to load;
 //! - the mods: manifest text, then each script's path in its folder and text. A lockstep joiner
-//!   runs these in place of its own. A restored run loads the mods installed, and all of these
-//!   where one of them fails to load;
+//!   runs these in place of its own. A restored run loads the mods installed, and one of these, or
+//!   all, where its files fail to load;
 //! - `took` if the world came from a lockstep host or a server
 //!   ([`SessionPart::took_world`](crate::layer::SessionPart::took_world)), so its saves are that
 //!   run's. A run restored from the file writes no saves file either. The world a host or a

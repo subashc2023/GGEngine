@@ -176,8 +176,10 @@ thread_local! {
 ///
 /// A restored run, such as a restart, loads its scripts and modules from their files. If a file's
 /// text fails, or a module it requires fails, the script and its modules load as the snapshot
-/// held them, warning with the failure's code. A development build then offers each file whose text
-/// differs, as a save. So a fixed file reloads, and a broken one warns again and is refused.
+/// held them, warning with the failure's code. A folder's script whose file now returns nothing
+/// loads so too, unless its old text fails: then its file is a module. A development build then
+/// offers each file whose text differs, as a save. So a fixed file reloads, and a broken one warns
+/// again and is refused.
 ///
 /// A script keeps state in its components, because no snapshot, reload or joining peer keeps a
 /// chunk's locals. Once the chunk has run, every table it keeps is frozen, globals included.
@@ -1450,10 +1452,12 @@ impl Scripts {
     /// (`folder`) and declares no component. Returns `None` for a module.
     ///
     /// As a run restores, a file that fails loads again from its snapshot's texts ([`Scripts`]).
+    /// So does a script's file that now returns nothing, unless its old text fails.
     fn load_any(&mut self, cx: &mut Context, path: &Path, folder: bool) -> Result<Option<String>> {
         let name = crate::assets::name_of(cx.project.root.as_deref(), path).to_string();
         cx.script.hosts.add(&self.host);
         let failed = match self.load_from(cx, &name, path, folder, false) {
+            Ok(None) if self.emptied(cx, &name) => return self.load_emptied(cx, &name, path),
             Ok(loaded) => return Ok(loaded),
             Err(failed) => failed,
         };
@@ -1469,6 +1473,59 @@ impl Scripts {
             "{failed:#}; the script and its modules load as the snapshot held them"
         );
         Ok(loaded)
+    }
+
+    /// Whether the file named `name` loaded as a module that returns nothing, where the restore's
+    /// snapshot holds another text of it, a script's. It may have been read as it's written.
+    fn emptied(&self, cx: &Context, name: &str) -> bool {
+        let kept = cx.script.hosts.kept.get(name);
+        kept.is_some_and(|kept| {
+            compile::scan_components(kept).0.is_some()
+                && self.host.borrow().returned_nothing(name, kept)
+        })
+    }
+
+    /// Loads the script at `path`, named `name`, as the restore's snapshot held it, in place of the
+    /// module its [emptied](Self::emptied) file loaded as. That module stays, with every other as
+    /// it was, if the snapshot's text fails or is a module's too.
+    fn load_emptied(
+        &mut self,
+        cx: &mut Context,
+        name: &str,
+        path: &Path,
+    ) -> Result<Option<String>> {
+        let failed = host::no_component(name);
+        let store = cx.script.hosts.store.borrow().clone();
+        #[cfg(feature = "dev")]
+        let watched = cx.dev.scripts.snapshot();
+        self.host.borrow().forget(name);
+        cx.script.hosts.store.borrow_mut().remove(name);
+        let held = self.load_from(cx, name, path, true, true);
+        if let Ok(Some(component)) = held {
+            gg_core::log_warn!(
+                failed,
+                script = name,
+                "{failed:#}; the script and its modules load as the snapshot held them"
+            );
+            return Ok(Some(component));
+        }
+        let replaced = std::mem::replace(&mut *cx.script.hosts.store.borrow_mut(), store);
+        let store = cx.script.hosts.store.borrow();
+        for (module, _) in (replaced.iter()).filter(|(name, text)| store.get(*name) != Some(text)) {
+            for host in cx.script.hosts.hosts() {
+                host.borrow().forget(module);
+            }
+        }
+        #[cfg(feature = "dev")]
+        cx.dev.scripts.restore(watched);
+        if held.is_err() {
+            gg_core::log_warn!(
+                failed,
+                script = name,
+                "{failed:#}; it loads as a module, because it fails as the snapshot held it too"
+            );
+        }
+        Ok(None)
     }
 
     /// Loads the file at `path`, named `name`, as [`load_any`](Self::load_any) does: from its
@@ -1499,15 +1556,6 @@ impl Scripts {
             true => host.load_any(cx.world_mut(), name, text.clone(), None)?,
             false => Some(host.load(cx.world_mut(), name, text.clone())?),
         };
-        // The snapshot's script isn't a module now if its file was read as it's written, which a
-        // reload refuses too.
-        let script = cx.script.hosts.kept.get(name);
-        if !kept
-            && loaded.is_none()
-            && script.is_some_and(|text| compile::scan_components(text).0.is_some())
-        {
-            host.refuse_empty(name)?;
-        }
         drop(host);
         #[cfg(feature = "dev")]
         if !cx.reads_package() {

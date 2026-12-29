@@ -424,18 +424,11 @@ impl Host {
         Ok(Some(component))
     }
 
-    /// Takes the module at `path` back out if its chunk returned nothing.
-    ///
-    /// Fails with `script.bad` then.
-    pub(super) fn refuse_empty(&self, path: &str) -> Result<()> {
-        let nothing = (self.shared.modules.borrow().iter())
-            .any(|module| module.path == path && module.value.is_nil());
-        if nothing {
-            self.forget(path);
-            self.shared.store.borrow().borrow_mut().remove(path);
-            return Err(no_component(path));
-        }
-        Ok(())
+    /// Whether the module at `path` ran another text than `other` and returned nothing.
+    pub(super) fn returned_nothing(&self, path: &str, other: &str) -> bool {
+        let modules = self.shared.modules.borrow();
+        let mut ran = modules.iter().filter(|module| module.path == path);
+        ran.any(|module| module.value.is_nil() && module.text != other)
     }
 
     /// Runs the module at `path`, from the store, alone to check it loads; see [`modules::check`].
@@ -1827,7 +1820,7 @@ pub(super) fn bad(path: &str, error: &mlua::Error) -> Error {
 }
 
 /// The `script.bad` error for the script at `path` declaring no component.
-fn no_component(path: &str) -> Error {
+pub(super) fn no_component(path: &str) -> Error {
     Error::new(
         codes::SCRIPT_BAD,
         format!(

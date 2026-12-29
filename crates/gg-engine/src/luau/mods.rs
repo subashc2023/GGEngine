@@ -159,10 +159,14 @@ pub(super) fn spend_rerun(reruns: Option<&mut u64>, cost: u64) -> bool {
 /// joiner runs its host's mods, and a replay runs its recording's, each granted no more than its
 /// own game grants.
 ///
-/// A run restored from a snapshot, such as a restart, loads those installed. If one that the
-/// snapshot held is refused, the mods load as the snapshot held them, warning with the refusal's
-/// code. So the world keeps its components of their types. If one is refused so too, the game runs
-/// without it, and its components leave the world.
+/// A run restored from a snapshot, such as a restart, loads those installed. One that the snapshot
+/// held and the load refuses loads as the snapshot held it, beside the others' files, warning with
+/// the refusal's code. So the world keeps its components of the mod's types.
+///
+/// - Where that still refuses one that the snapshot held, as one that reads data another's edit
+///   took out, they all load as held.
+/// - Of these loads, the first that refuses the fewest of the snapshot's mods stands. A mod it
+///   refuses leaves the world with its components, as one taken out does.
 pub struct Mods {
     set: Common<Set>,
 }
@@ -362,8 +366,16 @@ impl Mods {
                 .collect(),
         });
         let own: Vec<ModText> = own.collect();
-        // Those refused as their files were read.
-        let mut unread = Vec::new();
+        // Says which mods that aren't the game's own are about to run.
+        let record = cx.script.mods.record.clone();
+        let play = |others: &[ModText]| {
+            let names = names(others);
+            hang::mods(&names);
+            if let Some(record) = &record {
+                record.play(&names);
+            }
+        };
+        let mut refused = Vec::new();
         let (own, others) = match &cx.script.mods.recorded {
             Some(recorded) => {
                 hang::mods(&names(recorded.iter().filter(|text| !own.contains(text))));
@@ -376,15 +388,10 @@ impl Mods {
                     .sum();
                 let room = MOST_MODS.saturating_sub(own.len());
                 let left = MOST_LOAD.saturating_sub(taken);
-                let record = cx.script.mods.record.as_deref();
                 let installed = (cx.script.mods.dir.as_deref())
-                    .map(|dir| installed(dir, room, left, record, &mut unread))
+                    .map(|dir| installed(dir, room, left, record.as_deref(), &mut refused))
                     .unwrap_or_default();
-                let names = names(&installed);
-                hang::mods(&names);
-                if let Some(record) = record {
-                    record.play(&names);
-                }
+                play(&installed);
                 (own, installed)
             }
         };
@@ -403,16 +410,24 @@ impl Mods {
             pool,
             deadline: timed.then_some(DEADLINE),
         };
-        // One the player starts without stays out.
-        let held = |text: &ModText| {
-            let record = cx.script.mods.record.as_deref();
-            record.is_some_and(|record| {
-                manifest(&text.manifest).is_ok_and(|manifest| record.holds(&manifest.name))
-            })
+        // One the player starts without stays out, but none of the game's own is held.
+        let ours = names(&own);
+        let holds = |name: &String| {
+            let record = record.as_deref().filter(|_| !ours.contains(name));
+            record.is_some_and(|record| record.holds(name))
         };
-        let kept = cx.script.mods.kept.iter().filter(|text| !held(text));
-        let kept = kept.cloned().collect();
-        set.load_given(cx.world_mut(), own, others, as_ordered, unread, kept);
+        let kept = cx.script.mods.kept.iter().filter(|_| !as_ordered);
+        let kept: Vec<(String, ModText)> = kept
+            .filter_map(|text| Some((manifest(&text.manifest).ok()?.name, text.clone())))
+            .filter(|(name, _)| !holds(name))
+            .collect();
+        let files = (!kept.is_empty()).then(|| [own.clone(), others.clone()]);
+        let world = cx.world_mut();
+        refused.extend(set.load_ordered(world, own, others, as_ordered));
+        if let Some(files) = files {
+            set.load_held(world, files, kept, &mut refused, play);
+        }
+        set.tell(&refused);
         let set = Common::new(set);
         cx.script.mods.sets.retain(|kept| kept.strong_count() > 0);
         cx.script.mods.sets.push(set.downgrade());
@@ -469,7 +484,8 @@ impl Set {
             let manifest = match manifest(&text.manifest) {
                 Ok(manifest) => manifest,
                 Err(error) => {
-                    refused.push(Refused { name: None, error });
+                    let files = Some(Files::Given(text.files));
+                    refused.push(Refused::unnamed(files, error));
                     continue;
                 }
             };
@@ -525,51 +541,123 @@ impl Set {
         refused
     }
 
-    /// Whether a mod of `kept` hasn't loaded because it's among those `refused`: by its name, or as
-    /// one whose manifest doesn't read may be.
-    fn lost(&self, kept: &[ModText], refused: &[Refused]) -> bool {
-        let kept = kept.iter().filter_map(|text| manifest(&text.manifest).ok());
-        let mut lost = kept.filter(|kept| !self.mods.iter().any(|loaded| loaded.name == kept.name));
-        lost.any(|kept| {
-            let mut names = refused.iter().map(|refused| refused.name.as_ref());
-            names.any(|name| name.is_none_or(|name| *name == kept.name))
-        })
-    }
-
-    /// Loads like [`load_ordered`](Self::load_ordered), and logs the mods it refused, after those
-    /// `unread`, and those it loaded.
+    /// Loads the mods of `kept`, a restore's snapshot's by name, that the load of `files`, the
+    /// game's own mods and the others, `refused`, as [`Mods`] says of a restore. Else the world
+    /// restored would lose its components of their types.
     ///
-    /// Where it refuses a mod of `kept`, a restore's snapshot's, it loads all of `kept` in place of
-    /// what it was given: mods read each other's data, so they load as they did together. Else the
-    /// world restored would lose its components of that mod's types. If one of `kept` is refused
-    /// too, as once the game's code lacks a type it names, it loads what it was given.
-    fn load_given(
+    /// Tells `play` the mods that aren't the game's own before each load. `refused` then says how
+    /// each mod it holds loads all the same, and has those that only the last load refused.
+    fn load_held(
         &mut self,
         world: &mut World,
-        own: Vec<ModText>,
-        others: Vec<ModText>,
-        as_ordered: bool,
-        unread: Vec<Refused>,
-        kept: Vec<ModText>,
+        files: [Vec<ModText>; 2],
+        mut kept: Vec<(String, ModText)>,
+        refused: &mut Vec<Refused>,
+        play: impl Fn(&[ModText]),
     ) {
-        let given = (!kept.is_empty()).then(|| (own.clone(), others.clone()));
-        let mut refused = unread;
-        refused.extend(self.load_ordered(world, own, others, as_ordered));
-        let mut then = "the game runs without it";
-        if let Some((own, others)) = given
-            && self.lost(&kept, &refused)
-        {
-            hang::mods(&names(&kept));
-            world.forget_types(self.base_types);
-            if self.load_ordered(world, Vec::new(), kept, true).is_empty() {
-                then = "the mods load as the snapshot held them";
-            } else {
-                world.forget_types(self.base_types);
-                self.load_ordered(world, own, others, as_ordered);
+        let lost = self.lost(&kept, refused);
+        if lost.is_empty() {
+            return;
+        }
+        // One neither loaded nor refused was taken out.
+        kept.retain(|(name, _)| lost.contains(name) || self.has(name));
+        let names: Vec<String> = kept.iter().map(|(name, _)| name.clone()).collect();
+        let [mut own, mut others] = files.clone();
+        let (mut own_kept, mut others_kept) = (Vec::new(), Vec::new());
+        for (name, text) in kept {
+            let ours = own.iter().position(|own| match manifest(&own.manifest) {
+                Ok(manifest) => manifest.name == name,
+                Err(_) => same_file(&own.files, &text),
+            });
+            if lost.contains(&name) {
+                match ours {
+                    Some(at) => own[at] = text.clone(),
+                    None => {
+                        others.retain(|other| {
+                            manifest(&other.manifest).is_ok_and(|other| other.name != name)
+                        });
+                        others.push(text.clone());
+                    }
+                }
+            }
+            match ours {
+                Some(_) => own_kept.push(text),
+                None => others_kept.push(text),
             }
         }
-        for refused in &refused {
-            refused.warn(then);
+        let ways = [
+            (files, "the game runs without it"),
+            ([own, others], "it loads as the snapshot held it"),
+            (
+                [own_kept, others_kept],
+                "the mods load as the snapshot held them",
+            ),
+        ];
+        let mut load = |set: &mut Self, way: usize| {
+            let [own, others] = ways[way].0.clone();
+            play(&others);
+            world.forget_types(set.base_types);
+            set.load_ordered(world, own, others, false)
+        };
+        let (mut loaded, mut last) = (0, Vec::new());
+        let (mut best, mut fewest) = (0, lost.len());
+        for way in 1..ways.len() {
+            (loaded, last) = (way, load(self, way));
+            let missing = names.iter().filter(|name| !self.has(name)).count();
+            if missing < fewest {
+                (best, fewest) = (way, missing);
+            }
+            if missing == 0 {
+                break;
+            }
+        }
+        if loaded != best {
+            last = load(self, best);
+        }
+        last.retain(|last| !refused.iter().any(|refused| refused.name == last.name));
+        for refused in refused.iter_mut() {
+            let name = refused.name.as_ref();
+            if name.is_some_and(|name| lost.contains(name) && self.has(name)) {
+                refused.then = ways[best].1;
+            }
+        }
+        refused.append(&mut last);
+    }
+
+    /// The names of the mods of `kept` that the last load `refused`.
+    ///
+    /// One whose manifest doesn't read is the mod of its folder's name, else one that had a file as
+    /// it has it now. It gets that mod's name.
+    fn lost(&self, kept: &[(String, ModText)], refused: &mut [Refused]) -> Vec<String> {
+        let mut lost: Vec<String> = Vec::new();
+        let ways: [fn(&Refused, &str, &ModText) -> bool; 3] = [
+            |refused, name, _| refused.name.as_deref() == Some(name),
+            |refused, name, _| refused.name.is_none() && refused.is_in(name),
+            |refused, _, text| refused.name.is_none() && refused.has_file_of(text),
+        ];
+        for is in ways {
+            for (name, text) in kept {
+                if self.has(name) || lost.contains(name) {
+                    continue;
+                }
+                if let Some(refused) = refused.iter_mut().find(|refused| is(refused, name, text)) {
+                    refused.name = Some(name.clone());
+                    lost.push(name.clone());
+                }
+            }
+        }
+        lost
+    }
+
+    /// Whether the mod called `name` has loaded.
+    fn has(&self, name: &str) -> bool {
+        self.mods.iter().any(|loaded| loaded.name == name)
+    }
+
+    /// Logs the mods `refused`, then those loaded and their data.
+    fn tell(&self, refused: &[Refused]) {
+        for refused in refused {
+            refused.warn();
         }
         for loaded in &self.mods {
             let grant = loaded.host.shared.held.as_ref().map(|held| &held.grant);
@@ -842,18 +930,61 @@ impl Set {
 /// A mod a load refused, and why. Its name isn't known if its manifest doesn't read.
 struct Refused {
     name: Option<String>,
+    /// Where its files are, for one whose name may not be known.
+    files: Option<Files>,
     error: Error,
+    /// What happens then, for its warning.
+    then: &'static str,
+}
+
+/// The files of a mod whose manifest may not read.
+enum Files {
+    /// An installed mod's folder.
+    Folder(PathBuf),
+    /// Each file's path and text.
+    Given(Vec<(String, String)>),
 }
 
 impl Refused {
     fn new(name: &str, error: Error) -> Self {
-        let name = Some(name.to_owned());
-        Self { name, error }
+        Self {
+            name: Some(name.to_owned()),
+            ..Self::unnamed(None, error)
+        }
     }
 
-    /// Warns of it, and says what happens `then`. Its name shows by its first bytes, as
-    /// [`Set::check`] may refuse it for its length.
-    fn warn(&self, then: &str) {
+    fn unnamed(files: Option<Files>, error: Error) -> Self {
+        Self {
+            name: None,
+            files,
+            error,
+            then: "the game runs without it",
+        }
+    }
+
+    /// Whether it's installed in a folder called `name`.
+    fn is_in(&self, name: &str) -> bool {
+        match &self.files {
+            Some(Files::Folder(folder)) => folder.file_name().is_some_and(|at| at == name),
+            _ => false,
+        }
+    }
+
+    /// Whether it has a file as `kept` has it.
+    fn has_file_of(&self, kept: &ModText) -> bool {
+        match &self.files {
+            Some(Files::Folder(folder)) => kept.files.iter().any(|(path, text)| {
+                let now = || read_text(&folder.join(path), text.len() as u64, &mut 0);
+                !text.is_empty() && inside(path) && now().is_ok_and(|now| now == *text)
+            }),
+            Some(Files::Given(files)) => same_file(files, kept),
+            None => false,
+        }
+    }
+
+    /// Warns of it. Its name shows by its first bytes, as [`Set::check`] may refuse it for its
+    /// length.
+    fn warn(&self) {
         struct Hex(u64);
         impl std::fmt::Display for Hex {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -876,9 +1007,16 @@ impl Refused {
             component = about.and_then(|about| about.component.as_deref()),
             field = about.and_then(|about| about.field.as_deref()),
             "mod" = self.name.as_deref().map(shown),
-            "{error:#}; {then}"
+            "{error:#}; {}",
+            self.then
         );
     }
+}
+
+/// Whether one of `files` (path, text) is as `kept` has it. An empty one tells nothing.
+fn same_file(files: &[(String, String)], kept: &ModText) -> bool {
+    let mut files = files.iter().filter(|(_, text)| !text.is_empty());
+    files.any(|file| kept.files.contains(file))
 }
 
 /// `read` in load order: each mod after its dependencies, the rest in name order.
@@ -1066,14 +1204,8 @@ impl RunMods {
         for set in sets {
             let mut set = set.borrow_mut();
             set.base_types = world.component_types().len();
-            set.load_given(
-                world,
-                Vec::new(),
-                mods.to_vec(),
-                true,
-                Vec::new(),
-                Vec::new(),
-            );
+            let refused = set.load_ordered(world, Vec::new(), mods.to_vec(), true);
+            set.tell(&refused);
         }
     }
 
@@ -1405,7 +1537,13 @@ fn installed_within(
         let mut name = None;
         match read(folder, &mut name, &mut manifests_left, &mut left) {
             Ok(text) => mods.push(text),
-            Err(error) => refused.push(Refused { name, error }),
+            Err(error) => {
+                let files = Some(Files::Folder(folder.clone()));
+                refused.push(Refused {
+                    name,
+                    ..Refused::unnamed(files, error)
+                });
+            }
         }
     }
     mods
@@ -1468,7 +1606,7 @@ mod tests {
         let mut refused = Vec::new();
         let mods = read(&mut refused);
         for refused in &refused {
-            refused.warn("the game runs without it");
+            refused.warn();
         }
         mods
     }
@@ -2607,6 +2745,70 @@ mod tests {
         );
     }
 
+    /// A restore loads a refused mod as its snapshot held it beside the others' files, and all as
+    /// held where another's edit broke one. A mod taken out stays out, whatever else is refused.
+    #[test]
+    fn a_restore_loads_a_refused_mod_as_held_beside_the_others_files() {
+        let logged = crate::testing::logged();
+        let ore = "data.extend({ { type = \"item\", name = \"ore\", by = 3 } })";
+        let of_old = "gg.component(\"Old\") and 1";
+        let edited = &counting_by("Cart", "7");
+        // The files of `cart` and `shelf` as the snapshot held them, `cart` counting by `by`, then
+        // as `edit` leaves them. Which mods load, and whether as held.
+        let restored = |by: &str, edit: &dyn Fn(&Path)| {
+            let dir = Scratch::new("mods-as-held");
+            install_staged(&dir.0, "cart", &[], "", &counting_by("Cart", by));
+            install_staged(&dir.0, "shelf", &[], ore, &counting_by("Shelf", "1"));
+            let kept = installed(&dir.0, MOST_MODS, MOST_LOAD, None, &mut Vec::new());
+            edit(&dir.0);
+            let (mut cx, _) = modded(&dir.0, 0);
+            cx.script.mods.kept.clone_from(&kept);
+            let _mods = Mods::load(&mut cx, Grant::all());
+            let loaded = cx.script.mods.applied().into_iter();
+            let held = loaded.map(|text| kept.contains(&text));
+            let loaded: Vec<(String, bool)> = names(&cx).into_iter().zip(held).collect();
+            (loaded, codes(&logged))
+        };
+        let write = |path: PathBuf, text: &str| fs::write(path, text).expect("written");
+        let cart = |dir: &Path| write(dir.join("cart/cart.luau"), edited);
+        let mods = |mods: &[(&str, bool)], code: &str| {
+            let mods = mods.iter().map(|&(name, held)| (name.to_owned(), held));
+            (mods.collect::<Vec<_>>(), vec![code.to_owned()])
+        };
+        let one = mods(&[("cart", false), ("shelf", true)], "data.bad");
+        // `cart`'s old text names a type the code dropped, or loads.
+        for by in ["1", of_old] {
+            let typo = restored(by, &|dir| {
+                cart(dir);
+                write(dir.join("shelf/data.luau"), "error(1)");
+            });
+            assert_eq!(typo, one, "{by}");
+        }
+        // Its folder needn't have its name.
+        let named = restored("1", &|dir| {
+            cart(dir);
+            fs::rename(dir.join("shelf"), dir.join("shelf-1.0")).expect("renamed");
+            write(dir.join("shelf-1.0/mod.ron"), "");
+        });
+        assert_eq!(named, mods(&[("cart", false), ("shelf", true)], "mod.bad"));
+        let gone = restored("1", &|dir| {
+            cart(dir);
+            fs::remove_dir_all(dir.join("shelf")).expect("removed");
+            fs::create_dir(dir.join("notes")).expect("made");
+        });
+        assert_eq!(gone, mods(&[("cart", false)], "mod.unreadable"));
+        let gone = restored("1", &|dir| {
+            fs::remove_dir_all(dir.join("shelf")).expect("removed");
+            write(dir.join("cart/data.luau"), "error(1)");
+        });
+        assert_eq!(gone, mods(&[("cart", true)], "data.bad"));
+        // `cart` reads the ore that `shelf` no longer declares.
+        let read = restored("gg.data(\"item\", \"ore\").by", &|dir| {
+            write(dir.join("shelf/data.luau"), "");
+        });
+        assert_eq!(read, mods(&[("cart", true), ("shelf", true)], "script.bad"));
+    }
+
     /// Mods load after their dependencies, and otherwise in name order. A later mod's data script
     /// reads and changes what earlier ones declared; scripts read the frozen data as they load.
     ///
@@ -2732,7 +2934,7 @@ mod tests {
     /// A mod the player started without is refused (`mod.held`) before its scripts are read, and so
     /// is one that depends on it (`mod.dependency`). The run's record then names the installed mods
     /// it loaded, one whose script failed too, beside those held. The game's own mods are neither
-    /// held nor recorded.
+    /// held nor recorded. A restore's refused mods load as its snapshot held them beside it all.
     #[test]
     fn a_held_mod_stays_out_and_those_loaded_are_recorded() {
         let logged = crate::testing::logged();
@@ -2741,7 +2943,14 @@ mod tests {
         install_staged(&dir.0, "on-bad", &["bad"], "", &counting_by("OnBad", "1"));
         install_staged(&dir.0, "good", &[], "", &counting_by("Good", "1"));
         // A snapshot of a run that had these, which the restored run's refusals fall back to.
-        let kept = installed(&dir.0, MOST_MODS, MOST_LOAD, None, &mut Vec::new());
+        let mut kept = installed(&dir.0, MOST_MODS, MOST_LOAD, None, &mut Vec::new());
+        let manifest = "(name: \"own\", version: \"1.0.0\", game: \"Modded\", \
+                        capabilities: [], data: [\"data.luau\"])";
+        kept.push(ModText {
+            manifest: manifest.to_owned(),
+            files: vec![("data.luau".to_owned(), String::new())],
+        });
+        fs::write(dir.0.join("good/mod.ron"), "").expect("written");
         install_staged(&dir.0, "failing", &[], "", "error(1)");
         // Were its scripts read, it would be refused as unreadable.
         fs::remove_file(dir.0.join("bad").join("data.luau")).expect("removed");
@@ -2751,13 +2960,14 @@ mod tests {
         cx.script.mods.record = Some(Arc::new(record));
         cx.script.mods.kept = kept;
         let own = [GameMod {
-            manifest: "(name: \"own\", version: \"1.0.0\", game: \"Modded\", capabilities: [])",
-            files: &[],
+            manifest,
+            files: &[("data.luau", "error(1)")],
         }];
         let _mods = Mods::load_with(&mut cx, Grant::all(), &own);
         assert_eq!(names(&cx), ["own", "good"]);
         let codes = codes(&logged);
-        assert_eq!(codes[..2], ["mod.held", "mod.dependency"], "{codes:?}");
+        let first = ["mod.held", "mod.bad", "mod.dependency"];
+        assert_eq!(codes[..3], first, "{codes:?}");
         drop(cx);
         // It waits, because a process another test starts may hold the lock for a moment.
         let (_, found) = Record::open(&state.0, true).expect("the record");
