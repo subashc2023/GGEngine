@@ -260,6 +260,13 @@ fn check_floor_reload(world: &mut World, root: Entity) {
         assert_eq!(hit.entity, root);
         assert!(hit.point.y.abs() < 1e-5, "{hit:?}");
     }
+    raise_floor(world, root);
+    check_raised(world, root);
+}
+
+/// Has `root`'s model read again with half its floor raised and the rest gone.
+#[cfg(feature = "dev")]
+fn raise_floor(world: &mut World, root: Entity) {
     let ModelRoot(model) = *world.get::<ModelRoot>(root).expect("a root");
     let raised = crate::model::tests::surface(
         vec![[-10.0, 1.0, -10.0], [-10.0, 1.0, 10.0], [10.0, 1.0, 10.0]],
@@ -270,6 +277,12 @@ fn check_floor_reload(world: &mut World, root: Entity) {
     let (read, _) = crate::model::tests::added(&mut other, "raised", raised);
     let nodes = other.world().assets().nodes(read).expect("added").clone();
     world.assets_mut().set_nodes(model, nodes);
+}
+
+/// The next step collides with the floor [`raise_floor`] left.
+#[cfg(feature = "dev")]
+fn check_raised(world: &mut World, root: Entity) {
+    let down = |x| Ray::new(DVec3::new(x, 5.0, -x), Vec3::NEG_Y);
     step(world, 1);
     let hit = world.cast_ray(down(-5.0)).expect("the raised floor");
     assert_eq!(hit.entity, root);
@@ -308,7 +321,8 @@ fn mesh_colliders_follow_their_models() {
     check_floor_reload(world, root);
 }
 
-/// A saved mesh keeps its contacts whether the model loads before or after the snapshot.
+/// A saved mesh keeps its contacts whether the model loads before or after the snapshot, and is
+/// made again if the model changed since.
 /// Rebuilding an unchanged collider would lose the contacts' warm starts.
 #[test]
 fn a_saved_mesh_keeps_contacts_even_when_its_model_loads_late() {
@@ -345,7 +359,15 @@ fn a_saved_mesh_keeps_contacts_even_when_its_model_loads_late() {
     let mut ready = restore(false);
     let mut late = restore(true);
     #[cfg(feature = "dev")]
-    check_floor_reload(&mut restore(true), root);
+    {
+        check_floor_reload(&mut restore(true), root);
+        // The model's file changed while no run was there, so it loads changed before the world.
+        let mut changed = world.clone();
+        raise_floor(&mut changed, root);
+        let loaded = Physics3D::load(&text, &changed).expect("loaded");
+        changed.insert_resource(loaded);
+        check_raised(&mut changed, root);
+    }
 
     for tick in 1..=60 {
         step(world, 1);

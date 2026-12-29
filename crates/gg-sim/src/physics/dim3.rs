@@ -608,7 +608,8 @@ struct Linked {
     capsule_collider: Option<CapsuleCollider3D>,
     mesh_collider: Option<MeshCollider3D>,
     /// Surfaces of the model its mesh collider was made of. A model read again replaces them, and
-    /// the collider is remade.
+    /// the collider is remade. None for a collider restored whose model wasn't there or has
+    /// changed.
     surfaces: Option<Arc<Vec<Surface>>>,
 }
 
@@ -893,21 +894,25 @@ impl Saved for Physics3D {
         for body in saved.linked {
             let entity = entity(body.entity);
             let mesh_collider = collider(world, body.mesh_collider)?;
-            let alive = entity != Entity::DEAD;
-            let made_of = mesh_collider
-                .filter(|_| alive)
+            let transform: Transform = world.component_from_text(&body.transform)?;
+            // The model's file may have changed since the save. Then the collider isn't made of
+            // the surfaces there now, and the next step makes it again.
+            let meshed = body.colliders[3].and_then(|it| saved.rapier.colliders.get(it));
+            let surfaces = meshed
+                .filter(|_| mesh_collider.is_some() && entity != Entity::DEAD)
+                .filter(|it| made_of(it, world, entity, transform.scale))
                 .and_then(|_| surfaces(world, entity));
             linked.push(Linked {
                 entity,
                 body: body.body,
                 colliders: body.colliders,
                 rigid_body: world.component_from_text(&body.rigid_body)?,
-                transform: world.component_from_text(&body.transform)?,
+                transform,
                 box_collider: collider(world, body.box_collider)?,
                 sphere_collider: collider(world, body.sphere_collider)?,
                 capsule_collider: collider(world, body.capsule_collider)?,
                 mesh_collider,
-                surfaces: made_of,
+                surfaces,
             });
         }
         let mut characters = Vec::with_capacity(saved.characters.len());
@@ -1281,8 +1286,8 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
 ///
 /// It wakes the body. A component that isn't finite is taken as it was ([`Links`] refuses it).
 /// Its mesh collider is remade when its model is read again. The exception is a mesh collider
-/// restored from a snapshot before its model's surfaces were there. That collider keeps the
-/// snapshot's shape and contacts if the surfaces, once they come, make the same shape.
+/// restored from a snapshot. That collider keeps the snapshot's shape and contacts if the model's
+/// surfaces, there already or once they come, make the same shape.
 ///
 /// A kinematic body's new place or turn is reached by a velocity, if a step can reach it
 /// ([`drive`]): `cap` is the speed cap, in rapier's units, and `driven` takes the body. Else the
@@ -1391,7 +1396,7 @@ fn take_changes(
     let now = mesh_collider.and_then(|_| surfaces(world, entity));
     let remodeled = match (&now, &linked.surfaces) {
         (Some(now), Some(was)) => !Arc::ptr_eq(now, was),
-        // Restored with its shape before its model's surfaces were there. It is kept, with its
+        // Restored with its shape, and not known to be of these surfaces. It is kept, with its
         // contacts, if the surfaces would make that shape. It is remade if the model has changed
         // since, as the model's file may.
         (Some(now), None) if meshed.is_some() => {

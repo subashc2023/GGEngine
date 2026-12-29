@@ -28,11 +28,12 @@ pub struct SheetClip {
     pub name: String,
     /// The row of the sheet it faces, for a look that draws several directions.
     pub direction: u32,
-    /// The name the last tick played. Another in `name` starts from its first cell, looping if the
-    /// clip ends where it starts.
+    /// The name the last tick looked up. Another in `name` starts from its first cell, looping if
+    /// the clip ends where it starts.
     pub shown: String,
     /// The clip's own cells a second, as the last tick found it. A sheet baked at another rate
-    /// changes the flipbook's by as much, which keeps a speed the game set.
+    /// changes the flipbook's by as much, which keeps a speed the game set. -1 while the sheet
+    /// lacks the clip, which starts once a bake brings it.
     pub rate: f32,
     /// The size in metres of the cell the transform fits. 0 before the first tick sizes it.
     pub span: Vec2,
@@ -204,28 +205,32 @@ pub(super) fn step(world: &mut World) {
     }
 }
 
+/// [`SheetClip::rate`] while the sheet lacks the clip.
+const LACKED: f32 = -1.0;
+
 /// Has `book` play the clip `clip` names in `cells`, from its start if it's new.
 fn play(clip: &mut SheetClip, book: &mut Flipbook, cells: &SheetCells) {
-    let named = cells.named(&clip.name);
-    if clip.shown != clip.name {
-        match named {
-            Some(named) => {
-                start(book, named);
-                clip.rate = named.rate;
-            }
-            // Said once, as the name changes.
-            None => tracing::warn!(
+    let renamed = clip.shown != clip.name;
+    if renamed {
+        clip.shown.clone_from(&clip.name);
+    }
+    let Some(named) = cells.named(&clip.name) else {
+        // Said once, as the name changes.
+        if renamed {
+            clip.rate = LACKED;
+            tracing::warn!(
                 code = codes::ANIMATION_NO_CLIP.as_str(),
                 clip = &*clip.name,
                 "A sheet clip plays {:?}, which its sheet hasn't: it stays on what it showed",
                 clip.name
-            ),
+            );
         }
-        clip.shown.clone_from(&clip.name);
-    }
-    let Some(named) = named else {
         return;
     };
+    if renamed || clip.rate == LACKED {
+        start(book, named);
+        clip.rate = named.rate;
+    }
     if clip.rate != named.rate {
         book.rate = match clip.rate > 0.0 {
             true => named.rate * (book.rate / clip.rate),
@@ -412,6 +417,33 @@ mod tests {
         step_animation(&mut world);
         let still = book(&world, entity);
         assert_eq!((still.first, still.time), (5, 2.0 / 64.0));
+    }
+
+    /// A clip named before its sheet has it starts once a bake brings it, as one named after would,
+    /// and warns of itself once until then.
+    #[test]
+    fn a_clip_named_before_its_bake_starts_once_it_s_there() {
+        let logged = crate::testing::logged();
+        let idle = named("cat", "idle", 0, 2, true);
+        let (mut world, sheet) = world(vec![idle.clone()]);
+        let shown = world.baked(sheet, "idle").expect("a clip");
+        let entity = show(&mut world, shown);
+        step_animation(&mut world);
+        let clip = world.get_mut::<SheetClip>(entity).expect("its clip");
+        clip.play("leap");
+        for _ in 0..3 {
+            step_animation(&mut world);
+        }
+        let still = book(&world, entity);
+        assert_eq!((still.first, still.time), (0, 4.0 / 64.0), "idle plays on");
+        let warned = logged.codes.try_iter();
+        assert_eq!(warned.filter(|it| it == "animation.no_clip").count(), 1);
+        let leap = named("cat", "leap", 2, 3, false);
+        set(&mut world, sheet, 64, vec![idle, leap]);
+        step_animation(&mut world);
+        let leaps = book(&world, entity);
+        assert_eq!((leaps.first, leaps.frames), (2, 3));
+        assert_eq!((leaps.playback, leaps.time), (Playback::Once, 1.0 / 64.0));
     }
 
     /// A sheet baked again has other cells of another size. What plays its clip goes on at its time
