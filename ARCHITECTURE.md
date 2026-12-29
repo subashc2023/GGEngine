@@ -1851,7 +1851,9 @@ A game can also host and join sessions from its own UI, so its players need no f
     probes the address, at most ten times a second, with a 33-byte packet carrying a random
     challenge. The other end echoes the challenge on the stream.
   - Without a relay, every packet goes direct, to the port the other's hello or `world` names, at
-    the connection's IP. Packets sent before its proof are lost.
+    the connection's IP. Packets sent before its proof are lost. A proof runs out after 30 s
+    without another answer, as while the other end stops at a script's breakpoint. The end then
+    probes on, so packets go again once the other end answers.
   - So an end can't aim the other's packets at an address it never received at, by the addresses
     and ports it names or by a forged source. Such an address gets only probes.
 

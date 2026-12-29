@@ -703,8 +703,8 @@ impl Link {
                 direct_sent,
                 direct_came,
                 trip_ms,
-                "Stopped sending packets to the other end: its address didn't confirm consent \
-                 within {} s",
+                "Stopped sending packets to the other end until it answers a probe: its address \
+                 didn't confirm consent within {} s",
                 path::CONSENT_EXPIRY.as_secs()
             ),
             Change::Stopped => info!(
@@ -724,9 +724,10 @@ impl Link {
                 direct_sent,
                 direct_came,
                 trip_ms,
-                "Stopped probing the other end's packet port: it never answered within {} s, so \
-                 packets won't go there",
-                path::PUNCH.as_secs()
+                "The other end's packet port hasn't answered a probe within {} s. No other packet \
+                 goes there until it does; probing it each {} s",
+                path::PUNCH.as_secs(),
+                path::CONSENT.as_secs()
             ),
             Change::Unpunched => info!(
                 code = codes::NET_RELAYED.as_str(),
@@ -1010,6 +1011,9 @@ impl Link {
                             continue;
                         }
                         due += conditions.latency + conditions.jitter.mul_f64(unit(random));
+                    }
+                    if !relayed {
+                        self.path.called();
                     }
                     if byte & PROBE != 0 {
                         let challenge = <[u8; 8]>::try_from(text.as_slice()).ok();

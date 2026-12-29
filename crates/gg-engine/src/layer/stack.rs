@@ -2206,8 +2206,9 @@ impl Stack {
     /// ticks after, up to `next`, like [`run`](Self::run). The world goes on from there.
     ///
     /// It's the very world ([`World::rewind`]), so what's kept of it holds, and the layers are told
-    /// nothing. Each layer's queue holds what it queued since the last tick, and is restored after.
-    /// Later frames draw on from where the last started.
+    /// nothing. Each layer's queue holds what it queued since the last tick, and is restored after,
+    /// except a command that its own type refuses. Its tick would refuse that one too, so it's
+    /// dropped here, warning `net.bad_command`. Later frames draw on from where the last started.
     ///
     /// Where a rerun turns a mod off by its deadline, the ticks after it still run, up to `next`,
     /// because the run's ticks go on from there. Then the peer leaves its session
@@ -2257,8 +2258,15 @@ impl Stack {
                 .expect("it queued them");
             queue.clear();
             for value in &values {
-                let pushed = queue.push(value);
-                pushed.expect("a queue queues again what it held");
+                if let Err(error) = queue.push(value) {
+                    let layer = names[index];
+                    warn!(
+                        code = codes::NET_BAD_COMMAND.as_str(),
+                        layer,
+                        refused = error.code().as_str(),
+                        "Layer {layer} refuses a command it queued, which is dropped: {error:#}"
+                    );
+                }
             }
         }
         cx.player.queued = player_input;

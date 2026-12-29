@@ -44,11 +44,15 @@
 //!
 //! A link not through a relay has one address to send to: the port the other's hello or `world`
 //! names, at the connection's IP ([`Path::only`]). It probes that address each [`REPROBE`] for
-//! [`PUNCH`], and stops probing if it never answers. Its other packets are lost until the address
+//! [`PUNCH`], then each [`CONSENT`] until it answers. Its other packets are lost until the address
 //! is proven. Once proven, both relayed and direct-only links re-probe proven addresses with a
 //! fresh challenge every [`CONSENT`], and expire any proof unconfirmed for [`CONSENT_EXPIRY`]
 //! (RFC 7675 consent freshness). So an end can't aim packets at another host behind its own IP,
 //! such as a carrier-grade NAT's, or keep drawing packets to a reassigned port.
+//!
+//! A link without a relay probes on because it has no other way, and an end whose frames are held,
+//! as at a script's breakpoint, answers nothing until they resume. A packet from the address then
+//! draws a probe at once ([`Path::called`]).
 //!
 //! The path is a state machine without a clock, I/O or randomness: a link gives it each instant
 //! and each challenge.
@@ -171,6 +175,8 @@ pub(super) struct Path {
     probed: [Option<(SocketAddr, Instant)>; CANDIDATES],
     ours: Option<SocketAddr>,
     alone: bool,
+    /// Whether a packet has come from that one address since the last step ([`called`](Self::called)).
+    called: bool,
     /// Whether an `at` waits to start probing, and when an `at` last started it.
     pending: bool,
     started: Option<Instant>,
@@ -221,9 +227,10 @@ impl Path {
     /// Takes the one address a link not through a relay sends to: the port the other's hello or
     /// `world` names, at the connection's IP.
     ///
-    /// It is the link's only candidate. [`step`](Self::step) probes it each [`REPROBE`] for
-    /// [`PUNCH`] while unproven, sends packets there once proven, and re-probes every [`CONSENT`]
-    /// for consent freshness. An address the link already probes keeps its challenge and proof.
+    /// It is the link's only candidate. [`step`](Self::step) probes it while unproven, each
+    /// [`REPROBE`] for [`PUNCH`] and then each [`CONSENT`]. It sends packets there once proven, and
+    /// re-probes every [`CONSENT`] for consent freshness. An address the link already probes keeps
+    /// its challenge and proof.
     pub(super) fn only(&mut self, at: SocketAddr) {
         let at = canonical(at);
         let held = holds(&self.candidates, at);
@@ -237,6 +244,12 @@ impl Path {
             None,
         ];
         self.alone = true;
+    }
+
+    /// Notes that a packet came from the one address of a link without a relay. While the address
+    /// isn't proven, the next step probes it without waiting out a [`CONSENT`].
+    pub(super) fn called(&mut self) {
+        self.called = true;
     }
 
     /// Notes the link looked for packets at `now`, before taking those that came.
@@ -321,7 +334,8 @@ impl Path {
     /// address, as the module says; proven addresses also draw rotated consent probes every
     /// [`CONSENT`]. Otherwise packets go through the relay, or are lost on a link without one.
     /// While probing, each candidate is probed for [`PUNCH`] ([`probes`](Self::probes)), drawing
-    /// challenges from `challenge`, then reports [`Change::Unpunched`].
+    /// challenges from `challenge`, then reports [`Change::Unpunched`]. A link without a relay goes
+    /// on probing after that, each [`CONSENT`].
     pub(super) fn step(
         &mut self,
         now: Instant,
@@ -344,15 +358,7 @@ impl Path {
             }
         }
         if self.alone {
-            if expired_alone {
-                self.probing = None;
-                self.pending = false;
-                let ways = Ways {
-                    direct: None,
-                    probes: [None; CANDIDATES],
-                };
-                return (ways, Some(Change::Stopped));
-            }
+            let called = std::mem::take(&mut self.called);
             if let Some(only) = self.candidates[0]
                 && only.proven
             {
@@ -365,26 +371,23 @@ impl Path {
                 };
                 return (ways, None);
             }
-            if self.pending {
-                self.pending = false;
+            if std::mem::take(&mut self.pending) || expired_alone {
                 self.probing = Some(now);
             }
             let probing = self
                 .probing
                 .is_some_and(|start| now.saturating_duration_since(start) < PUNCH);
-            let change = if !probing && self.probing.take().is_some() {
+            let change = if expired_alone {
+                Some(Change::Stopped)
+            } else if !probing && self.probing.take().is_some() {
                 Some(Change::Unpunched)
             } else {
                 None
             };
-            let probes = if probing {
-                self.probes(now, challenge)
-            } else {
-                [None; CANDIDATES]
-            };
+            let every = if probing || called { REPROBE } else { CONSENT };
             let ways = Ways {
                 direct: None,
-                probes,
+                probes: self.probes(now, every, challenge),
             };
             return (ways, change);
         }
@@ -419,7 +422,7 @@ impl Path {
             change = Some(Change::Unpunched);
         }
         let probes = if probing {
-            self.probes(now, challenge)
+            self.probes(now, REPROBE, challenge)
         } else {
             [None; CANDIDATES]
         };
@@ -475,20 +478,21 @@ impl Path {
     }
 
     /// The probes due at `now`: one to each candidate, unless the candidate's place or address had
-    /// a probe within a [`REPROBE`].
+    /// a probe within `every`, a [`REPROBE`] or longer.
     ///
     /// A candidate's first probe draws its challenge from `challenge`. If that gives none, the
     /// candidate isn't probed.
     fn probes(
         &mut self,
         now: Instant,
+        every: Duration,
         mut challenge: impl FnMut() -> Option<u64>,
     ) -> [Option<Probe>; CANDIDATES] {
         let mut probes = [None; CANDIDATES];
-        // A probe within a REPROBE is still its place's latest, because its place waits that long.
+        // A probe within `every` is still its place's latest, because its place waits that long.
         // So an address moved to another place waits too.
         let recent =
-            |&(_, probed): &(SocketAddr, Instant)| now.saturating_duration_since(probed) < REPROBE;
+            |&(_, probed): &(SocketAddr, Instant)| now.saturating_duration_since(probed) < every;
         let places = (self.candidates.iter_mut().zip(&mut probes)).enumerate();
         for (place, (candidate, probe)) in places {
             let Some(candidate) = candidate else { continue };
@@ -934,7 +938,7 @@ mod tests {
     }
 
     /// A link without a relay sends to its one address only once the other end answers a probe
-    /// there, and stops probing after [`PUNCH`].
+    /// there.
     ///
     /// - Until answered, the address gets a probe each [`REPROBE`] up to [`PUNCH`], and packets
     ///   are lost.
@@ -986,10 +990,11 @@ mod tests {
         assert_eq!(drawn.0, 2);
     }
 
-    /// A link without a relay stops probing after [`PUNCH`] with [`Change::Unpunched`], and
-    /// restarts probing when given a new address.
+    /// A link without a relay slows to a probe each [`CONSENT`] after [`PUNCH`], with
+    /// [`Change::Unpunched`], and hurries again when given a new address. Each packet from the
+    /// address draws a probe at once, at most one each [`REPROBE`].
     #[test]
-    fn a_link_without_a_relay_stops_probing_after_punch() {
+    fn a_link_without_a_relay_slows_its_probes_after_punch() {
         let start = Instant::now();
         let mut path = Path::default();
         let mut drawn = Drawn::default();
@@ -1004,21 +1009,37 @@ mod tests {
             path.step(start + PUNCH, || drawn.next()),
             (relayed(), Some(Change::Unpunched))
         );
+        let latest = start + PUNCH - MS;
         assert_eq!(
-            path.step(start + PUNCH + REPROBE, || drawn.next()),
+            path.step(latest + CONSENT - MS, || drawn.next()),
+            (relayed(), None)
+        );
+        let (ways, change) = path.step(latest + CONSENT, || drawn.next());
+        assert_eq!((probed(&ways), change), (vec![only], None));
+        path.called();
+        assert_eq!(
+            path.step(latest + CONSENT + REPROBE - MS, || drawn.next()),
+            (relayed(), None)
+        );
+        path.called();
+        let called = latest + CONSENT + REPROBE;
+        assert_eq!(probed(&path.step(called, || drawn.next()).0), [only]);
+        assert_eq!(
+            path.step(called + REPROBE, || drawn.next()),
             (relayed(), None)
         );
         assert_eq!(drawn.0, 1);
 
         let moved = at("192.0.2.7:50124");
         path.only(moved);
+        let given = called + 2 * REPROBE;
+        assert_eq!(probed(&path.step(given, || drawn.next()).0), [moved]);
+        let (_, change) = path.step(given + PUNCH, || drawn.next());
+        assert_eq!(change, Some(Change::Unpunched));
+        path.echoed(2, given + PUNCH + MS);
         assert_eq!(
-            probed(&path.step(start + PUNCH + 2 * REPROBE, || drawn.next()).0),
-            [moved]
-        );
-        assert_eq!(
-            path.step(start + 2 * PUNCH + 2 * REPROBE, || drawn.next()),
-            (relayed(), Some(Change::Unpunched))
+            path.step(given + PUNCH + MS, || drawn.next()),
+            (direct(moved), None)
         );
     }
 
@@ -1027,7 +1048,7 @@ mod tests {
     #[test]
     fn consent_probes_rotate_reject_replays_and_expire_on_alone_and_relayed_links() {
         // 1. Direct-only (`alone`) link: rotated refresh keeps consent alive; replay rejected;
-        //    30s silence expires with `Change::Stopped` and stops probing.
+        //    30s silence expires with `Change::Stopped` and re-probes, until an answer.
         let start = Instant::now();
         let mut path = Path::default();
         let mut drawn = Drawn::default();
@@ -1076,14 +1097,26 @@ mod tests {
                 .direct,
             Some(only)
         );
-        // Expires at `silent_start + CONSENT_EXPIRY`: reports `Stopped`, drops direct, no probes.
+        // Expires at `silent_start + CONSENT_EXPIRY`: reports `Stopped`, drops direct, re-probes.
+        let expired = silent_start + CONSENT_EXPIRY;
         assert_eq!(
-            path.step(silent_start + CONSENT_EXPIRY, || drawn.next()),
+            path.step(expired, || drawn.next()),
             (relayed(), Some(Change::Stopped))
         );
+        let again = expired + REPROBE;
+        let (ways, change) = path.step(again, || drawn.next());
+        assert_eq!((probed(&ways), change), (vec![only], None));
+        let probe = ways.probes[0].expect("a probe").challenge;
+        path.echoed(fourth, again + MS);
         assert_eq!(
-            path.step(silent_start + CONSENT_EXPIRY + REPROBE, || drawn.next()),
-            (relayed(), None)
+            path.step(again + MS, || drawn.next()),
+            (relayed(), None),
+            "an answer to a probe from before"
+        );
+        path.echoed(probe, again + 2 * MS);
+        assert_eq!(
+            path.step(again + 2 * MS, || drawn.next()),
+            (direct(only), None)
         );
 
         // 2. Relayed link: consent refresh while direct, replay rejected, 30s expiry falls back

@@ -1668,6 +1668,82 @@ fn rollback_peers_play_a_joiner_s_rewind_back_alike() {
     );
 }
 
+/// [`Aimer`]'s command: a player's look. Its type takes back only a unit turn.
+#[derive(Reflect)]
+struct Aim {
+    player: u8,
+    turn: gg_core::math::Quat,
+}
+
+/// Queues aims from its frames, as a game's layer does, and scores its player a point for each.
+struct Aimer(crate::Queue<Aim>);
+
+impl Layer for Aimer {
+    fn attach(&mut self, cx: &mut Context) {
+        cx.world_mut().spawn(Score { points: [0; 2] });
+    }
+
+    fn ticks(&mut self) -> Option<Ticks> {
+        Some(applying(self.0.queued(), |world, _, aims| {
+            for Aim { player, turn } in aims.drain() {
+                assert!(turn.is_normalized());
+                for score in world.query_mut::<&mut Score>() {
+                    score.points[usize::from(player)] += 1;
+                }
+            }
+        }))
+    }
+}
+
+/// A rollback keeps what a layer queued for the next tick, except a command that its own type
+/// refuses, such as a look that isn't a unit turn. The tick would refuse that one too.
+#[test]
+fn a_rollback_drops_a_queued_command_that_its_type_refuses() {
+    use gg_core::math::Quat;
+
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let queues = [crate::Queue::new(), crate::Queue::new()];
+    let peer = |net: &Net, player: usize| {
+        let mut stack = Stack::default();
+        stack.push_layer(Aimer(queues[player].clone()));
+        let cx = Context::seeded(player as u64 + 1);
+        Peer::of(stack, net, cx, true, Some(SLOW))
+    };
+    let mut host = peer(&Net::Host(Listen::at("127.0.0.1:0")), 0);
+    let address = host.net().listening.expect("listening").to_string();
+    let mut joiner = peer(&Net::Join(Endpoint::Address(address)), 1);
+    join(&mut host, &mut joiner);
+    let at = host.next.max(joiner.next) + 12;
+    settle(&mut host, &mut joiner, at);
+    // No time passes, so the host runs the tick that takes the joiner's aim before it comes.
+    let aim = |player: u8, turn: Quat| queues[usize::from(player)].push(Aim { player, turn });
+    aim(1, Quat::IDENTITY);
+    for _ in 0..=ROLLBACK_DELAY {
+        host.turn();
+        joiner.turn();
+    }
+    let [before, ..] = host.net().rolled;
+    // A frame without a tick leaves both in the host's queue.
+    aim(0, Quat::from_xyzw(0.0, 0.0, 0.0, 2.0));
+    aim(0, Quat::IDENTITY);
+    let (now, next) = (Instant::now(), host.next);
+    (host.stack).run_ticks(&mut host.cx, next, 0, false, None, now, 1.0);
+    let start = Instant::now();
+    while host.net().rolled[0] == before {
+        assert!(start.elapsed() < PATIENCE, "the host never rolled back");
+        host.wait();
+        joiner.wait();
+        pause(&mut host);
+    }
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.iter().any(|code| code == "net.bad_command"));
+    let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
+    settle(&mut host, &mut joiner, at);
+    assert_eq!((host.score(), joiner.score()), ([1, 1], [1, 1]));
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+}
+
 /// [`Editor`]'s commands, which edit.
 #[derive(Default)]
 struct Edits(Vec<Command>);
@@ -4656,7 +4732,8 @@ fn a_peer_nothing_comes_from_is_lost() {
 ///
 /// Its frames may be held at a script's breakpoint, or while loading. It is kept because its link's
 /// writing thread says it's there while frames are held. The peers go on in step once its frames
-/// resume.
+/// resume, even after longer than a proof of an address lasts
+/// ([`CONSENT_EXPIRY`](path::CONSENT_EXPIRY)).
 #[test]
 fn a_peer_whose_frames_are_held_is_kept_by_its_link_s_thread() {
     let _real_time = crate::testing::real_time();
@@ -4683,7 +4760,12 @@ fn a_peer_whose_frames_are_held_is_kept_by_its_link_s_thread() {
             thread::sleep(Duration::from_millis(1));
         }
     }
-    host.turn();
+    let long = path::CONSENT_EXPIRY + path::PUNCH + KEEP;
+    host.net().link.as_mut().expect("a link").silence = long * 2;
+    for _ in 0..long.as_secs() {
+        clock.advance(Duration::from_secs(1));
+        host.turn();
+    }
     assert!(host.net().link.is_some(), "the joiner was lost");
     play(&mut host, &mut joiner, 10);
     let at = sent(&mut host, &mut joiner) + 1;
