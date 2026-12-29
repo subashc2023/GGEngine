@@ -546,7 +546,8 @@ impl Set {
     /// restored would lose its components of their types.
     ///
     /// Tells `play` the mods that aren't the game's own before each load. `refused` then says how
-    /// each mod it holds loads all the same, and has those that only the last load refused.
+    /// each mod of `kept` in it loads all the same, and has those that only the last load refused.
+    /// It has no other mod that the last load loaded.
     fn load_held(
         &mut self,
         world: &mut World,
@@ -614,6 +615,13 @@ impl Set {
         if loaded != best {
             last = load(self, best);
         }
+        // One that needed a mod of `lost` may load beside that one as held.
+        refused.retain(|refused| match &refused.name {
+            Some(name) if self.has(name) && !lost.contains(name) => {
+                last.iter().any(|last| last.name == refused.name)
+            }
+            _ => true,
+        });
         last.retain(|last| !refused.iter().any(|refused| refused.name == last.name));
         for refused in refused.iter_mut() {
             let name = refused.name.as_ref();
@@ -2806,6 +2814,18 @@ mod tests {
             write(dir.join("shelf/data.luau"), "");
         });
         assert_eq!(read, mods(&[("cart", true), ("shelf", true)], "script.bad"));
+        // A mod new since loads beside the one it needs, so only that one is warned of.
+        let new = |script: &str| {
+            restored("1", &|dir| {
+                write(dir.join("shelf/data.luau"), "error(1)");
+                install_staged(dir, "tray", &["shelf"], "", script);
+            })
+        };
+        let all = [("cart", true), ("shelf", true), ("tray", false)];
+        assert_eq!(new(&counting_by("Tray", "1")), mods(&all, "data.bad"));
+        let (loaded, codes) = new("return");
+        assert_eq!(loaded, mods(&all[..2], "").0);
+        assert_eq!(codes, ["data.bad", "mod.dependency"]);
     }
 
     /// Mods load after their dependencies, and otherwise in name order. A later mod's data script
