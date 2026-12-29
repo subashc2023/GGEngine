@@ -265,8 +265,11 @@ impl Shape {
         Self(Arc::new(Node { kind, ..*self.0 }))
     }
 
-    /// `kind` over this, within the same box.
+    /// `kind` over this, within the same box. Over nothing, it's nothing.
     fn over(&self, kind: Kind) -> Self {
+        if self.is_nothing() {
+            return self.clone();
+        }
         Self::new(kind, self.0.low, self.0.high)
     }
 
@@ -526,7 +529,8 @@ impl Shape {
     }
 
     /// All of `shapes`, meeting in creases. None of them is nothing, which every method keeps so.
-    pub fn any(shapes: Vec<Self>) -> Self {
+    pub fn any(mut shapes: Vec<Self>) -> Self {
+        shapes.retain(|shape| !shape.is_nothing());
         let low = shapes
             .iter()
             .fold(Vec3::INFINITY, |low, s| low.min(s.0.low));
@@ -636,19 +640,22 @@ impl Shape {
         self.over(Kind::Cut(self.clone(), other.clone(), reach.max(0.0)))
     }
 
-    /// Where both are.
+    /// Where both are: nothing, if their boxes don't meet.
     pub fn meet(&self, other: &Self, reach: f32) -> Self {
-        if self.is_nothing() || other.is_nothing() {
-            return Self::any(Vec::new());
-        }
         let low = self.0.low.max(other.0.low);
         let high = self.0.high.min(other.0.high);
+        if self.is_nothing() || other.is_nothing() || low.cmpge(high).any() {
+            return Self::any(Vec::new());
+        }
         let kind = Kind::Meet(self.clone(), other.clone(), reach.max(0.0));
         Self::new(kind, low, high)
     }
 
     /// This `by` metres larger all round; below 0, smaller.
     pub fn grown(&self, by: f32) -> Self {
+        if self.is_nothing() {
+            return self.clone();
+        }
         let kind = Kind::Grow(self.clone(), by);
         let by = self.out_by(by.max(0.0));
         Self::new(kind, self.0.low - by, self.0.high + by)
@@ -743,6 +750,9 @@ impl Shape {
 
     /// Its surface pushed in and out by up to `amount` metres of `noise`.
     pub fn bumpy(&self, noise: Noise, amount: f32) -> Self {
+        if self.is_nothing() {
+            return self.clone();
+        }
         let kind = Kind::Bumpy(self.clone(), noise, amount);
         let amount = self.out_by(amount.abs());
         Self::new(kind, self.0.low - amount, self.0.high + amount)

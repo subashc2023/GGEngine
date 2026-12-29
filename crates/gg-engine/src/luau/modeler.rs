@@ -1612,6 +1612,11 @@ fn settled(args: &mut Args<'_>) -> Told<(Coat, f32, f32)> {
 
 /// `shape` cut level at `height`, what's `below` it kept or what's above.
 fn level(shape: &Shape, height: f32, reach: f32, below: bool, line: u32) -> Shape {
+    // Nothing has no box to cut.
+    if shape.is_nothing() {
+        return shape.clone();
+    }
+    let reach = reach.max(0.0);
     let (low, high) = shape.bounds();
     let (from, to) = match below {
         true => (height, high.z.max(height) + 1.0),
@@ -2477,6 +2482,13 @@ mod tests {
             wrong("return gg.cylinder({0, 0, 0}, {0, 0, 1}, 1, 1, 0, {sides = 2})")
                 .contains("3 to")
         );
+        // Thinner than any cut.
+        for cut in ["facets = 1", "facets = 3", "chamfer = 0.01"] {
+            let sheet = format!("return gg.box({{0, 0, 0}}, {{1, 1, 0.00001}}, nil, {{{cut}}})");
+            let why = model_of(self::ran(&sheet)).build(Fineness::Usual);
+            let why = why.map(|_| ()).expect_err("too thin to mesh");
+            assert!(why.contains("this box is 0.000 m thin"), "{cut}: {why}");
+        }
     }
 
     /// An artist mends a file by its errors, so each says where it is and what would do.
@@ -2634,6 +2646,37 @@ mod tests {
                 return gg.box({0, 0.3, 0.2}, {0.1, 0.6, 0.4}):toward(joins)
             end)");
         assert_eq!(shown(&fence), (1..16).collect::<Vec<_>>());
+        // Whatever is done to what's nothing in some piece, it stays nothing there.
+        let arm = "gg.box({0, 0.3, 0.2}, {0.1, 0.6, 0.4}):toward(joins)";
+        for done in [
+            ":paint('leaf')",
+            ":hollow(0.02)",
+            ":grown(0.02)",
+            ":bumpy(0.01)",
+            ":carved(gg.cells(0.1, 0.01), 0.01)",
+            ":repeated({0, 0, 0.1}, 2)",
+            ":around(2)",
+            ":above(0.1)",
+            ":below(0.3, 0.02)",
+            ":above(0.1, -0.5)",
+        ] {
+            let arms = set(&format!(
+                "return gg.sides(function(joins) return {arm}{done} end)"
+            ));
+            let built = arms.build(Fineness::Step(0.05));
+            let built = built.unwrap_or_else(|why| panic!("{done}: {why}"));
+            assert!(built.pieces[0].is_none(), "{done}");
+            assert!(built.pieces[1..].iter().all(Option::is_some), "{done}");
+        }
+        let stones = set("return gg.ground(function(ground)
+            local stones = gg.sphere({0, 0, 0}, 0.08):strewn{ count = 1 }:above(0)
+            return ground + stones
+        end)");
+        assert_eq!(shown(&stones).len(), 15);
+        let apart = "return gg.box({0, 0, 0}, {1, 1, 1})
+            + gg.box({9, 0, 0}, {1, 1, 1}):meet(gg.box({0, 0, 0}, {1, 1, 1})):above(0)";
+        let one = model_of(ran(apart)).build(Fineness::Step(0.1));
+        assert_eq!(one.expect("built").meshes.len(), 1);
         let rocks =
             set("return gg.several({ gg.sphere({0,0,1}, 1), { gg.sphere({0,0,2}, 2) } }, 4)");
         assert_eq!((rocks.pieces.len(), shown(&rocks)), (4, vec![0, 1]));

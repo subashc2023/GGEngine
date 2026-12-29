@@ -65,7 +65,8 @@ impl Faceted {
         let mut made = Self {
             at,
             half,
-            by: by.clamp(1e-5, half.min_element()),
+            // A box can be thinner than the least cut.
+            by: by.max(1e-5).min(half.min_element()),
             facets: facets.clamp(1, MOST_FACETS),
             shading,
             planes: Vec::new(),
