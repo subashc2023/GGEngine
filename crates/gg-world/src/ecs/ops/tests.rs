@@ -1248,11 +1248,11 @@ fn a_gesture_that_takes_out_opaque_state_undoes_whole() {
     }
 }
 
-/// An undo taken back, like a log's refused after it turned, leaves the inverse as before.
+/// An undo rolled back leaves the inverse as before.
 ///
 /// Its next undo still brings back the variant switched from, opaque state included.
 #[test]
-fn an_undo_taken_back_still_brings_back_opaque_state() {
+fn an_undo_rolled_back_still_brings_back_opaque_state() {
     use crate::reflect::fixtures::Form;
     let mut world = World::seeded(0x5109);
     world.register::<Slots>().expect("registered");
@@ -1271,7 +1271,7 @@ fn an_undo_taken_back_still_brings_back_opaque_state() {
     let form = |world: &World| world.get::<Slots>(entity).expect("slots").form.clone();
     world.undo(&mut switched).expect("undone");
     assert_eq!(form(&world), Form::Held(Handle(7)));
-    world.take_back(&mut switched).expect("taken back");
+    world.roll_back(&mut switched).expect("rolled back");
     assert_eq!(form(&world), Form::Point);
     assert!(switched.keeps_before());
     world.undo(&mut switched).expect("undone");
@@ -1700,6 +1700,70 @@ fn a_change_of_prefab_undone_on_a_root_made_again_is_refused() {
     assert_eq!(world.dump(), before);
     check_ids(&world);
     check_links(&world);
+}
+
+/// Spawns an entity under another, and returns that one and a delete of the first. Once that one is
+/// gone, the delete's undo is refused.
+fn stood(world: &mut World) -> (Entity, Operation) {
+    let [stand, kept] = [(); 2].map(|()| world.spawn(()));
+    world.set_parent(kept, Some(stand)).expect("no cycle");
+    let entity = world.id(kept).expect("alive");
+    (stand, Operation::Delete { entity })
+}
+
+/// Undoes `log`'s last edit, which is refused as an entity is gone, and checks that nothing changed.
+fn refused_whole(world: &mut World, log: &mut Log) {
+    let before = (world.dump(), sorted(world));
+    let error = log.undo(world).expect_err("an entity is gone");
+    assert_eq!(error.code(), codes::ECS_NO_ENTITY, "{error}");
+    assert_eq!(world.dump(), before.0);
+    assert!(same_snapshots(&sorted(world), &before.1));
+    assert_eq!((log.kept(), crate::ecs::id::vacated(world)), (0, 0));
+    check_ids(world);
+    check_links(world);
+}
+
+/// An undo refused partway takes back a component that it gave an instance's entity, though no edit
+/// may take that one away.
+#[test]
+fn an_undo_refused_partway_takes_back_what_an_instance_gives_since() {
+    let (mut world, [lamp, _]) = prefabs();
+    let root = lamp.spawn(&mut world, Transform::IDENTITY).expect("made");
+    let entity = world.id(root).expect("alive");
+    let (mut mine, mut theirs) = (Log::default(), Log::default());
+    world.remove::<Name>(root).expect("alive");
+    let unlink = Operation::Unlink { entity };
+    theirs.apply(&mut world, unlink).expect("unlinked");
+    world.insert(root, Name("own".into())).expect("alive");
+    let (stand, delete) = stood(&mut world);
+    let component = "Name".into();
+    let edit = vec![delete, Operation::Remove { entity, component }];
+    mine.apply_all(&mut world, edit).expect("applied");
+    assert!(theirs.undo(&mut world).expect("linked again"));
+    world.despawn(stand).expect("alive");
+    refused_whole(&mut world, &mut mine);
+}
+
+/// An undo refused partway leaves an entity that code moved out of the instance it gives back,
+/// where the prefab's file moves it back in.
+#[cfg(feature = "dev")]
+#[test]
+fn an_undo_refused_partway_leaves_what_it_moved_into_an_instance() {
+    let (mut world, _) = prefabs();
+    let parts = |up| parts_text(&[(1, None, ""), (2, Some(1), ""), (3, Some(up), "")]);
+    let arm = prefab(&mut world, "arm", &[(1, None, "")]);
+    world.assets_mut().set_prefab_text(arm, parts(2));
+    let root = arm.spawn(&mut world, Transform::IDENTITY).expect("made");
+    let elbow = world.children(root).expect("alive").next().expect("one");
+    world.set_parent(elbow, None).expect("no cycle");
+    let (stand, delete) = stood(&mut world);
+    let entity = world.id(root).expect("alive");
+    let mut log = Log::default();
+    let edit = vec![delete, Operation::Delete { entity }];
+    log.apply_all(&mut world, edit).expect("deleted");
+    refile(&mut world, arm, parts(1));
+    world.despawn(stand).expect("alive");
+    refused_whole(&mut world, &mut log);
 }
 
 /// Has `prefab`'s file hold `text`, and its instances take it.

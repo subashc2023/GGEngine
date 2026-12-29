@@ -74,7 +74,8 @@ impl<'a> Batch<'a> {
     }
 }
 
-fn ordinary_set(world: &World, op: &Operation) -> bool {
+/// Whether `op` sets a field that touches nothing else, so that its inverse rolls it back exactly.
+pub(super) fn ordinary_set(world: &World, op: &Operation) -> bool {
     let (Operation::Set {
         component, path, ..
     }

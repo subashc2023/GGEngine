@@ -181,7 +181,7 @@ impl SavedEntry {
             of,
             scenes: world.scene_changes(),
             since: self.since,
-            ticks: world.ticks_begun(),
+            ticks: None,
             fields: fields.collect::<Option<_>>()?,
             bytes: 0,
         };

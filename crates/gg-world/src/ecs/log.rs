@@ -21,7 +21,7 @@ use super::ops::{self, Inverse, Operation};
 use crate::WorldInternal;
 use crate::codes;
 use crate::reflect::Value;
-use batch::Batch;
+use batch::{Batch, ordinary_set};
 
 /// The most entries done a log keeps.
 ///
@@ -63,9 +63,9 @@ const FIELD_MARK_BASE_BYTES: u64 = 48;
 ///
 /// The last entry done keeps each component its sets changed, whole, so a refused append rolls
 /// its edit back exactly. It lets the components go once another entry is done or it's undone.
-/// An append joins only an entry applied, appended to or redone just before, with no log's step
-/// and no tick begun since (`ops.late_append`). So its roll back never takes back what later ticks
-/// did.
+/// An append joins only an entry applied or appended to just before, with no log's step and no tick
+/// begun since (`ops.late_append`). So its roll back never takes back what later ticks did, nor
+/// what a redo found otherwise than its edit had.
 ///
 /// Each log is an author's. The world marks each field an edit sets (a set, revert or reparent, or
 /// what gives or takes an instance's link) with the log whose set it holds, and when. It marks each exclusive field the edit makes false
@@ -144,8 +144,9 @@ struct Entry {
     /// The world's step ([`World::author_step`]) as it was applied, or last appended to, undone or
     /// redone.
     since: u64,
-    /// The world's ticks begun ([`World::ticks_begun`]) at the same time as `since`.
-    ticks: u64,
+    /// The world's ticks begun ([`World::ticks_begun`]) at the same time as `since`. `None` once
+    /// undone, or kept over a restart.
+    ticks: Option<u64>,
     /// Each field it set, in applied order, with the mark the field had before. Its undo puts that
     /// mark back.
     fields: Vec<(Field, Option<Mark>)>,
@@ -156,7 +157,7 @@ struct Entry {
 impl Entry {
     /// Whether an append may join it, as the last done: no log's step and no tick begun since.
     fn joins(&self, world: &World) -> bool {
-        self.since == world.author_steps() && self.ticks == world.ticks_begun()
+        self.since == world.author_steps() && self.ticks == Some(world.ticks_begun())
     }
 
     /// Takes a gesture's next set `operation`, whose inverse is `later`, into this entry of its sets.
@@ -441,7 +442,7 @@ impl Log {
                 of,
                 scenes: world.scene_changes(),
                 since,
-                ticks: world.ticks_begun(),
+                ticks: Some(world.ticks_begun()),
                 fields,
                 bytes: 0,
             },
@@ -459,8 +460,8 @@ impl Log {
     /// applied and logged. With nothing applied and not undone, the operations apply as an edit
     /// of their own.
     ///
-    /// The edit must be the last thing done to the world: applied, appended to or redone, with no
-    /// log's step and no tick begun since. Otherwise the append is refused (`ops.late_append`), changing
+    /// The edit must be the last thing done to the world: applied or appended to, with no log's step
+    /// and no tick begun since. Otherwise the append is refused (`ops.late_append`), changing
     /// nothing, because its roll back would take back what came between.
     ///
     /// Fails like [`apply_all`](Self::apply_all).
@@ -508,16 +509,24 @@ impl Log {
 
     /// Rolls back `last`, the last entry done, taken off the log, and gives back what it replaced.
     ///
-    /// If the world refuses, `last` is done again.
+    /// If the world refuses, `last` stays done. Either way no gesture goes on.
     fn roll_back(&mut self, world: &mut World, mut last: Entry) {
+        self.open = false;
         let order: Vec<usize> = (0..last.inverses.len()).rev().collect();
-        match turn(world, &mut last.inverses, &order, World::roll_back) {
+        match turn(
+            world,
+            &mut last.inverses,
+            &order,
+            World::roll_back,
+            |_, _| None,
+        ) {
             Ok(()) => {
                 unmark(world, &last.fields);
                 release(world, last);
                 self.undone.append(&mut self.replaced);
             }
-            Err((i, refused)) => {
+            Err(Refusal::Theirs(..)) => unreachable!("a roll back asks nothing of other logs"),
+            Err(Refusal::Inverse(i, refused)) => {
                 let operation = &last.operations[last.of[i]];
                 warn!(
                     code = codes::OPS_KEPT.as_str(),
@@ -797,8 +806,8 @@ impl Log {
 
     /// Undoes or redoes the last entry: an undo's inverses last first, a redo's first first.
     ///
-    /// Each inverse turns into its own reverse, so a [`turn`] refused partway rolls back those
-    /// done. Unless `force`d, it's refused where another log set what it changes since.
+    /// Each inverse turns into its own reverse, or none does ([`turn`]). Unless `force`d, it's
+    /// refused where another log set what it changes since.
     fn step(&mut self, world: &mut World, step: Step, force: bool) -> Result<bool> {
         self.open = false;
         self.changed.clear();
@@ -837,51 +846,46 @@ impl Log {
             Step::Undo => (0..entry.inverses.len()).rev().collect(),
             Step::Redo => (0..entry.inverses.len()).collect(),
         };
-        if let Err((i, error)) = turn(world, &mut entry.inverses, &order, World::undo) {
-            let operation = &entry.operations[entry.of[i]];
-            let message = format!("can't {doing} {operation}: {error}");
-            warn!(
-                code = codes::OPS_DROPPED.as_str(),
-                refused = error.code().as_str(),
-                entity = operation.entity().map(display),
-                operation = %operation,
-                "{message}; dropped its edit from the log"
-            );
-            release(world, entry);
-            self.let_go_replaced(world);
-            return Err(error.with_message(message));
-        }
-        // The exclusive fields it made false on other entities, like a camera made primary again
-        // takes another's `primary`. They're refused like the fields it sets, the world as before.
-        let again: Vec<Field> = entry
-            .inverses
-            .iter()
-            .flat_map(Inverse::excluded_again)
-            .collect();
         let (log, since) = (self.id, entry.since);
-        let theirs = |world: &World, field| world.set_since(log, since, &Reach::Field(field));
-        if !force && let Some((field, mark)) = again.iter().find_map(|field| theirs(world, field)) {
-            for &i in order.iter().rev() {
-                let back = world.take_back(&mut entry.inverses[i]);
-                back.expect("an inverse just turned rolls back");
-            }
-            if let Step::Redo = step {
-                entry.inverses.iter_mut().for_each(Inverse::settle);
-            }
-            let error = overwrites(world, doing, &entry.operations[0], &field, mark);
-            match step {
-                Step::Undo => {
-                    self.done_bytes = self.done_bytes.saturating_add(entry.bytes);
-                    self.done.push_back(entry);
+        let set_since =
+            |world: &World, field: &Field| world.set_since(log, since, &Reach::Field(field));
+        let theirs = |world: &World, field: &Field| match force {
+            true => None,
+            false => set_since(world, field),
+        };
+        match turn(world, &mut entry.inverses, &order, World::undo, theirs) {
+            Ok(()) => {}
+            Err(Refusal::Theirs(field, mark)) => {
+                let error = overwrites(world, doing, &entry.operations[0], &field, mark);
+                match step {
+                    Step::Undo => {
+                        self.done_bytes = self.done_bytes.saturating_add(entry.bytes);
+                        self.done.push_back(entry);
+                    }
+                    Step::Redo => self.undone.push(entry),
                 }
-                Step::Redo => self.undone.push(entry),
+                return Err(error);
             }
-            return Err(error);
+            Err(Refusal::Inverse(i, error)) => {
+                let operation = &entry.operations[entry.of[i]];
+                let message = format!("can't {doing} {operation}: {error}");
+                warn!(
+                    code = codes::OPS_DROPPED.as_str(),
+                    refused = error.code().as_str(),
+                    entity = operation.entity().map(display),
+                    operation = %operation,
+                    "{message}; dropped its edit from the log"
+                );
+                release(world, entry);
+                self.let_go_replaced(world);
+                return Err(error.with_message(message));
+            }
         }
         // Exclusive fields forced over another log's set hold this step's mark, like its own
         // fields do.
-        let forced: Vec<&Field> = (again.iter())
-            .filter(|field| force && theirs(world, field).is_some())
+        let again = entry.inverses.iter().flat_map(Inverse::excluded_again);
+        let forced: Vec<Field> = again
+            .filter(|field| force && set_since(world, field).is_some())
             .collect();
         for operation in &entry.operations {
             let entity = operation.entity().map(display);
@@ -928,11 +932,11 @@ impl Log {
         if !forced.is_empty() {
             self.name_in(world);
         }
-        for field in forced {
+        for field in &forced {
             world.mark(field, mark);
         }
         entry.since = at;
-        entry.ticks = world.ticks_begun();
+        entry.ticks = None;
         match step {
             // Nothing rolls back an entry undone: a redo applies it afresh.
             Step::Undo => {
@@ -1019,27 +1023,60 @@ impl Log {
     }
 }
 
-/// Applies `inverses` in `order` through `apply` ([`World::undo`] or [`World::roll_back`]).
+/// Why [`turn`] changed nothing.
+enum Refusal {
+    /// The inverse at this index was refused.
+    Inverse(usize, Error),
+    /// It would make an exclusive field false on another entity, where another log set it since.
+    Theirs(Field, Mark),
+}
+
+/// Applies `inverses` in `order` through `apply` ([`World::undo`] or [`World::roll_back`]), which
+/// leaves each one's reverse in its place.
 ///
-/// `apply` leaves each inverse's reverse in its place. Refused partway, `turn` rolls back those
-/// applied, last first, leaving the world exactly as it was. It then fails with the refused index
-/// and why.
+/// `theirs` gives a field's mark where another log set it since. A refusal changes neither the
+/// world nor `inverses`.
+///
+/// - Sets of ordinary fields apply in place, because each is taken back exactly.
+/// - So does an inverse alone, because its own refusal comes before it changes anything. Not where
+///   `theirs` may refuse it once it has applied.
+/// - The rest apply to a staged copy of the world, like an edit's operations ([`Batch`]). Code, other
+///   authors and prefabs' files may have changed the world since the edit. So their reverses could
+///   be refused, or leave the world otherwise than it was.
 fn turn(
     world: &mut World,
-    inverses: &mut [Inverse],
+    inverses: &mut Vec<Inverse>,
     order: &[usize],
     apply: fn(&mut World, &mut Inverse) -> Result<()>,
-) -> std::result::Result<(), (usize, Error)> {
-    for (n, &i) in order.iter().enumerate() {
-        if let Err(error) = apply(world, &mut inverses[i]) {
-            for &back in order[..n].iter().rev() {
-                world
-                    .roll_back(&mut inverses[back])
-                    .expect("an inverse just applied rolls back");
+    theirs: impl Fn(&World, &Field) -> Option<(Field, Mark)>,
+) -> std::result::Result<(), Refusal> {
+    let alone =
+        || inverses.len() == 1 && !world.true_fields().any(|of| theirs(world, &of).is_some());
+    let ordinary = |inverse: &Inverse| inverse.set().is_some_and(|set| ordinary_set(world, set));
+    if inverses.iter().all(ordinary) || alone() {
+        for (n, &i) in order.iter().enumerate() {
+            if let Err(error) = apply(world, &mut inverses[i]) {
+                for &back in order[..n].iter().rev() {
+                    world
+                        .roll_back(&mut inverses[back])
+                        .expect("a set just applied rolls back");
+                }
+                return Err(Refusal::Inverse(i, error));
             }
-            return Err((i, error));
         }
+        return Ok(());
     }
+    let mut staged = world.stage_edit();
+    let mut turned: Vec<Inverse> = inverses.iter().map(Inverse::copied).collect();
+    for &i in order {
+        apply(&mut staged, &mut turned[i]).map_err(|error| Refusal::Inverse(i, error))?;
+    }
+    let mut again = turned.iter().flat_map(Inverse::excluded_again);
+    if let Some((field, mark)) = again.find_map(|field| theirs(&staged, &field)) {
+        return Err(Refusal::Theirs(field, mark));
+    }
+    world.publish_edit(staged);
+    *inverses = turned;
     Ok(())
 }
 
@@ -2028,6 +2065,18 @@ pub(super) mod tests {
         assert_eq!(x.world.entity(made), Some(handle));
         assert!(log.redo(&mut x.world).expect("the set redone"));
         assert!(same_snapshots(&sorted(&x.world), &after));
+        // A gesture given back goes on no more: a set is an edit of its own, which replaces redos.
+        log.amend(&mut x.world, count(f, 5)).expect("set");
+        log.seal();
+        log.amend(&mut x.world, count(f, 6)).expect("set");
+        assert!(log.undo(&mut x.world).expect("undone"));
+        log.amend(&mut x.world, count(f, 7)).expect("set");
+        let refused = log.append(&mut x.world, vec![count(f, 101)]);
+        refused.expect_err("above its max");
+        let edits = log.edits().len();
+        assert_eq!(log.undone().len(), 1);
+        log.amend(&mut x.world, count(f, 8)).expect("set");
+        assert_eq!((log.edits().len(), log.undone().len()), (edits + 1, 0));
         // The log's next step lets them go, whichever it is, and so does a late append.
         type Step = fn(&mut Log, &mut World, EntityId);
         let steps: [Step; 5] = [
@@ -2835,6 +2884,22 @@ pub(super) mod tests {
         assert_eq!(lit(&world, lamps), [true, true, false]);
         assert_eq!(code(ours.redo(&mut world)), Ok(true));
         assert_eq!(lit(&world, lamps), [false, true, false]);
+    }
+
+    /// An undo refused partway leaves a lamp lit that its edit put out and code lit again.
+    #[test]
+    fn an_undo_refused_partway_leaves_a_lamp_lit_that_code_lit_again() {
+        let (mut world, lamps, bare) = lamps();
+        let [_, b, c] = lamps.map(|lamp| world.id(lamp).expect("alive"));
+        world.set_parent(lamps[1], Some(bare)).expect("no cycle");
+        let mut log = Log::default();
+        let edit = vec![Operation::Delete { entity: b }, light(c, true)];
+        log.apply_all(&mut world, edit).expect("lit");
+        world.insert(lamps[0], lamp(true)).expect("alive");
+        world.despawn(bare).expect("alive");
+        let before = world.dump();
+        assert_eq!(code(log.undo(&mut world)), Err(codes::ECS_NO_ENTITY));
+        assert_eq!(world.dump(), before);
     }
 
     /// A delete undone that brings back a lit lamp is refused where it would put out one another

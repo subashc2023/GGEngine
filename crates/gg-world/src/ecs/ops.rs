@@ -253,6 +253,18 @@ impl Operation {
             | Self::Revert { entity, .. } => Some(*entity),
         }
     }
+
+    /// `error` as its refusal, which names it.
+    fn refused(&self, error: Error) -> Error {
+        // A duplicate is about the entity it copies, not its copies, which aren't yet.
+        let subject = match self {
+            Self::Duplicate { entity, .. } => Some(*entity),
+            _ => self.entity(),
+        };
+        let message = format!("can't {self}: {error}");
+        let about = subject.map_or_else(About::default, |id| About::default().entity(id.get()));
+        crate::about_too(error.with_message(message), about)
+    }
 }
 
 /// The operation in words, as menus and diagnostics name it, without its values: `set
@@ -312,18 +324,15 @@ pub struct Inverse {
     /// Where applying it makes another entity's field true, an entity made true since is made false
     /// ([`World::exclude_again`]).
     trues: Vec<(ComponentId, EntityId)>,
-    /// What the last [`World::undo`] of it changed beyond `undo`, until settled.
-    /// [`take_back`](World::take_back) reverses that too.
+    /// What the last [`World::undo`] of it did beyond `undo`, until settled.
     turned: Option<Turned>,
     /// How what it gives back differs from what was taken, because a restart since matched that
     /// to types and assets that had changed.
     changed: Vec<String>,
 }
 
-/// What [`World::undo`] changes in an inverse beyond its `undo`.
+/// What [`World::undo`] did beyond applying an inverse's `undo`.
 struct Turned {
-    /// The inverse's `trues` before.
-    trues: Vec<(ComponentId, EntityId)>,
     /// Whether it wrapped the reverse in exclusive fields it made false
     /// ([`World::exclude_again`]).
     wrapped: bool,
@@ -584,6 +593,16 @@ impl World {
         trues
     }
 
+    /// The exclusive fields that are true, which an undo may make false on other entities than its
+    /// own ([`exclude_again`](Self::exclude_again)).
+    pub(super) fn true_fields(&self) -> impl Iterator<Item = Field> {
+        self.true_ids().into_iter().map(|(id, entity)| Field {
+            entity,
+            component: self.components.name(id).to_owned().into(),
+            path: (self.components.exclusive(id).expect("an exclusive field")).to_owned(),
+        })
+    }
+
     /// [`exclusive_trues`](Self::exclusive_trues) by ID, in order.
     fn true_ids(&self) -> Vec<(ComponentId, EntityId)> {
         let trues = self.exclusive_trues().into_iter();
@@ -764,9 +783,8 @@ impl World {
         let before = self.exclusive_trues();
         self.revert(&mut inverse.undo, false)?;
         let wrapped = self.exclude_again(&before, &inverse.trues, &mut inverse.undo);
-        let trues = mem::replace(&mut inverse.trues, self.true_ids());
+        inverse.trues = self.true_ids();
         inverse.turned = Some(Turned {
-            trues,
             wrapped,
             changed: mem::take(&mut inverse.changed),
         });
@@ -775,41 +793,16 @@ impl World {
 
     /// Like [`undo`](Self::undo), but puts a set's kept component back whole and unchecked.
     ///
-    /// It is for an operation applied, undone or redone just before, with only later ones rolled
-    /// back since. It restores exactly what was there, even what a set refuses (a rotation no
-    /// longer a unit). It is refused only where the world has changed since. A
-    /// settled set inverse sets its field back, checked, like `undo`.
+    /// It is for an operation applied just before, or a set undone or redone just before, with only
+    /// later ones rolled back since. It restores exactly what was there, even what a set refuses (a
+    /// rotation no longer a unit) and what no tool may do (taking away what a prefab gives, where
+    /// code had). It is refused only where the world has changed since. A settled set inverse sets
+    /// its field back, checked, like `undo`.
     pub(crate) fn roll_back(&mut self, inverse: &mut Inverse) -> Result<()> {
         let _zone = gg_core::zone!();
         self.check_world(inverse)?;
         self.revert(&mut inverse.undo, true)?;
         inverse.trues = self.true_ids();
-        Ok(())
-    }
-
-    /// [Rolls back](Self::roll_back) the [`undo`](Self::undo) of `inverse` just done, and what
-    /// that undo changed beyond it.
-    ///
-    /// It is for an undo or redo refused after it turned. The exclusive fields the undo made false
-    /// ([`exclude_again`](Self::exclude_again)) are true again, and `inverse` is as before.
-    /// Refused like `roll_back`.
-    pub(super) fn take_back(&mut self, inverse: &mut Inverse) -> Result<()> {
-        self.roll_back(inverse)?;
-        let turned = inverse.turned.take().expect("an undo just turned it");
-        let Turned {
-            trues,
-            wrapped,
-            changed,
-        } = turned;
-        if wrapped {
-            let Undo::Exclusive { undo, .. } =
-                mem::replace(&mut inverse.undo, Undo::Uncreate(Vec::new()))
-            else {
-                unreachable!("the undo wrapped it");
-            };
-            inverse.undo = *undo;
-        }
-        (inverse.trues, inverse.changed) = (trues, changed);
         Ok(())
     }
 
@@ -879,7 +872,7 @@ impl World {
             // leaves the world and `nodes` untouched.
             self.revert_inner(inner, exact, false)?;
             // Vacate current ModelNode subtrees into `nodes` for redo (or for `let_go_taken` when
-            // `roll_back` callers immediately `release` the inverse; `take_back` keeps them).
+            // `roll_back` callers immediately `release` the inverse).
             let aside = self.set_aside(root, &leaving, stayed, Change::Model);
             let replaced = self.vacate_model_nodes(root);
             let to_restore = mem::replace(nodes, replaced);
@@ -942,6 +935,11 @@ impl World {
                 }
                 Undo::Apply(Operation::Unlink { entity: *entity })
             }
+            Undo::Apply(operation)
+            | Undo::TakeOut {
+                reparent: operation,
+                ..
+            } if exact => self.applied_unasked(operation, fit_models)?,
             Undo::Apply(operation) => self.applied_inner(operation, fit_models)?,
             Undo::TakeOut { reparent, root } => {
                 self.applied_out_of(reparent, Some(*root), fit_models)?
@@ -1472,16 +1470,7 @@ impl World {
         out_of: Option<EntityId>,
         fit_models: bool,
     ) -> Result<Undo> {
-        // A duplicate is about the entity it copies, not its copies, which aren't yet.
-        let subject = match operation {
-            Operation::Duplicate { entity, .. } => Some(*entity),
-            _ => operation.entity(),
-        };
-        let refused = |error: Error| {
-            let message = format!("can't {operation}: {error}");
-            let about = subject.map_or_else(About::default, |id| About::default().entity(id.get()));
-            crate::about_too(error.with_message(message), about)
-        };
+        let refused = |error: Error| operation.refused(error);
         // A model's nodes belong to the model. They change with their root and take no children.
         let touched = match operation {
             Operation::Create { parent, .. } => [*parent, None],
@@ -1505,6 +1494,12 @@ impl World {
         }
         // Tools change an instance's prefab's entities and components, but never take them away.
         self.prefabs_kept(operation, out_of).map_err(refused)?;
+        self.applied_unasked(operation, fit_models)
+    }
+
+    /// Applies `operation` without asking whether a tool may change what a model or a prefab gives.
+    fn applied_unasked(&mut self, operation: &Operation, fit_models: bool) -> Result<Undo> {
+        let refused = |error: Error| operation.refused(error);
         let linked = self.component::<PrefabRoot>();
         let link_name = linked.map(|id| self.components.name(id).to_owned());
         let links = |name: &str| link_name.as_deref() == Some(name);
@@ -1722,7 +1717,8 @@ impl World {
                         "it has no `PrefabRoot`: it's no instance's root",
                     )));
                 };
-                // A prefab that doesn't load now links nothing again.
+                // A prefab that doesn't load says nothing of its entities. Then the undo needs each
+                // as the prefab gives it, once it loads.
                 let instance = self.instance(handle, &mut Expanding::default());
                 let instance = instance.ok().flatten();
                 Undo::Link {
@@ -3008,6 +3004,14 @@ impl Inverse {
         fields
     }
 
+    /// The set that applying it makes, if it does nothing else.
+    pub(super) fn set(&self) -> Option<&Operation> {
+        match &self.undo {
+            Undo::Set { set, .. } => Some(set),
+            _ => None,
+        }
+    }
+
     /// The field that `operation`, which it reverses, sets, if it sets one.
     ///
     /// A set of one of a rotation's angles sets all of the rotation, as its undo may.
@@ -3152,11 +3156,10 @@ impl Inverse {
         settle(&mut self.undo);
     }
 
-    /// A copy for a log copy, still this world's.
+    /// A copy for a log copy, or for a step staged on a copy of the world, still this world's.
     ///
     /// It keeps what this keeps. Once [rebound](Self::rebind) to a world copy taken meanwhile, it
     /// undoes there like this undoes here.
-    #[cfg(any(feature = "dev", test))]
     pub(super) fn copied(&self) -> Inverse {
         fn copied(undo: &Undo) -> Undo {
             match undo {
@@ -3274,7 +3277,6 @@ impl Inverse {
             undo: copied(&self.undo),
             trues: self.trues.clone(),
             turned: self.turned.as_ref().map(|turned| Turned {
-                trues: turned.trues.clone(),
                 wrapped: turned.wrapped,
                 changed: turned.changed.clone(),
             }),
@@ -3457,14 +3459,10 @@ pub(super) fn inverse_bytes(inverse: &Inverse, world: &World) -> u64 {
         }
     }
     let trues = (inverse.trues.len() as u64).saturating_mul(ID_PAIR_BYTES);
-    let turned = inverse.turned.as_ref().map_or(0, |turned| {
-        (turned.trues.len() as u64).saturating_mul(ID_PAIR_BYTES)
-    });
     let changed = (inverse.changed.iter()).fold(0u64, |sum, text| sum + text.len() as u64);
     INVERSE_BASE_BYTES
         .saturating_add(changed)
         .saturating_add(trues)
-        .saturating_add(turned)
         .saturating_add(undo_bytes(&inverse.undo, world))
 }
 
