@@ -10,6 +10,8 @@ use gg_renderer::{Texels, Texture};
 use tracing::{info, warn};
 
 use super::Context;
+#[cfg(feature = "dev")]
+use super::RefusedPrefab;
 #[cfg(doc)]
 use crate::World;
 use crate::assets;
@@ -37,7 +39,8 @@ impl Context {
     /// It sends the reload thread the shaders added since. It puts each asset the thread read
     /// again in place of the one loaded, under the same handle
     /// ([`reload_texture`](Self::reload_texture), [`reload_model`](Self::reload_model),
-    /// [`reload_font`](Self::reload_font)).
+    /// [`reload_font`](Self::reload_font)). First it reloads the refused prefabs due again
+    /// ([`offer_refused_again`](Self::offer_refused_again)).
     ///
     /// - The next frame handed off draws a reloaded texture, model or font.
     /// - A sound's next play plays the new sound (`Sound reloaded`).
@@ -48,6 +51,12 @@ impl Context {
     /// rereads are all in place ([`assets_looked`](Self::assets_looked)).
     #[cfg(feature = "dev")]
     pub(crate) fn take_reloaded(&mut self, recorded: bool) {
+        let refused = std::mem::take(&mut self.dev.refused_prefabs).into_iter();
+        let (due, refused): (Vec<_>, Vec<_>) = refused.partition(|refused| refused.again);
+        self.dev.refused_prefabs = refused;
+        for due in due {
+            self.reload_prefab(due.prefab, &due.path, due.text, recorded);
+        }
         let Some(hot_reload) = &mut self.dev.hot_reload else {
             return;
         };
@@ -348,7 +357,9 @@ impl Context {
     ///   what it held, warning `asset.prefab_changed`.
     /// - What the text names is loaded first.
     /// - Text that doesn't load into the world (an unknown type, a prefab that links it) warns
-    ///   with its error's code. The prefab and its instances stay as they were.
+    ///   with its error's code. The prefab and its instances stay as they were. The text is kept
+    ///   for once the database gains an asset it names
+    ///   ([`offer_refused_again`](Self::offer_refused_again)).
     #[cfg(feature = "dev")]
     pub(crate) fn reload_prefab(
         &mut self,
@@ -367,6 +378,8 @@ impl Context {
             );
             return;
         }
+        let refused = &mut self.dev.refused_prefabs;
+        refused.retain(|refused| refused.prefab != prefab);
         if self
             .project
             .assets
@@ -400,6 +413,12 @@ impl Context {
                     prefab = &*named,
                     "{error:#}; the prefab and its instances stay as they were"
                 );
+                self.dev.refused_prefabs.push(RefusedPrefab {
+                    prefab,
+                    path: path.to_owned(),
+                    text: text.to_string(),
+                    again: false,
+                });
                 return;
             }
         };

@@ -1241,6 +1241,7 @@ fn snapshot_file(cx: &Context) -> Vec<u8> {
     let playback = snapshot::Playback {
         history: history.as_ref(),
         kept: &kept,
+        edited_cached: &edited.cached,
         ..snapshot::Playback::default()
     };
     snapshot::write_paused(&of, &run, playback, "Tested", &[], 3).expect("written")
@@ -1277,6 +1278,64 @@ fn a_restart_keeps_the_scenes_edited_in_play() {
     let saved = load_transforms(&text);
     assert_eq!(x(&saved, level), 5.0);
     assert!(saved.entity(made).is_some());
+}
+
+/// Scene files saved long before a restart, which its snapshot doesn't hold, apply after it: one
+/// saved since the snapshot, and the open scene's, refused for a type the build lacked while the
+/// copy played another scene.
+#[test]
+fn files_saved_before_a_restart_apply_after_it() {
+    use std::time::Instant;
+
+    let dir = Scratch::new("scene-files-saved-before-restart");
+    let (mut cx, mut stack, main, [first]) = playing_levels(&dir, ["first"]);
+    let [main_file, first_file] = ["main", "first"].map(|name| {
+        let path = dir.0.join(format!("scenes/{name}.ron"));
+        (path.clone(), fs::read_to_string(path).expect("read"))
+    });
+    change(&mut cx, "scenes/first.ron");
+    let typed = "Engine: (power: 1.0, gears: 2), Transform:";
+    let typed = main_file.1.replace("Transform:", typed);
+    save(&main_file.0, &typed, 2);
+    look_now(&mut cx, &mut stack);
+    let refused = cx.dev.reload.as_ref().expect("a refusal");
+    assert_eq!(refused.error.as_deref(), Some("reflect.unknown_type"));
+    let file = snapshot_file(&cx);
+    let mut world = load_transforms(&first_file.1);
+    let entity = world.entity(first).expect("alive");
+    world
+        .get_mut::<Transform>(entity)
+        .expect("placed")
+        .translation
+        .x = 4.0;
+    let moved = world.save_scene(&[entity]).expect("saved");
+    for (path, text) in [(&main_file.0, &typed), (&first_file.0, &moved)] {
+        fs::write(path, text).expect("written");
+        let file = File::options().write(true).open(path).expect("opened");
+        let long_ago = SystemTime::now() - Duration::from_secs(60);
+        file.set_modified(long_ago).expect("stamped");
+    }
+
+    let file = Snapshot::parse(file, "kept".to_owned(), "Tested").expect("read");
+    let mut cx = Context::seeded(6).project(&dir.0).expect("the project");
+    let types = cx.world_mut().register::<builds::was::Engine>();
+    types.expect("registered");
+    cx.start_assets(true, false);
+    let mut stack = Stack::default();
+    stack.restore(&mut cx, &file, true).expect("restored");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        cx.take_reloaded(false);
+        sync_watch(&mut cx, &mut stack);
+        let edited = held(&cx);
+        let entity = edited.entity(main).expect("alive");
+        let typed = edited.get::<builds::was::Engine>(entity).is_some();
+        if typed && x(cx.world(), first) == 4.0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "typed: {typed}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Two authors undo deletions in a scene edited in play after a restart, as the copy plays and once
@@ -2202,6 +2261,69 @@ fn check_holds(cx: &Context, scene: &str) {
     assert_eq!(cx.world().dump(), read.dump());
 }
 
+/// A prefab that only the world as edited has loaded, for the open scene's file saved as the copy
+/// plays another scene, loads for the scene the copy plays too.
+#[test]
+fn a_prefab_loaded_for_the_world_as_edited_alone_loads_in_the_copy_next() {
+    let dir = Scratch::new("scene-files-prefab-edited-first");
+    let (mut cx, mut stack, _, _) = playing_levels(&dir, ["first"]);
+    change(&mut cx, "scenes/first.ron");
+    let lamp = prefab(&[(0xa1, None), (0xb2, Some(0xa1))]);
+    save(&dir.0.join("a.prefab"), &lamp, 0);
+    let scene = lamp_scene("a.prefab", "");
+    save(&dir.0.join("scenes/main.ron"), &scene, 2);
+    look_now(&mut cx, &mut stack);
+    let missing = cx.world().scene_assets(&scene).expect("reads");
+    assert!(missing.is_empty(), "the copy would load it without end");
+    save(&dir.0.join("scenes/first.ron"), &scene, 2);
+    look_now(&mut cx, &mut stack);
+    check_holds(&cx, &scene);
+    stack.stop(&mut cx);
+    check_holds(&cx, &scene);
+}
+
+/// Files saved with an asset that the database doesn't know yet, as a pull brings them, apply once
+/// a scan finds the asset: a prefab's file, and a scene's in the copy and the world as edited.
+#[test]
+fn a_file_naming_an_asset_by_id_before_a_scan_finds_it_applies_after() {
+    let of_a = "\"0000000000000030\": (PrefabRoot: (\"a.prefab\"), Transform: ()),\n";
+    let scene = lamp_scene("b.prefab", of_a);
+    let (dir, path, mut cx, mut stack) = lamps("named-before-a-scan", &scene);
+    stack.play(&mut cx, 0);
+    let id = "00000000000000ff";
+    let meta = gg_api::asset::Meta::new(id.parse().expect("an ID")).text();
+    let lamp = prefab(&[(0xa1, None), (0xb2, Some(0xa1))]);
+    save(&dir.0.join("new.prefab"), &lamp, 0);
+    fs::write(dir.0.join("new.prefab.meta"), meta).expect("written");
+
+    let root = EntityId::new(0x30).and_then(|id| cx.world().entity(id));
+    let link = cx.world().get::<crate::PrefabRoot>(root.expect("alive"));
+    let a = link.expect("linked").0;
+    let grown = format!(
+        "(entities: {{\n\"00000000000000a1\": (Transform: ()),\n\"00000000000000b7\": (Parent: \
+         (\"00000000000000a1\"), PrefabRoot: (\"{id}\"), Transform: ()),\n}})\n"
+    );
+    cx.reload_prefab(a, &dir.0.join("a.prefab"), grown, false);
+    let grew = |world: &World| world.entity(part(0x30, 0xb7)).is_some();
+    let scene = lamp_scene(id, of_a);
+    save(&path, &scene, 2);
+    look_now(&mut cx, &mut stack);
+    let refused = cx.dev.reload.as_ref().expect("a refusal");
+    assert_eq!(refused.error.as_deref(), Some("asset.no_prefab"));
+    assert!(!grew(cx.world()));
+
+    cx.scan_assets(true);
+    cx.take_reloaded(false);
+    sync_watch(&mut cx, &mut stack);
+    assert_eq!(cx.dev.reload.as_ref().expect("applied").error, None);
+    for world in [cx.world(), held(&cx)] {
+        assert!(grew(world));
+    }
+    check_holds(&cx, &scene);
+    stack.stop(&mut cx);
+    check_holds(&cx, &scene);
+}
+
 /// Unlinking an instance puts its entities into the open scene, which a save then writes.
 ///
 /// So does a redo of the unlink after a save, with an entity its prefab's file gave meanwhile.
@@ -3020,6 +3142,37 @@ fn a_world_s_save_writes_each_cell_s_file_as_its_entities_stand() {
     check_cell(&cell(3), &[(one, 35.0)]);
     assert!(!open_scene::unsaved(&mut cx, 0), "its file's");
     open_scene::save(&mut cx, None, false).expect("saved again");
+}
+
+/// A copy that plays far from the cells the world as edited holds, its own gone out, leaves their
+/// files' texts with that world across a restart. So a save writes them, and a cell's file saved
+/// applies there.
+#[test]
+fn a_restart_as_a_world_plays_keeps_the_texts_of_the_cells_edited() {
+    let dir = Scratch::new("open-scene-world-restart");
+    let scenes = world_project(&dir.0);
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    stack.attach(&mut cx).expect("loaded");
+    bring_cells_in(&mut cx);
+    apply(&mut cx, &mut stack, "agent", vec![set_x(id_of(1), 16.0)]);
+    stack.play(&mut cx, 0);
+    // No streaming source keeps the copy's cells in.
+    cx.stream_cells();
+    cx.confirm_scene();
+    assert!(xs(cx.world()).is_empty());
+    let file = snapshot_file(&cx);
+    let file = Snapshot::parse(file, "kept".to_owned(), "Tested").expect("read");
+    let mut cx = Context::seeded(6).project(&dir.0).expect("the project");
+    let mut stack = Stack::default();
+    stack.restore(&mut cx, &file, true).expect("restored");
+    assert_eq!(open_scene::unsaved_cells(&mut cx, 0).len(), 1);
+    open_scene::save(&mut cx, None, false).expect("saved");
+    let cell = |x: i32| scenes.join(format!("cells/{x}_0_0.ron"));
+    check_cell(&cell(1), &[(id_of(1).get(), 16.0)]);
+    save(&cell(0), &cells_scene(&[(id_of(0).get(), 7.0)]), 2);
+    look_now(&mut cx, &mut stack);
+    assert_eq!(x(held(&cx), id_of(0)), 7.0);
 }
 
 /// Made cells come in around the look's viewpoint while the run is stopped, and go out as they

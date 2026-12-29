@@ -1250,7 +1250,7 @@ impl Context {
     /// The world shares these assets, and so do the world as edited while a copy plays and the kept
     /// scenes. The context holds them, so a world that took the world's place doesn't lose them.
     /// They're copied only where a copy of the world shares them.
-    pub(super) fn add_assets<R>(&mut self, add: impl FnOnce(&mut Assets) -> R) -> R {
+    pub(crate) fn add_assets<R>(&mut self, add: impl FnOnce(&mut Assets) -> R) -> R {
         // The worlds let go of their shares for the change.
         self.world.share_assets(&Arc::default());
         #[cfg(feature = "dev")]
@@ -1262,6 +1262,15 @@ impl Context {
             kept.world.share_assets(&Arc::default());
         }
         let added = add(Arc::make_mut(&mut self.project.assets));
+        self.share_with_all();
+        added
+    }
+
+    /// Has every world the context holds share the assets.
+    ///
+    /// [`add_assets`](Self::add_assets) shares them only with the worlds in place as it runs, so
+    /// what sets a world aside calls this once it's back.
+    pub(super) fn share_with_all(&mut self) {
         self.world.share_assets(&self.project.assets);
         #[cfg(feature = "dev")]
         if let Some(edited) = &mut self.dev.edited {
@@ -1271,7 +1280,6 @@ impl Context {
         for kept in &mut self.dev.kept {
             kept.world.share_assets(&self.project.assets);
         }
-        added
     }
 
     /// Has the world share the assets again, if a layer put another world in its place (see

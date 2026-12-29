@@ -1069,7 +1069,11 @@ pub(crate) mod tests {
         let added = add(name, path, imported, owned.stores(), loader);
         let (nodes, made) = added.expect("a model");
         let assets = cx.world_mut().assets_mut();
-        (assets.add_model(name.into(), name.into(), nodes), made)
+        let model = assets.add_model(name.into(), name.into(), nodes);
+        // The context shares its assets with its world again, so it holds them all too.
+        let assets = assets.clone();
+        cx.add_assets(|held| *held = assets);
+        (model, made)
     }
 
     #[test]

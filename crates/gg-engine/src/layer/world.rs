@@ -785,6 +785,7 @@ impl Context {
         let done = tracing::dispatcher::with_default(&quiet, || f(self));
         self.trade(&mut edited);
         self.dev.edited = Some(edited);
+        self.share_with_all();
         Some(done)
     }
 

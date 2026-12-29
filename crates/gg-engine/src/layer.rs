@@ -974,6 +974,8 @@ pub(crate) struct Dev {
     ui_folders: Vec<folders::UiWatch>,
     sound_folders: Vec<folders::Added>,
     prefab_folders: Vec<folders::Added>,
+    /// The prefabs whose files hold a text that was refused, each once.
+    pub(crate) refused_prefabs: Vec<RefusedPrefab>,
     /// The world as edited, while a copy plays in its place ([`Stack::play`]).
     pub(crate) edited: Option<Edited>,
     /// The other scenes authors edited as a copy played them, in the order first edited.
@@ -1032,6 +1034,7 @@ impl Dev {
             ui_folders: Vec::new(),
             sound_folders: Vec::new(),
             prefab_folders: Vec::new(),
+            refused_prefabs: Vec::new(),
             edited: None,
             kept: Vec::new(),
             authored: crate::edits::Authored::default(),
@@ -1056,6 +1059,16 @@ impl Dev {
         self.counts.edits += 1;
         self.counts.authored += u64::from(authored);
     }
+}
+
+/// A prefab's text as its file holds it, which a reload refused.
+#[cfg(feature = "dev")]
+pub(crate) struct RefusedPrefab {
+    prefab: crate::Prefab,
+    path: PathBuf,
+    pub(crate) text: String,
+    /// Whether the next [`Context::take_reloaded`] reloads it again.
+    pub(crate) again: bool,
 }
 
 /// Where the simulation stands, copied from the stepper each frame.

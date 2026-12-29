@@ -85,7 +85,8 @@ pub(crate) struct SceneFile {
 #[cfg(feature = "dev")]
 #[derive(Clone, Debug)]
 struct FileDev {
-    /// When this file's text was loaded or written by the run.
+    /// When this file's text was loaded or written by the run, or the epoch for a text from a
+    /// snapshot, which the file may have changed since ([`restored`]).
     read_at: SystemTime,
     /// Pending text read from disk while a lockstep save waits for its tick or a save was refused;
     /// `None` while equal to `text`.
@@ -437,6 +438,9 @@ pub(crate) fn rooted(files: &[SceneFile], root: Option<&Path>, pin: bool) -> Vec
 /// Clears external paths when `enforce_root` is true (host, server, or `took` snapshots) while
 /// preserving external `file.path` values for local snapshots. When `pin` is true, each restored
 /// entry is pinned so cell eviction never replaces host or replay texts with local files.
+///
+/// A local snapshot's texts may be older than the files, so the watch reads each file again. The
+/// files of a world from another run aren't its own, so only their later saves apply.
 pub(crate) fn restored(
     files: &[SceneFile],
     root: Option<&Path>,
@@ -450,6 +454,14 @@ pub(crate) fn restored(
             file.path.clone()
         },
         pinned: file.pinned || pin,
+        #[cfg(feature = "dev")]
+        dev: FileDev {
+            read_at: match enforce_root {
+                true => file.dev.read_at,
+                false => SystemTime::UNIX_EPOCH,
+            },
+            read: None,
+        },
         ..file.clone()
     });
     restored.collect()
@@ -608,12 +620,12 @@ mod watch {
 
     use gg_core::{Error, Result};
 
-    use super::SceneFile;
+    use super::{SceneFile, SceneFiles};
     use crate::cells::WorldCellsInternal;
     use crate::codes;
     use crate::ecs::SceneEdit;
     use crate::edits::{Done, Edit};
-    use crate::layer::{Keeper, Stack};
+    use crate::layer::{Dev, Edited, Keeper, Stack};
     use crate::{Context, EntityId, World};
 
     impl Context {
@@ -648,6 +660,66 @@ mod watch {
                 self.dev.reload = None;
             }
         }
+
+        /// Offers again each scene file's and prefab's text refused for want of an asset whose name
+        /// `came` takes, at the next [`sync_watch`] and [`Context::take_reloaded`].
+        ///
+        /// A pull brings files with the assets they name, and the watch may read them before a scan
+        /// finds the assets. No later look offers a text again.
+        pub(crate) fn offer_refused_again(&mut self, came: impl Fn(&str) -> bool) {
+            let world = self.world();
+            let waits = |text: &str| {
+                let names = world.scene_assets(text);
+                names.is_ok_and(|names| names.iter().any(|asset| came(asset.name())))
+            };
+            let kept = self.dev.kept.iter().map(|kept| kept.file());
+            let files = watched(&self.scene.scenes, self.dev.edited.as_ref()).chain(kept);
+            let mut again: Vec<(String, Arc<str>)> = Vec::new();
+            for file in files {
+                if let Some(text) = &file.dev.read
+                    && !again.iter().any(|(author, _)| *author == file.author)
+                    && waits(text)
+                {
+                    again.push((file.author.clone(), Arc::clone(text)));
+                }
+            }
+            let prefabs = self.dev.refused_prefabs.iter();
+            let prefabs: Vec<bool> = prefabs.map(|refused| waits(&refused.text)).collect();
+            for (refused, again) in self.dev.refused_prefabs.iter_mut().zip(prefabs) {
+                refused.again |= again;
+            }
+            let scenes = &mut self.scene.scenes;
+            for file in held_mut(scenes, &mut self.dev) {
+                if again.iter().any(|(author, _)| *author == file.author) {
+                    file.dev.read = None;
+                }
+            }
+            let again = again.into_iter().map(|(author, text)| (author, Ok(text)));
+            scenes.dev.reloaded.extend(again);
+        }
+    }
+
+    /// Every scene file held: the context's, the world as edited's and the kept scenes'.
+    fn held_mut<'a>(
+        scenes: &'a mut SceneFiles,
+        dev: &'a mut Dev,
+    ) -> impl Iterator<Item = &'a mut SceneFile> {
+        let edited = dev.edited.iter_mut();
+        let edited = edited.flat_map(|held| held.scenes.iter_mut().chain(&mut held.cached));
+        let kept = dev.kept.iter_mut().map(|kept| kept.file_mut());
+        let files = scenes.files.iter_mut().chain(&mut scenes.cached);
+        files.chain(edited).chain(kept)
+    }
+
+    /// The scene files watched: the context's, then those that only the world as edited holds
+    /// while a copy plays, such as the files of cells gone out of the copy.
+    fn watched<'a>(
+        scenes: &'a SceneFiles,
+        edited: Option<&'a Edited>,
+    ) -> impl Iterator<Item = &'a SceneFile> {
+        let edited = edited.into_iter();
+        let edited = edited.flat_map(|held| held.scenes.iter().chain(&held.cached));
+        scenes.files.iter().chain(&scenes.cached).chain(edited)
     }
 
     /// Applies `.ron` scene and cells-folder reloads sent back by `gg-watch` and synchronizes the
@@ -688,10 +760,7 @@ mod watch {
             &cx.scene.scenes,
             cx.dev.hot_reload.as_mut().expect("checked"),
         );
-        let desired = scenes
-            .files
-            .iter()
-            .chain(&scenes.cached)
+        let desired = watched(scenes, cx.dev.edited.as_ref())
             .map(|file| (file.author.as_str(), file.path.as_path(), file.dev.read_at));
         hot_reload.sync_scenes(watch_gen, desired);
         let desired_cells = cells_watch.as_ref().map(|(folder, root, path)| {
@@ -721,10 +790,10 @@ mod watch {
                 && reload.error.as_deref() == Some(gg_world::codes::SCENE_FILE.as_str())
         });
         let scenes = &mut cx.scene.scenes;
-        // A kept scene may have refused a text that the cached file took, as before a rebuild.
-        let kept = cx.dev.kept.iter_mut().map(|kept| kept.file_mut());
+        // The world as edited or a kept scene may have refused a text that the cached file took,
+        // as before a rebuild.
         let mut changed = false;
-        for file in (scenes.files.iter_mut().chain(&mut scenes.cached)).chain(kept) {
+        for file in held_mut(scenes, &mut cx.dev) {
             if file.author == author
                 && (**file.last_read() != *text || (recovered && file.dev.read.is_some()))
             {
@@ -748,8 +817,8 @@ mod watch {
             return;
         }
         let scenes = &mut cx.scene.scenes;
-        let saves = &mut scenes.dev.reloaded;
-        for file in scenes.files.iter().chain(&scenes.cached) {
+        let mut saves = mem::take(&mut scenes.dev.reloaded);
+        for file in watched(scenes, cx.dev.edited.as_ref()) {
             if file.path.as_os_str().is_empty()
                 || saves.iter().any(|(author, _)| *author == file.author)
             {
@@ -760,6 +829,7 @@ mod watch {
                 .map_err(|error| error.code());
             saves.push((file.author.clone(), text));
         }
+        scenes.dev.reloaded = saves;
         sync_watch(cx, stack);
         if stack.refuses_stop().is_none() {
             cx.list_cells_again();
@@ -808,12 +878,10 @@ mod watch {
         if applied.is_ok() || authored {
             cx.dev.advance_edit(authored);
         }
-        let refused = applied.as_ref().err().or_else(|| {
-            held.as_ref()?
-                .as_ref()
-                .err()
-                .filter(|error| error.code() != codes::SCENE_NOT_WATCHED)
-        });
+        // A file may be only the copy's, or only the world's that keeps edits.
+        let held = held.as_ref().and_then(|held| held.as_ref().err());
+        let mut refusals = applied.as_ref().err().into_iter().chain(held);
+        let refused = refusals.find(|error| error.code() != codes::SCENE_NOT_WATCHED);
         cx.note_scene_reload(author, refused.map(Error::code));
         applied
     }
@@ -866,17 +934,8 @@ mod watch {
     /// refuses a save the copy `took`. A file the copy's layers loaded since `play` isn't that
     /// world's.
     fn pass_save(cx: &mut Context, author: &str, text: String, took: bool) -> Result<Done> {
-        let scenes = &cx.scene.scenes;
-        let mut files = scenes.files.iter().chain(&scenes.cached);
-        let read = files.find(|file| file.author == author);
-        let read = read.and_then(|file| file.dev.read.clone());
         let held = cx
             .in_edited(|cx| {
-                let scenes = &mut cx.scene.scenes;
-                let files = scenes.files.iter_mut().chain(&mut scenes.cached);
-                for file in files.filter(|file| file.author == author) {
-                    file.dev.read.clone_from(&read);
-                }
                 let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
                 apply_file(cx, edit, author, text)
             })

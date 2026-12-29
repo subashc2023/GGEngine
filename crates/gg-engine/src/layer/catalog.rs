@@ -22,6 +22,17 @@ use crate::hot_reload::HotReload;
 #[cfg(feature = "dev")]
 static CATALOG_CHANGES: AtomicU64 = AtomicU64::new(0);
 
+/// Whether `catalog`'s last scan found the file of the asset that text names `name`.
+///
+/// The name is the asset's ID or path, or its model's with `#` and its place for a model's image.
+#[cfg(feature = "dev")]
+fn finds(catalog: &Catalog, name: &str) -> bool {
+    let name = name.split_once('#').map_or(name, |(model, _)| model);
+    let id = name.parse().ok().filter(|_| assets::is_id(name));
+    let path = id.map_or(Some(name), |id| catalog.path(id));
+    path.is_some_and(|path| catalog.present(path))
+}
+
 impl Context {
     /// Scans the assets under the app's root ([`assets::scan`]) for the worlds to share.
     ///
@@ -55,7 +66,8 @@ impl Context {
     /// Has the worlds share `catalog`, a scan's database.
     ///
     /// The reload thread then follows each texture, model, font and prefab whose file moved since
-    /// ([`HotReload::follow`]).
+    /// ([`HotReload::follow`]). What was refused for want of an asset found since is offered again
+    /// ([`offer_refused_again`](Self::offer_refused_again)).
     #[cfg(feature = "dev")]
     fn set_catalog(&mut self, catalog: Catalog) {
         // Replays and joiners take their paths from the other run.
@@ -82,6 +94,10 @@ impl Context {
                 self.project.loaded.follow(assets, &moved, root);
             }
         }
+        // Let go of before `add_assets`, which copies the assets if they're shared.
+        let before = Arc::clone(&self.project.assets);
+        self.offer_refused_again(|name| finds(&catalog, name) && !finds(before.catalog(), name));
+        drop(before);
         self.add_assets(|assets| {
             if !moved.is_empty() {
                 assets.follow_paths(&moved, |line| crate::snapshot::repointed(line, &moved));

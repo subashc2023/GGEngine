@@ -50,6 +50,8 @@ pub(super) struct Taken {
     pub(super) history: Option<snapshot::History>,
     /// The scenes besides the open one that authors edited.
     pub(super) kept: Vec<crate::layer::KeptScene>,
+    /// The scene files' texts that a world as edited held aside keeps.
+    pub(super) edited_cached: Vec<SceneFile>,
     /// Each layer's commands queued for the world as edited's next tick, by its name, bottom up.
     pub(super) queued: Vec<(&'static str, Vec<crate::reflect::Value>)>,
     /// Whether the simulation was paused. If so, the restored run is paused too.
@@ -440,6 +442,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
         run,
         history,
         kept,
+        edited_cached,
         queued,
         paused,
         ticks,
@@ -469,6 +472,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
             queued: &queued,
             history: history.as_ref(),
             kept: &kept,
+            edited_cached: &edited_cached,
         };
         let written = snapshot::write_paused(&of, &run, playback, app, &layers, ticks);
         let written = written.and_then(|text| {

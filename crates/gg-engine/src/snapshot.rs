@@ -44,8 +44,9 @@
 //!   [`World::save_packed`] writes them, then a line break. The count lets a tool read the file
 //!   without reading the bytes;
 //! - `stopped` for a run the tool API stopped. For a run playing a copy of the world as edited
-//!   (held aside): `edited`, that world's ticks and hash, then its scene files, open scene and
-//!   world, written like the run's;
+//!   (held aside): `edited`, that world's ticks and hash, then its `cached` texts that the run's
+//!   lack or hold otherwise, such as those of cells the copy left, then its scene files, open scene
+//!   and world, written like the run's;
 //! - `queued` lines, one per layer, by its name. A line holds the commands the layer queued for the
 //!   next tick of the world as edited, as its `attach` does. Only a stopped run or one holding a
 //!   world as edited has them. The restored run's `play` gives them again;
@@ -208,6 +209,9 @@ pub(crate) struct Playback<'a> {
     pub(crate) history: Option<&'a History>,
     #[cfg(feature = "dev")]
     pub(crate) kept: &'a [crate::layer::KeptScene],
+    /// The scene files' texts the world as edited keeps ([`Edited`](crate::layer::Edited)).
+    #[cfg(feature = "dev")]
+    pub(crate) edited_cached: &'a [SceneFile],
 }
 
 /// Like [`write()`], with a paused simulation and queued commands.
@@ -321,15 +325,8 @@ pub(crate) fn write_paused(
         let name = name.and_then(|name| name.strip_prefix('/'));
         name.and_then(crate::cells::Cell::of_file).is_some()
     };
-    for scene in cached.iter().filter(|scene| !cell_file(scene)) {
-        if let Some(path) = scene.path.to_str() {
-            let strings = [path, &scene.author, &scene.text];
-            let strings = strings.map(|string| Value::String(string.to_owned()));
-            out.push_str("cached ");
-            crate::recording::text::write(&mut out, &Value::List(strings.into()), world);
-            out.push('\n');
-        }
-    }
+    let files = cached.iter().filter(|scene| !cell_file(scene));
+    write_files(&mut out, "cached ", files, world);
     write_scenes(&mut out, scenes, open, world);
     write_world(&mut file, &mut out, world, seen, sent)?;
     // Entities in queued commands are the world as edited's.
@@ -350,6 +347,12 @@ pub(crate) fn write_paused(
             ticks,
         } => {
             writeln!(out, "edited {ticks} {}", world.hash()).expect(written);
+            let texts: HashMap<&str, &str> = (cached.iter())
+                .map(|file| (file.author.as_str(), &*file.text))
+                .collect();
+            let files = playback.edited_cached.iter();
+            let own = files.filter(|file| texts.get(file.author.as_str()) != Some(&&*file.text));
+            write_files(&mut out, "cached ", own, world);
             write_scenes(&mut out, scenes, open, world);
             write_world(&mut file, &mut out, world, None, sent)?;
             edited = world;
@@ -394,6 +397,24 @@ fn write_world(
     Ok(())
 }
 
+/// Writes a line of `kind` per scene file of `files` with a Unicode path.
+fn write_files<'a>(
+    out: &mut String,
+    kind: &str,
+    files: impl IntoIterator<Item = &'a SceneFile>,
+    world: &World,
+) {
+    for file in files {
+        if let Some(path) = file.path.to_str() {
+            let strings = [path, &file.author, &file.text];
+            let strings = strings.map(|string| Value::String(string.to_owned()));
+            out.push_str(kind);
+            crate::recording::text::write(out, &Value::List(strings.into()), world);
+            out.push('\n');
+        }
+    }
+}
+
 /// Writes a `scene` line per scene file of `scenes`, then `open`'s `open` line.
 ///
 /// A scene file with a non-Unicode path is left out, and isn't watched after a restore. If the open
@@ -405,15 +426,7 @@ fn write_world(
 fn write_scenes(out: &mut String, scenes: &[SceneFile], open: &Open, world: &World) {
     use crate::recording::text;
 
-    for scene in scenes {
-        if let Some(path) = scene.path.to_str() {
-            let strings = [path, &scene.author, &scene.text];
-            let strings = strings.map(|string| Value::String(string.to_owned()));
-            out.push_str("scene ");
-            text::write(out, &Value::List(strings.into()), world);
-            out.push('\n');
-        }
-    }
+    write_files(out, "scene ", scenes, world);
     let left_out = (open.author.as_ref())
         .and_then(|author| scenes.iter().find(|scene| scene.author == *author))
         .filter(|scene| scene.path.to_str().is_none());
@@ -816,13 +829,15 @@ pub(crate) struct Snapshot {
 
 /// The world as edited that a snapshot holds.
 ///
-/// It holds the ticks, the hash, the scene files as last applied, the open scene (if any) and the
-/// line indexes.
+/// It holds the ticks, the hash, the texts kept for scene changes that the run's lack or hold
+/// otherwise, the scene files as last applied, the open scene (if any) and the line indexes.
 pub(crate) struct Held {
     #[cfg(feature = "dev")]
     pub(crate) ticks: u64,
     #[cfg(feature = "dev")]
     hash: WorldHash,
+    #[cfg(feature = "dev")]
+    pub(crate) cached: Vec<SceneFile>,
     #[cfg(feature = "dev")]
     pub(crate) scenes: Vec<SceneFile>,
     #[cfg(feature = "dev")]
@@ -1213,7 +1228,8 @@ impl Snapshot {
                     end + 1
                 ))
             })?;
-            let (scenes, open, first) = read_scenes(end + 1)?;
+            let (cached, first) = read_files(end + 1, "cached ")?;
+            let (scenes, open, first) = read_scenes(first)?;
             if let Some(at) = (first..last).find(|&at| tails(lines[at])) {
                 return Err(refused(format!(
                     "line {}: a snapshot holds one world as edited, or is stopped, but not both",
@@ -1226,6 +1242,7 @@ impl Snapshot {
                 held = Some(Held {
                     ticks,
                     hash,
+                    cached,
                     scenes,
                     open,
                     world,
@@ -1233,7 +1250,7 @@ impl Snapshot {
             }
             #[cfg(not(feature = "dev"))]
             {
-                let _ = (ticks, hash, scenes, open, world);
+                let _ = (ticks, hash, cached, scenes, open, world);
                 held = Some(Held {});
             }
         }
@@ -1701,8 +1718,7 @@ mod tests {
             Playback {
                 paused,
                 queued,
-                history: None,
-                kept: &[],
+                ..Playback::default()
             },
             app,
             layers,

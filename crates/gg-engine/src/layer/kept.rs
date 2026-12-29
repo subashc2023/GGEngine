@@ -236,6 +236,7 @@ impl Context {
         kept.trade(self);
         self.dev.edited = edited;
         self.dev.kept.insert(at, kept);
+        self.share_with_all();
         done
     }
 

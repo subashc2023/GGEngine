@@ -1224,12 +1224,12 @@ impl Stack {
                 // At their authors' paths for project scenes and snapshots from other runs; local
                 // snapshots keep external scene file paths.
                 let enforce_root = self.took_world || snapshot.took || snapshot.is_sent();
-                let scenes = scene_files::restored(
-                    &held.scenes,
-                    cx.project.root.as_deref(),
-                    false,
-                    enforce_root,
-                );
+                let root = cx.project.root.as_deref();
+                let scenes = scene_files::restored(&held.scenes, root, false, enforce_root);
+                let mut cached = cx.scene.scenes.cached.clone();
+                for file in scene_files::restored(&held.cached, root, false, enforce_root) {
+                    scene_files::cache(&mut cached, file);
+                }
                 let open =
                     (held.open.clone()).unwrap_or_else(|| scene_files::opened(start, &scenes));
                 let queued = self.queued_in(snapshot, &world);
@@ -1237,7 +1237,7 @@ impl Stack {
                     world,
                     ticks: held.ticks,
                     scenes,
-                    cached: cx.scene.scenes.cached.clone(),
+                    cached,
                     open,
                     authors: Authors::default(),
                     attached: false,

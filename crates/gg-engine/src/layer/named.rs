@@ -382,6 +382,8 @@ impl Context {
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
         let mut missing = Vec::new();
+        // The loop ends only if the world shows what each pass loads.
+        self.share_assets();
         // Loop while a prefab loads, because its text may name more. Each pass loads at least one.
         loop {
             let names = self.world.scene_assets(text)?;
