@@ -26,6 +26,9 @@ pub(crate) struct Template {
     pub(crate) parts: Vec<Part>,
     /// Maximum parent-edge depth from the root (`0`) down to any part.
     pub(crate) max_depth: u32,
+    /// What it was made from: its prefab's text, and that of each prefab in it.
+    #[cfg(feature = "dev")]
+    pub(crate) texts: Vec<(Prefab, Arc<str>)>,
 }
 
 /// An entity of a prefab, as its [`Template`] holds it.
@@ -58,6 +61,8 @@ impl Template {
                 row: Vec::new(),
             }],
             max_depth: 0,
+            #[cfg(feature = "dev")]
+            texts: Vec::new(),
         }
     }
 
@@ -99,6 +104,8 @@ impl Template {
         Self {
             parts,
             max_depth: parsed.max_depth,
+            #[cfg(feature = "dev")]
+            texts: Vec::new(),
         }
     }
 
@@ -233,6 +240,9 @@ pub(crate) struct Expanding {
     making: Vec<Prefab>,
     /// The deepest child template seen while making each prefab in `making`, parallel to it.
     max_child_depth: Vec<usize>,
+    /// The texts each prefab in `making` is being made from, parallel to it.
+    #[cfg(feature = "dev")]
+    used: Vec<Vec<(Prefab, Arc<str>)>>,
     made: HashMap<Prefab, CachedTemplate>,
     /// The text to make each prefab here from, in place of the assets' text, such as a reload's.
     texts: HashMap<Prefab, Arc<str>>,
@@ -262,13 +272,31 @@ impl Expanding {
         }
     }
 
+    /// [`earlier`](Self::earlier), from `texts` in place of the assets'.
+    #[cfg(feature = "dev")]
+    pub(crate) fn earlier_with_texts(texts: &[(Prefab, Arc<str>)]) -> Self {
+        Self {
+            earlier: true,
+            ..Self::with_texts(texts)
+        }
+    }
+
     pub(super) fn is_earlier(&self) -> bool {
         self.earlier
     }
 
-    fn note_child_depth(&mut self, depth: usize) {
+    /// Notes that the prefab being made, if any, has an instance of `child` in it.
+    fn note_child(&mut self, child: &CachedTemplate) {
         if let Some(parent) = self.max_child_depth.last_mut() {
-            *parent = (*parent).max(depth);
+            *parent = (*parent).max(child.depth);
+        }
+        #[cfg(feature = "dev")]
+        if let Some(used) = self.used.last_mut() {
+            for (prefab, text) in &child.template.texts {
+                if !used.iter().any(|(noted, _)| noted == prefab) {
+                    used.push((*prefab, Arc::clone(text)));
+                }
+            }
         }
     }
 
@@ -329,7 +357,7 @@ impl Expanding {
         if let Some(entry) = self.made.get(&prefab).cloned()
             && self.making.len() + entry.depth <= MAX_PREFAB_DEPTH
         {
-            self.note_child_depth(entry.depth);
+            self.note_child(&entry);
             return Ok(entry.template);
         }
         let revision = (self.texts.is_empty() && !self.earlier)
@@ -345,7 +373,7 @@ impl Expanding {
             if let Some(entry) = cached
                 && self.making.len() + entry.depth <= MAX_PREFAB_DEPTH
             {
-                self.note_child_depth(entry.depth);
+                self.note_child(&entry);
                 let template = Arc::clone(&entry.template);
                 self.made.insert(prefab, entry);
                 return Ok(template);
@@ -358,11 +386,15 @@ impl Expanding {
                 let scratch = world.scratch();
                 self.making.push(prefab);
                 self.max_child_depth.push(0);
+                #[cfg(feature = "dev")]
+                self.used.push(vec![(prefab, Arc::clone(&text))]);
                 #[cfg(test)]
                 TEMPLATES_PARSED.with(|count| count.set(count.get() + 1));
                 let loaded = read::parse(&scratch, &text, true, self);
                 self.making.pop();
                 let child_depth = self.max_child_depth.pop().expect("parallel to `making`");
+                #[cfg(feature = "dev")]
+                let texts = self.used.pop().expect("parallel to `making`");
                 let loaded = loaded.map_err(|error| {
                     let message = format!("in prefab `{}`, {error}", path(prefab));
                     error.with_message(message)
@@ -373,6 +405,8 @@ impl Expanding {
                     parent_type.expect("every world has registered `Parent`"),
                     &world.components,
                 );
+                #[cfg(feature = "dev")]
+                let template = Template { texts, ..template };
                 (template, 1 + child_depth)
             }
         };
@@ -380,7 +414,7 @@ impl Expanding {
             template: Arc::new(template),
             depth,
         };
-        self.note_child_depth(entry.depth);
+        self.note_child(&entry);
         let template = Arc::clone(&entry.template);
         self.made.insert(prefab, entry.clone());
         if let Some(rev) = revision {

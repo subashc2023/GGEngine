@@ -17,7 +17,7 @@ mod aside;
 mod history;
 #[cfg(feature = "dev")]
 pub(super) use history::{
-    Decoded, Handle, Handles, Restoring, SavedInverse, SavedRows, Saving, handle,
+    Decoded, Handle, Handles, Restoring, SavedInverse, SavedRows, SavedText, Saving, handle,
 };
 mod unlinked;
 
@@ -3988,6 +3988,7 @@ mod model_undo_tests {
                     world,
                     vacated: &HashMap::new(),
                     encode: &|_| (String::new(), None),
+                    texts: std::cell::RefCell::default(),
                 });
                 let saved = serde_json::to_string(&saved).expect("text");
                 saved.contains("without its model's file's changes since")

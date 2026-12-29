@@ -5,6 +5,7 @@
 //! it, like any the world refuses. Leaving it out would let that undo take an older edit than the
 //! author asked for.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -12,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Entry, Field, Inverse, Log, MOST_DONE, Mark, Operation, World, authored};
 use crate::ecs::ops::{
-    Decoded, Handle, Handles, Restoring, SavedInverse, SavedRows, Saving, handle,
+    Decoded, Handle, Handles, Restoring, SavedInverse, SavedRows, SavedText, Saving, handle,
 };
 use crate::ecs::table::{AnyColumn, ComponentId};
 use crate::ecs::{Entity, EntityId, Opaque, Parent};
@@ -27,6 +28,9 @@ pub struct SavedLogs {
     /// Each entity the entries keep a slot for, by its handle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     vacated: Vec<(Handle, u64)>,
+    /// The texts prefabs' files held before that the entries need ([`Saving::texts`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    texts: Vec<SavedText>,
     /// What names those entities in the world, whose snapshot gives them as dead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     links: Vec<SavedLinks>,
@@ -235,6 +239,7 @@ impl SavedLogs {
             world,
             vacated: &vacated,
             encode: &encode,
+            texts: RefCell::default(),
         };
         // The living entities of `named` that `living` lacks.
         let unknown = |living: &HashMap<Handle, u64>, named: &mut dyn Iterator<Item = Handle>| {
@@ -268,6 +273,7 @@ impl SavedLogs {
         marks.sort_by_key(|field| field.entity);
         let mut kept = Vec::new();
         let mut saved = |entry: &Entry| {
+            let had = saving.texts.borrow().len();
             let saved = entry.saved(&saving)?;
             let vacated = entry.vacated();
             let inverses = saved.inverses.iter();
@@ -276,7 +282,18 @@ impl SavedLogs {
                 &mut inverses.flat_map(|(_, inverse)| inverse.named()),
             );
             let bytes = serde_json::to_string(&saved).ok()?.len();
-            budget = budget.checked_sub(bytes + (vacated.len() + named.len()) * NAMED_BYTES)?;
+            let mut texts = saving.texts.borrow_mut();
+            let more = texts[had..].iter().map(|(_, text)| {
+                let text = serde_json::to_string(&**text);
+                NAMED_BYTES + text.map_or(0, |text| text.len())
+            });
+            let bytes = bytes + more.sum::<usize>();
+            let bytes = bytes + (vacated.len() + named.len()) * NAMED_BYTES;
+            let Some(left) = budget.checked_sub(bytes) else {
+                texts.truncate(had);
+                return None;
+            };
+            budget = left;
             kept.extend(vacated);
             living.extend(named);
             Some(saved)
@@ -316,7 +333,12 @@ impl SavedLogs {
         let logs = logs.collect();
         let mut living: Vec<_> = living.into_iter().collect();
         living.sort_unstable();
+        let texts = saving.texts.take();
+        let texts = texts
+            .iter()
+            .map(|(prefab, text)| SavedText::new(&saving, *prefab, text));
         Some(Self {
+            texts: texts.collect(),
             steps: world.author_steps(),
             marks,
             logs,
@@ -396,6 +418,14 @@ impl SavedLogs {
             handles: &handles,
             opaque,
             decode: &|op| decode(world, op),
+            texts: &[],
+        };
+        let texts: Vec<_> = (self.texts.into_iter())
+            .map(|text| text.restore(&with))
+            .collect();
+        let with = Restoring {
+            texts: &texts,
+            ..with
         };
         for saved in self.logs {
             let mut log = Log {

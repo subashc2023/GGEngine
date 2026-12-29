@@ -4,6 +4,7 @@
 //! comes back by the rules the world does: matched to types that changed since, its assets found
 //! by name. An inverse that can't be kept says why when an undo or redo reaches it.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -42,6 +43,9 @@ pub(in crate::ecs) struct Saving<'a> {
     pub(in crate::ecs) vacated: &'a HashMap<Entity, EntityId>,
     /// An operation's text, and why another run can't read it as it is, if it can't.
     pub(in crate::ecs) encode: &'a dyn Fn(&Operation) -> (String, Option<String>),
+    /// What prefabs' files held as their instances were taken out, where they hold something else
+    /// now. The inverses name each by its place here.
+    pub(in crate::ecs) texts: RefCell<Vec<(Prefab, Arc<str>)>>,
 }
 
 /// The handles that entities have in the world restored, by those they had in the saved one.
@@ -69,6 +73,34 @@ pub(in crate::ecs) struct Restoring<'a> {
     pub(in crate::ecs) opaque: Opaque<'a>,
     /// Reverses [`Saving::encode`]. `None` for text that isn't an operation's.
     pub(in crate::ecs) decode: &'a dyn Fn(&str) -> Option<Decoded>,
+    /// [`Saving::texts`]. `None` for a prefab the game doesn't have now.
+    pub(in crate::ecs) texts: &'a [Option<(Prefab, Arc<str>)>],
+}
+
+/// One of [`Saving::texts`], its prefab as an entity's link to it.
+#[derive(Serialize, Deserialize)]
+pub(in crate::ecs) struct SavedText {
+    link: Action,
+    text: String,
+}
+
+impl SavedText {
+    pub(in crate::ecs) fn new(saving: &Saving<'_>, prefab: Prefab, text: &str) -> Self {
+        // Only the prefab counts.
+        let entity = EntityId::new(1).expect("past 0");
+        let link = saving.operation(&Operation::Link { entity, prefab });
+        Self {
+            link: link.unwrap_or_else(Action::Lost),
+            text: text.to_owned(),
+        }
+    }
+
+    pub(in crate::ecs) fn restore(self, with: &Restoring<'_>) -> Option<(Prefab, Arc<str>)> {
+        match self.link.restore(with, &mut Vec::new())? {
+            Undo::Apply(Operation::Link { prefab, .. }) => Some((prefab, self.text.into())),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -193,6 +225,10 @@ struct SavedTaken {
     /// The instances among them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     instances: Vec<u64>,
+    /// The texts ([`Saving::texts`]) that made each of `instances`, by its place there, whose
+    /// prefab gives something else now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    texts: Vec<(usize, Vec<usize>)>,
     /// What its undo can't do for them in another run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     changed: Vec<String>,
@@ -379,7 +415,7 @@ impl Undo {
                 created,
                 instances,
             } => Action::Restore {
-                taken: SavedTaken::new(world, taken, instances, None)?,
+                taken: SavedTaken::new(saving, taken, instances, None)?,
                 created: *created,
             },
             Self::Relink {
@@ -418,7 +454,7 @@ impl Undo {
                     names.map(str::to_owned).collect()
                 };
                 let taken = taken.iter().chain(nodes);
-                let mut taken = SavedTaken::new(world, taken, instances, Some(root))?;
+                let mut taken = SavedTaken::new(saving, taken, instances, Some(root))?;
                 taken.held(world, *entity, held.as_ref());
                 // Without it, the undo takes out what the edit gave, and no more.
                 let to = to.and_then(|prefab| {
@@ -490,7 +526,7 @@ impl Undo {
                     parent: None,
                     row: row.collect(),
                 };
-                let mut nodes = SavedTaken::new(world, nodes, &[], Some(root))?;
+                let mut nodes = SavedTaken::new(saving, nodes, &[], Some(root))?;
                 nodes.held(world, *entity, held.as_ref());
                 Action::Model {
                     entity: entity.get(),
@@ -549,11 +585,12 @@ impl Saving<'_> {
 impl SavedTaken {
     /// `taken`, whose instances are `instances`, and `root`, the living entity they were under.
     fn new<'a>(
-        world: &World,
+        saving: &Saving<'_>,
         taken: impl IntoIterator<Item = &'a Taken, IntoIter: Clone>,
         instances: &[(EntityId, Arc<Template>)],
         root: Option<Out<'_>>,
     ) -> Result<Self, String> {
+        let world = saving.world;
         let taken = taken.into_iter();
         let rows = taken.clone().map(|taken| Out {
             entity: taken.entity,
@@ -561,29 +598,35 @@ impl SavedTaken {
             row: out(&taken.row).collect(),
         });
         let rows: Vec<Out<'_>> = rows.chain(root).collect();
-        // The next run has the prefabs' and models' files, but not what they held as these were
-        // taken.
+        // The next run has the prefabs' files, but not what they held as these were taken.
         let mut now = Expanding::default();
-        let mut changed = Vec::new();
+        let mut texts = Vec::new();
         let links = match instances {
             [] => HashMap::new(),
             _ => taken.clone().map(|taken| taken.id).zip(&rows).collect(),
         };
-        for (id, was) in instances {
+        for (at, (id, was)) in instances.iter().enumerate() {
             let out = links.get(id).copied().or(rows.last());
             let prefab = out.and_then(|out| prefab_of(world, out.row.iter().copied()));
             let template = prefab.and_then(|prefab| now.template(world, prefab).ok());
-            if template.is_some_and(|now| !was.gives_as(&now)) {
-                changed.push(format!(
-                    "entity {id} is as it was taken, without its prefab file's changes since"
-                ));
+            if template.is_none_or(|now| !was.gives_as(&now)) {
+                let mut kept = saving.texts.borrow_mut();
+                let places = was.texts.iter().map(|text| {
+                    let place = kept.iter().position(|kept| kept == text);
+                    place.unwrap_or_else(|| {
+                        kept.push(text.clone());
+                        kept.len() - 1
+                    })
+                });
+                texts.push((at, places.collect()));
             }
         }
         let mut saved = Self {
             ids: taken.clone().map(|taken| taken.id.get()).collect(),
             rows: SavedRows::new(world, &rows)?,
             instances: instances.iter().map(|(id, _)| id.get()).collect(),
-            changed,
+            texts,
+            changed: Vec::new(),
         };
         for taken in taken {
             saved.held(world, taken.id, taken.held.as_ref());
@@ -636,19 +679,32 @@ impl SavedTaken {
                 })
             });
         let taken = taken.collect::<Option<Vec<Taken>>>()?;
-        // The build that took them out may have had other types.
-        let mut then = Expanding::earlier();
+        // The build that took them out may have had other types. By the texts that made each.
+        let mut then: HashMap<Vec<usize>, Expanding> = HashMap::new();
+        let mut texts: HashMap<usize, Vec<usize>> = self.texts.into_iter().collect();
         let mut instances = Vec::new();
         let links: HashMap<EntityId, &Row> = match self.instances[..] {
             [] => HashMap::new(),
             _ => taken.iter().map(|taken| (taken.id, &taken.row)).collect(),
         };
-        for id in self.instances {
+        for (at, id) in self.instances.into_iter().enumerate() {
             let id = EntityId::new(id)?;
             let row = links.get(&id).copied().or(root.as_ref());
             let prefab = row.and_then(|row| prefab_of(world, out(row)));
-            if let Some(template) = prefab.and_then(|prefab| then.template(world, prefab).ok()) {
-                instances.push((id, template));
+            let texts = texts.remove(&at).unwrap_or_default();
+            let kept: Option<Vec<_>> = (texts.iter())
+                .map(|&text| with.texts.get(text)?.clone())
+                .collect();
+            let template = kept.zip(prefab).and_then(|(kept, prefab)| {
+                let then = then.entry(texts);
+                let then = then.or_insert_with(|| Expanding::earlier_with_texts(&kept));
+                then.template(world, prefab).ok()
+            });
+            match template {
+                Some(template) => instances.push((id, template)),
+                None => changed.push(format!(
+                    "entity {id} is as it was taken, without its prefab file's changes since"
+                )),
             }
         }
         Some(Ok(Given {

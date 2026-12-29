@@ -438,10 +438,9 @@ mod tests {
         let mut one = imported();
         one.parts.truncate(1);
         added(&mut cx, "n", one);
-        let world = cx.world_mut();
-        world.register::<PointsAt>().expect("PointsAt");
-        let assets = world.assets_mut();
-        assets.add_prefab("lamp".into(), "lamp".into(), Some(lamp("bulb").into()));
+        cx.world_mut().register::<PointsAt>().expect("PointsAt");
+        let text = Some(lamp("bulb").into());
+        cx.add_assets(|assets| assets.add_prefab("lamp".into(), "lamp".into(), text));
         cx
     }
 
@@ -606,6 +605,113 @@ mod tests {
         }
     }
 
+    /// An instance out of the world as its prefab's file changes takes the changes once an undo or
+    /// redo puts it back, after restarts too, and where a prefab in it changed.
+    #[test]
+    fn an_instance_put_back_after_a_restart_takes_its_prefabs_files_changes() {
+        let more = |bulb: &str| {
+            let more = r#""00000000000000c3": (Name: ("more"), Parent: ("00000000000000a1"))})"#;
+            lamp(bulb).replace("})", more)
+        };
+        // The lamp's file, as each run starts and as it is saved in that run.
+        let texts = [
+            [lamp("bulb"), more("saved")],
+            [more("saved"), lamp("saved again")],
+            // This one was saved while no run was up.
+            [more("the last"), more("the last")],
+        ];
+        let run = |seed: u64, lamp: &str| {
+            let mut cx = run(seed);
+            let post = r#"(entities: {
+                "00000000000000d4": (Name: ("post")),
+                "00000000000000e5": (Parent: ("00000000000000d4"), PrefabRoot: ("lamp")),
+            })"#;
+            cx.add_assets(|assets| {
+                assets.set_prefab_text(assets.prefab("lamp").expect("lamp"), lamp.into());
+                assets.add_prefab("post".into(), "post".into(), Some(post.into()));
+            });
+            cx
+        };
+        let save = |cx: &mut Context, text: &str| {
+            let lamp = cx.world().assets().prefab("lamp").expect("lamp");
+            cx.reload_prefab(lamp, "lamp".as_ref(), text.to_owned(), false);
+        };
+        let mut ends = Vec::new();
+        for restarts in [false, true] {
+            let mut stack = Stack::default();
+            let mut cx = run(1, &texts[0][0]);
+            let prefabs = ["lamp", "post"].map(|name| {
+                let prefab = cx.world().assets().prefab(name);
+                prefab.expect("a prefab")
+            });
+            let world = cx.world_mut();
+            let plain = world.spawn(Transform::IDENTITY);
+            let instances = prefabs.map(|prefab| {
+                [0; 2].map(|_| {
+                    let root = prefab.spawn(world, Transform::IDENTITY).expect("spawned");
+                    world.id(root).expect("alive")
+                })
+            });
+            let plain = world.id(plain).expect("alive");
+            stack.attach(&mut cx).expect("attached");
+            let mut steps = 0;
+            let mut edit = |cx: &mut Context, operation: Operation| {
+                let said = operation.to_string();
+                offer(&mut stack, cx, apply(operation), false).expect(&said);
+                steps += 1;
+            };
+            for [deleted, unlinked] in instances {
+                edit(&mut cx, Operation::Delete { entity: deleted });
+                let remove = Operation::Remove {
+                    entity: unlinked,
+                    component: "PrefabRoot".into(),
+                };
+                edit(&mut cx, remove);
+            }
+            // Two whose undo takes them out.
+            for prefab in prefabs {
+                let link = vec![("PrefabRoot".into(), PrefabRoot(prefab).to_value())];
+                let create = Operation::Create {
+                    entity: None,
+                    parent: Some(plain),
+                    components: link,
+                };
+                edit(&mut cx, create);
+            }
+            for _ in 0..2 {
+                offer(&mut stack, &mut cx, undo("a"), false).expect("undone");
+            }
+            save(&mut cx, &texts[0][1]);
+            for (seed, [start, text]) in (2..).zip(&texts[1..]) {
+                if restarts {
+                    let saved = snapshot(&cx);
+                    (stack, cx) = (Stack::default(), run(seed, start));
+                    stack.restore(&mut cx, &saved, true).expect("restored");
+                } else {
+                    save(&mut cx, start);
+                }
+                save(&mut cx, text);
+            }
+            let mut hashes = Vec::new();
+            for step in 0..2 + steps {
+                let edit = match step < 2 {
+                    true => Edit::Redo {
+                        author: "a".into(),
+                        force: false,
+                    },
+                    false => undo("a"),
+                };
+                let done = offer(&mut stack, &mut cx, edit, false).expect("stepped");
+                hashes.push((format!("{done:?}"), cx.world().hash().content));
+                let bulbs = cx.world().query::<&Name>();
+                let old = bulbs.filter(|Name(name)| name.contains("saved") || name == "bulb");
+                assert_eq!(old.count(), 0, "step {step}, restarts: {restarts}");
+            }
+            ends.push(hashes);
+        }
+        assert_eq!(ends[0], ends[1]);
+    }
+
     #[derive(Clone, crate::Component)]
     #[reflect(name = "Data")]
     struct Before {
@@ -734,17 +840,16 @@ mod tests {
         // A model's nodes take its draws as they are now.
         assert_eq!(step(&mut stack, &mut cx).expect("the model"), "");
         assert_eq!(drawn(&cx), nodes / 2);
-        // An instance takes what its prefab's file says now, if the run it went in knew the last.
+        // An instance takes what its prefab's file says now, whenever that changed.
         let bulb = |cx: &Context, lamp| {
             let lamp = cx.world().entity(lamp).expect("back");
             let bulb = cx.world().get::<PointsAt>(lamp).expect("PointsAt").target;
             cx.world().get::<Name>(bulb).expect("a bulb").0.clone()
         };
-        assert_eq!(step(&mut stack, &mut cx).expect("a lamp"), "");
-        assert_eq!(bulb(&cx, lamps[1]), "saved again");
-        let changed = step(&mut stack, &mut cx).expect("a lamp");
-        assert!(changed.contains("prefab file's changes"), "{changed}");
-        assert_eq!(bulb(&cx, lamps[0]), "bulb");
+        for lamp in [lamps[1], lamps[0]] {
+            assert_eq!(step(&mut stack, &mut cx).expect("a lamp"), "");
+            assert_eq!(bulb(&cx, lamp), "saved again");
+        }
         assert_eq!(step(&mut stack, &mut cx).expect("the root"), "");
         assert_eq!(drawn(&cx), nodes);
         let changed = step(&mut stack, &mut cx).expect("the deletion");
