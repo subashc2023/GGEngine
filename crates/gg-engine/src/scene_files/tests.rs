@@ -4054,7 +4054,8 @@ fn an_instance_given_another_prefab_keeps_the_scenes_own_entities() {
     );
 }
 
-/// A saved scene file that holds itself what a prefab gave applies as it reads, and undoes whole.
+/// A saved scene file that holds itself what a prefab gave applies as it reads and undoes whole, or
+/// is refused whole.
 #[test]
 fn a_file_that_takes_entities_of_an_instance_as_its_own_applies() {
     let root = "0000000000000010";
@@ -4066,7 +4067,8 @@ fn a_file_that_takes_entities_of_an_instance_as_its_own_applies() {
     let id = |n: u64| EntityId::new(n).expect("not zero");
     let first = own(id(5), "");
     // Its root sorts after its parts, by depth.
-    let deep = under("0000000000000005") + &link("b.prefab");
+    let deep_of = |prefab: &str| under("0000000000000005") + &link(prefab);
+    let deep = deep_of("b.prefab");
     let kid = own(id(0x12), &under(&b3.to_string()));
     let inner = crate::ecs::linked(b2, id(0xb3)).expect("an ID");
     let follows = format!("CameraFollow: (target: Some(\"{b2}\")), ");
@@ -4104,6 +4106,20 @@ fn a_file_that_takes_entities_of_an_instance_as_its_own_applies() {
             scene(own(b2, "") + &own(b3, &under(&b2.to_string())) + &kid),
             lamp_scene("a.prefab", &kid),
         ),
+        // The same, under what the scene held under that entity.
+        (
+            scene(own(b2, "") + &own(id(0x5), &under(&b2.to_string()))),
+            scene(own(id(0x5), "") + &own(id(0x10), &deep_of("a.prefab"))),
+        ),
+        // Linked, where the scene held its root under such an entity.
+        (
+            scene(
+                own(b2, "")
+                    + &own(id(0x5), &under(&b2.to_string()))
+                    + &own(id(0x10), &under("0000000000000005")),
+            ),
+            scene(own(id(0x5), "") + &own(id(0x10), &deep_of("a.prefab"))),
+        ),
         // Linked, with a camera that follows an entity the prefab now gives.
         (
             scene(own(id(0x10), "") + &own(b2, &under(root)) + &follows),
@@ -4123,6 +4139,20 @@ fn a_file_that_takes_entities_of_an_instance_as_its_own_applies() {
         client(&mut cx, &mut stack, step("scenes/main.ron", true));
         assert_eq!(cx.world().dump(), before, "case {at}");
     }
+
+    // One that both texts have under such an entity, with the root under it in the world, is
+    // refused whole: moved out, nothing would put it back.
+    let kept = own(id(0x5), &under(&b2.to_string()));
+    let up = under("0000000000000005");
+    let old = scene(own(b2, "") + &kept + &own(id(0x10), &up) + &own(id(0x40), &link("a.prefab")));
+    let new = lamp_scene("a.prefab", &(kept + &own(id(0x40), &link("a.prefab"))));
+    let (_dir, path, mut cx, mut stack) = lamps("taken-in-a-ring", &old);
+    let before = cx.world().dump();
+    save(&path, &new, 2);
+    look_now(&mut cx, &mut stack);
+    let reload = cx.dev.reload.as_ref().expect("read");
+    assert_eq!(reload.error.as_deref(), Some("ecs.parent_cycle"));
+    assert_eq!(cx.world().dump(), before);
 }
 
 /// A saved scene file keeps the entities it holds itself where an unsaved link gives them.

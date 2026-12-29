@@ -313,7 +313,8 @@ impl World {
                     unlinks.extend(first);
                     continue;
                 }
-                let (out, held, again) = self.cleared_for(&giving, &to_give, &given_now, &after);
+                let (out, held, again) =
+                    self.cleared_for(&giving, &to_give, &given_now, &before, &after);
                 creates.extend(out);
                 creates.extend(held);
                 creates.push(match now {
@@ -350,7 +351,8 @@ impl World {
                     unlinks.extend(first);
                     continue;
                 }
-                let (out, held, back) = self.cleared_for(&[], &instance.ids, &given_now, &after);
+                let (out, held, back) =
+                    self.cleared_for(&[], &instance.ids, &given_now, &before, &after);
                 creates.extend(out);
                 creates.extend(held);
                 again = back;
@@ -674,12 +676,17 @@ impl World {
     /// - Moves back: each goes under the entity with its old parent's ID, if the new link gives
     ///   one, or else under the parent `after` gives it, if the new link gives that. The rest stay
     ///   out.
+    ///
+    /// Moving back one that the root is under, or is created under, would close a ring. It stays
+    /// out where `after` gives it another parent than `before`, because the rest of the edit then
+    /// moves it there. Otherwise nothing would, so it moves back and the edit is refused.
     #[cfg(feature = "dev")]
     fn cleared_for(
         &self,
         giving: &[EntityId],
         to_give: &[EntityId],
         given_now: &HashSet<EntityId>,
+        before: &World,
         after: &World,
     ) -> (Vec<Operation>, Vec<Operation>, Vec<Operation>) {
         let id_of = |entity: Entity| self.id(entity).expect("alive");
@@ -687,6 +694,11 @@ impl World {
         // A model's nodes and an instance's entities go with their root: no operation moves them.
         let is_node = |entity: Entity| self.get::<ModelNode>(entity).is_some();
         let bound = |entity: Entity| is_node(entity) || given_now.contains(&id_of(entity));
+        // The root, or where it isn't there yet, the nearest ancestor `after` gives it that is.
+        let root = to_give.first().and_then(|root| after.entity(*root));
+        let mut filed = std::iter::successors(root, |&at| after.parent(at).expect("alive"));
+        let root = filed.find_map(|at| self.entity(after.id(at).expect("alive")));
+        let over_root: HashSet<Entity> = std::iter::successors(root, |&at| up(at)).collect();
         let given: HashSet<EntityId> = giving.iter().skip(1).copied().collect();
         let to_give: HashSet<EntityId> = to_give.iter().skip(1).copied().collect();
         let gives = |id: &EntityId| to_give.contains(id);
@@ -742,12 +754,15 @@ impl World {
                     entity,
                     parent: stays.map(id_of),
                 });
-                let filed = after.entity(entity).and_then(|entity| {
-                    let parent = after.parent(entity).expect("alive")?;
-                    after.id(parent)
-                });
-                let parent = Some(from).filter(gives).or(filed.filter(gives));
-                if parent.is_some() {
+                let filed_in = |file: &World| {
+                    let parent = file.parent(file.entity(entity)?).expect("alive");
+                    Some(parent.and_then(|parent| file.id(parent)))
+                };
+                let filed = filed_in(after);
+                let parent = Some(from).filter(gives).or(filed.flatten().filter(gives));
+                let moved = self.entity(entity).expect("alive");
+                let placed = over_root.contains(&moved) && filed != filed_in(before);
+                if parent.is_some() && !placed {
                     back.push(Operation::Reparent { entity, parent });
                 }
             }
