@@ -2790,6 +2790,129 @@ fn an_instance_given_another_prefab_keeps_the_scenes_own_entities() {
     );
 }
 
+/// A saved scene file that holds itself what a prefab gave applies as it reads, and undoes whole.
+#[test]
+fn a_file_that_takes_entities_of_an_instance_as_its_own_applies() {
+    let root = "0000000000000010";
+    let [b2, b3, b4] = [0xb2, 0xb3, 0xb4].map(|n| part(0x10, n));
+    let own = |id: EntityId, more: &str| format!("\"{id}\": ({more}Transform: ()),\n");
+    let under = |up: &str| format!("Parent: (\"{up}\"), ");
+    let link = |prefab: &str| format!("PrefabRoot: (\"{prefab}\"), ");
+    let scene = |entities: String| format!("(entities: {{\n{entities}}})\n");
+    let id = |n: u64| EntityId::new(n).expect("not zero");
+    let first = own(id(5), "");
+    // Its root sorts after its parts, by depth.
+    let deep = under("0000000000000005") + &link("b.prefab");
+    let kid = own(id(0x12), &under(&b3.to_string()));
+    let cases = [
+        // Another prefab, with an entity of the old one's kept, and what's under it.
+        (
+            lamp_scene("a.prefab", &kid),
+            lamp_scene("b.prefab", &(own(b3, &under(root)) + &kid)),
+        ),
+        // The instance dropped, but for one of its entities.
+        (lamp_scene("a.prefab", ""), scene(own(b2, ""))),
+        // Unlinked, with a link of its own for one of its entities.
+        (
+            scene(first.clone() + &own(id(0x10), &deep)),
+            scene(
+                first
+                    + &own(id(0x10), &under("0000000000000005"))
+                    + &own(b2, &link("a.prefab"))
+                    + &own(b4, ""),
+            ),
+        ),
+        // An instance under one that a link now gives itself goes, whatever its prefab gave.
+        (
+            scene(own(id(0x10), "") + &own(b2, &(under(root) + &link("a.prefab")))),
+            scene(own(id(0x10), &link("b.prefab"))),
+        ),
+    ];
+    for (at, (old, new)) in cases.into_iter().enumerate() {
+        let named = own(id(0x40), &link("a.prefab")) + &own(id(0x41), &link("b.prefab"));
+        let [old, new] = [old, new].map(|text| text.replace("})\n", &(named.clone() + "})\n")));
+        let (_dir, path, mut cx, mut stack) = lamps(&format!("taken-as-its-own-{at}"), &old);
+        let before = cx.world().dump();
+        save(&path, &new, 2);
+        look_now(&mut cx, &mut stack);
+        let reload = cx.dev.reload.as_ref().expect("applied");
+        assert_eq!(reload.error, None, "case {at}");
+        check_holds(&cx, &new);
+        client(&mut cx, &mut stack, step("scenes/main.ron", true));
+        assert_eq!(cx.world().dump(), before, "case {at}");
+    }
+}
+
+/// A save writes what an unlink leaves in the world, whoever unlinked the instance.
+///
+/// - An edit that also takes an entity out of the instance and deletes the rest.
+/// - A saved file, of an instance that an author gave another prefab.
+/// - An undo of a file's save that linked it, after a save of the scene linked.
+#[test]
+fn a_save_writes_what_any_unlink_leaves() {
+    let entity = EntityId::new(0x10).expect("not zero");
+    let [b2, b3, b4] = [0xb2, 0xb3, 0xb4].map(|n| part(0x10, n));
+    let of_b = "\"0000000000000012\": (PrefabRoot: (\"b.prefab\"), Transform: ()),\n";
+    let started = |name: &str| lamps(name, &lamp_scene("a.prefab", of_b));
+    let saved = |cx: &mut Context, path: &Path, holds: &[EntityId]| {
+        open_scene::save(cx, None, false).expect("saved");
+        let text = fs::read_to_string(path).expect("read");
+        check_holds(cx, &text);
+        for id in holds {
+            assert!(text.contains(&format!("\"{id}\": (")), "{id}: {text}");
+        }
+        text
+    };
+
+    let (_dir, path, mut cx, mut stack) = started("unlink-unpacked");
+    let unpack = vec![
+        Operation::Unlink { entity },
+        Operation::Reparent {
+            entity: b2,
+            parent: None,
+        },
+        Operation::Delete { entity },
+    ];
+    apply(&mut cx, &mut stack, "agent", unpack);
+    saved(&mut cx, &path, &[b2, b3]);
+
+    let (_dir, path, mut cx, mut stack) = started("unlink-of-another");
+    let b = cx.world().assets().prefab("b.prefab").expect("loaded");
+    let set = Operation::Set {
+        entity,
+        component: "PrefabRoot".into(),
+        path: String::new(),
+        value: crate::PrefabRoot(b).to_value(),
+    };
+    apply(&mut cx, &mut stack, "agent", vec![set]);
+    let link = "PrefabRoot: (\"a.prefab\"), ";
+    let own = format!("\"{b2}\": (Parent: (\"{entity}\"), Transform: ()),\n{of_b}");
+    let unlinked = lamp_scene("a.prefab", &own).replacen(link, "", 1);
+    save(&path, &unlinked, 2);
+    look_now(&mut cx, &mut stack);
+    assert_eq!(cx.dev.reload.as_ref().expect("applied").error, None);
+    saved(&mut cx, &path, &[b2, b4]);
+
+    let (_dir, path, mut cx, mut stack) = started("unlink-undone");
+    apply(
+        &mut cx,
+        &mut stack,
+        "agent",
+        vec![Operation::Unlink { entity }],
+    );
+    let text = saved(&mut cx, &path, &[b2, b3]);
+    let mut relinked = lamp_scene("a.prefab", of_b);
+    relinked.push('\n');
+    assert_ne!(text, relinked);
+    save(&path, &relinked, 4);
+    look_now(&mut cx, &mut stack);
+    assert_eq!(cx.dev.reload.as_ref().expect("applied").error, None);
+    let text = saved(&mut cx, &path, &[]);
+    assert!(!text.contains(&format!("\"{b3}\": (")), "{text}");
+    client(&mut cx, &mut stack, step("scenes/main.ron", true));
+    saved(&mut cx, &path, &[b2, b3]);
+}
+
 /// A prefab's file saved without some of its entities keeps what it didn't give under them.
 ///
 /// It moves to the nearest ancestor that stays, warning `ecs.prefab_left`, and a save writes it

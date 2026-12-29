@@ -590,14 +590,38 @@ pub(crate) fn edit_open(
     }
     #[cfg(feature = "dev")]
     if done.is_ok() {
-        for (root, prefab) in cx.scene.authors.unlinked(cx.world(), &author, undone) {
-            if open_scene::holds(cx, root) {
-                let given = cx.world().given_by(root, prefab);
-                own(cx, &given);
-            }
-        }
+        own_unlinked(cx, &author, undone);
     }
     done
+}
+
+/// Adds what the prefabs gave the instances that `author`'s last step unlinked, or if `undone`,
+/// its last undo, for those that `cx`'s open scene or its cells hold.
+///
+/// It counts one whose root the same edit deleted, because the rest of it may stay.
+#[cfg(feature = "dev")]
+fn own_unlinked(cx: &mut Context, author: &str, undone: bool) {
+    let mut unlinked = cx.scene.authors.unlinked(cx.world(), author, undone);
+    if unlinked.is_empty() {
+        return;
+    }
+    let mut held = open_scene::held_ids(cx);
+    let mut all = Vec::new();
+    // One unlinked instance may have given another's root, in whichever order.
+    let mut left = usize::MAX;
+    while unlinked.len() < left {
+        left = unlinked.len();
+        unlinked.retain(|&(root, prefab)| {
+            let holds = held.contains(&root);
+            if holds {
+                let given = cx.world().given_by(root, prefab);
+                held.extend(&given);
+                all.extend(given);
+            }
+            !holds
+        });
+    }
+    own(cx, &all);
 }
 
 /// Adds the entities `ids` to those `cx`'s open scene owns beyond its file's.
@@ -944,18 +968,20 @@ mod watch {
         let applied = match files.iter_mut().find(|file| file.author == author) {
             Some(file) if holds => {
                 keep(cx, file, text);
-                Ok(())
+                Ok(0)
             }
             Some(file) => apply(cx, edit, file, text, false),
             None if let Some(file) = &mut cell => apply(cx, edit, file, text, true),
-            None if cached => Ok(()),
+            None if cached => Ok(0),
             None => Err(Error::new(
                 codes::SCENE_NOT_WATCHED,
                 format!("no scene file the layers loaded is {author}"),
             )),
         };
         let applied = match applied {
-            Ok(()) if cached && super::scene_name(author) => edit(cx, kept).map(drop),
+            Ok(operations) if cached && super::scene_name(author) => {
+                edit(cx, kept).map(|_| operations)
+            }
             applied => applied,
         };
         files.append(&mut cx.scene.scenes.files);
@@ -964,7 +990,12 @@ mod watch {
         cx.scene.scenes.changed();
         let own = cx.scene.scenes.open.author.as_deref() == Some(author);
         cx.scene.scenes.open.edited = edited && (!own || applied.is_err());
-        applied.map(|()| Done::Applied(Vec::new()))
+        // An author may have given an instance it unlinked another prefab, whose entities no text
+        // holds.
+        if cx.project.start.is_some() && applied.as_ref().is_ok_and(|&operations| operations > 0) {
+            super::own_unlinked(cx, author, false);
+        }
+        applied.map(|_| Done::Applied(Vec::new()))
     }
 
     /// While a copy plays, applies the save of `author`'s scene file, now `text`, to the world as
@@ -1047,14 +1078,15 @@ mod watch {
     /// scene's file, the scene owns from then on the entities the edit takes out of the text,
     /// whether deleted or gone already.
     ///
-    /// Fails, having warned, when the text's load or the edit fails.
+    /// Returns how many operations the edit took. Fails, having warned, when the text's load or the
+    /// edit fails.
     fn apply(
         cx: &mut Context,
         edit: &mut dyn FnMut(&mut Context, Edit) -> Result<Done>,
         file: &mut SceneFile,
         text: String,
         cell: bool,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         let _zone = gg_core::zone!();
         // Load what the text names first, as a scene's load does. A text that doesn't load is
         // refused below.
@@ -1174,7 +1206,7 @@ mod watch {
                 );
             }
         }
-        applied
+        applied.map(|()| operations)
     }
 
     /// Keeps `text`, which the world holds already ([`Holds`]), as `file`'s last applied.
@@ -1502,20 +1534,8 @@ mod open_scene {
         let Some((folder, roots)) = streaming(world) else {
             return (held, HashSet::new());
         };
-        let empty = CellState::default();
-        let state = world.resource::<CellState>().unwrap_or(&empty);
-        for &cell in state
-            .cells_in
-            .iter()
-            .filter(|cell| state.files.contains_key(cell))
-        {
-            let Some(text) = applied(folder, cell, cached, made) else {
-                continue;
-            };
-            // A text as last applied loaded then, so it reads as a scene's RON.
-            let ids = World::scene_ids(&text).unwrap_or_default();
-            held.extend(ids.into_iter().filter_map(|id| world.entity(id)));
-        }
+        let ids = cells_ids(world, folder, (cached, made)).into_iter();
+        held.extend(ids.filter_map(|id| world.entity(id)));
         let under = under(world, &roots);
         held.extend(&under);
         held.sort_unstable_by_key(|&entity| world.id(entity).expect("alive"));
@@ -1523,13 +1543,36 @@ mod open_scene {
         (held, under)
     }
 
-    /// Whether `cx`'s open scene or its world's cells hold entity `id`, as a save writes it.
-    pub(super) fn holds(cx: &Context, id: EntityId) -> bool {
+    /// The IDs in the files, as last applied, of `world`'s cells in, whose folder is `folder`.
+    fn cells_ids(
+        world: &World,
+        folder: &str,
+        (cached, made): (&[SceneFile], Option<&MadeCells>),
+    ) -> Vec<EntityId> {
+        let Some(state) = world.resource::<CellState>() else {
+            return Vec::new();
+        };
+        let cells = state.cells_in.iter();
+        let cells = cells.filter(|cell| state.files.contains_key(cell));
+        let texts = cells.filter_map(|&cell| applied(folder, cell, cached, made));
+        // A text as last applied loaded then, so it reads as a scene's RON.
+        let ids = texts.map(|text| World::scene_ids(&text).unwrap_or_default());
+        ids.flatten().collect()
+    }
+
+    /// The IDs that `cx`'s open scene and its world's cells hold, as [`held`] finds them, with those
+    /// gone since their file was last applied.
+    pub(super) fn held_ids(cx: &Context) -> HashSet<EntityId> {
         let (scenes, world) = (&cx.scene.scenes, cx.world());
+        let mut ids: HashSet<EntityId> = claimed(&scenes.files, &scenes.open).into_iter().collect();
+        let Some((folder, roots)) = streaming(world) else {
+            return ids;
+        };
         let cached = (scenes.cached.as_slice(), made_for(cx, world));
-        let (held, under) = held(world, &scenes.files, cached, &scenes.open);
-        let entity = world.entity(id);
-        entity.is_some_and(|entity| held.contains(&entity) || under.contains(&entity))
+        ids.extend(cells_ids(world, folder, cached));
+        let under = under(world, &roots).into_iter();
+        ids.extend(under.map(|entity| world.id(entity).expect("alive")));
+        ids
     }
 
     /// The text of cell `cell`'s file in `folder` as last applied.

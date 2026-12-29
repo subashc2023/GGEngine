@@ -130,13 +130,14 @@ impl World {
     /// [`SceneEdit::Changes`]. Creates can come several times, because an entity under one that a
     /// link gives is created once that link is applied. Changed instance links also come first:
     ///
-    /// - a removed link unlinks the instance. The rest then sets or deletes its entities as the
-    ///   file holds them.
+    /// - a removed link unlinks the instance, and so does dropping one with an entity of its that
+    ///   the file holds itself. The rest then sets or deletes its entities as the file holds them.
     /// - a given or changed link first deletes the world's own entities holding the IDs the
     ///   prefab gives, as an unlink leaves them. Entities no link gives move out from under those
     ///   and from under the old link's, then back under the new link's. The rest then treats the
     ///   instance's root and link-given entities as without `old`, because the world holds them
-    ///   as the link gave them.
+    ///   as the link gave them. An entity of the old link's that the file now holds itself is
+    ///   created again.
     ///
     /// Without `old`, the world's entities stand for what the file held, as when a scene opens.
     /// Then each field of `new`'s entities that the world holds otherwise is set, and nothing is
@@ -156,6 +157,7 @@ impl World {
         after.load_scene(new)?;
         // The entities instances give. They come and go with their roots' links.
         let given_after = given(&after)?;
+        let given_now = given(self)?;
         let parent_id = |world: &World, entity: Entity| {
             let parent = world.parent(entity).expect("alive");
             parent.map(|parent| world.id(parent).expect("a parent is alive"))
@@ -172,7 +174,7 @@ impl World {
             depth
         };
         order.sort_unstable_by_key(|id| (depth(id), *id));
-        let mut creates = Vec::new();
+        let (mut unlinks, mut creates, mut back) = (Vec::new(), Vec::new(), Vec::new());
         let mut made = Vec::new();
         let link = |world: &World, entity: Option<Entity>| world.get_field(entity?, LINK, "").ok();
         // A prefab's value names only the prefab, in any world it's read in.
@@ -180,12 +182,49 @@ impl World {
             (Some(a), Some(b)) => same(a, self, b, &after),
             (a, b) => a.is_none() && b.is_none(),
         };
+        // Whether the file holds the entity itself, not through a link.
+        let own = |id: &EntityId| after.entity(*id).is_some() && !given_after.contains(id);
+        // What the old file's links gave and the new one holds itself, where it gives their roots
+        // other links. Those take it out, so it's made again.
+        let mut remade = HashSet::new();
+        let mut expanding = Expanding::default();
+        for &id in &order {
+            let Some(entity) = before.entity(id) else {
+                continue;
+            };
+            let linked = link(&after, after.entity(id));
+            if linked.is_none() || same_link(&link(&before, Some(entity)), &linked) {
+                continue;
+            }
+            if let Some(instance) = before.instance(entity, &mut expanding)? {
+                remade.extend(instance.ids[1..].iter().copied().filter(own));
+            }
+        }
+        // An instance the file drops, while it holds one of its entities itself, is unlinked. The
+        // rest then deletes it and keeps that one.
+        let mut dropped: Vec<EntityId> = scene_ids(&before)
+            .filter(|id| after.entity(*id).is_none() && !given_now.contains(id))
+            .collect();
+        dropped.sort_unstable();
+        for id in dropped {
+            let Some(entity) = self.entity(id) else {
+                continue;
+            };
+            let instance = self.instance(entity, &mut expanding)?;
+            if instance.is_some_and(|instance| instance.ids[1..].iter().any(own)) {
+                unlinks.push(Operation::Unlink { entity: id });
+            }
+        }
         for &id in &order {
             if given_after.contains(&id) {
                 continue;
             }
             let linked = link(&after, after.entity(id));
             if let Some(entity) = self.entity(id) {
+                // It takes no link while an instance gives it. That instance's changes first.
+                if given_now.contains(&id) {
+                    continue;
+                }
                 // A link the file changes is taken first, so the rest may set what the prefab
                 // gives.
                 let was = match old {
@@ -200,7 +239,7 @@ impl World {
                 let Some(value) = linked else {
                     // Its entities stay its own. The rest sets or deletes them as the file holds
                     // them.
-                    creates.push(Operation::Unlink { entity: id });
+                    unlinks.push(Operation::Unlink { entity: id });
                     continue;
                 };
                 let mut expanding = Expanding::default();
@@ -208,7 +247,7 @@ impl World {
                 let giving = giving.map_or_else(Vec::new, |instance| instance.ids);
                 let to_give = after.instance(after.entity(id).expect("alive"), &mut expanding)?;
                 let to_give = to_give.expect("linked").ids;
-                let (out, held, back) = self.cleared_for(&giving, &to_give, &after);
+                let (out, held, again) = self.cleared_for(&giving, &to_give, &given_now, &after);
                 creates.extend(out);
                 creates.extend(held);
                 creates.push(match now {
@@ -224,13 +263,14 @@ impl World {
                         value,
                     },
                 });
-                creates.extend(back);
+                creates.extend(again);
                 continue;
             }
-            if before.entity(id).is_some() {
+            if before.entity(id).is_some() && !remade.contains(&id) {
                 continue;
             }
-            let parent = parent_id(&after, after.entity(id).expect("alive"));
+            let b = after.entity(id).expect("alive");
+            let parent = parent_id(&after, b);
             // Skipped under an entity the game deleted: the world moved on.
             if parent.is_some_and(|parent| self.entity(parent).is_none() && !made.contains(&parent))
             {
@@ -244,20 +284,36 @@ impl World {
                 parent,
                 components: components.into_iter().collect(),
             });
+            // What the change moved out from under one made again goes back.
+            if remade.contains(&id) {
+                let under = after.children(b).expect("alive");
+                let under = under.map(|child| after.id(child).expect("alive"));
+                let under = under.filter(|child| own(child) && !given_now.contains(child));
+                back.extend(
+                    under
+                        .filter(|child| self.entity(*child).is_some())
+                        .map(|child| Operation::Reparent {
+                            entity: child,
+                            parent: Some(id),
+                        }),
+                );
+            }
         }
+        // Unlinks first, alone, so the other links' changes may move what they leave.
+        if !unlinks.is_empty() {
+            return Ok(SceneEdit::Creates(unlinks));
+        }
+        creates.append(&mut back);
         if !creates.is_empty() {
             return Ok(SceneEdit::Creates(creates));
         }
-        // The entities the world's instances give. Their links now match the file's, and they
-        // come and go with those links. An entity the file gave through a link the world has since
-        // dropped is the world's own.
-        let given_now = given(self)?;
+        // The world's links now match the file's, and what they give comes and goes with them. An
+        // entity the file gave through a link the world has since dropped is the world's own.
         // Roots of instances whose links the file changed and the world took, with the entities
         // those links give now. The world holds them as the links gave them, so each stands for
         // what the file held, like without `old`.
-        let mut relinked = HashSet::new();
+        let mut relinked = remade;
         if old.is_some() {
-            let mut expanding = Expanding::default();
             for &id in &order {
                 let (Some(b), Some(entity)) = (after.entity(id), self.entity(id)) else {
                     continue;
@@ -434,11 +490,14 @@ impl World {
         &self,
         giving: &[EntityId],
         to_give: &[EntityId],
+        given_now: &HashSet<EntityId>,
         after: &World,
     ) -> (Vec<Operation>, Vec<Operation>, Vec<Operation>) {
         let id_of = |entity: Entity| self.id(entity).expect("alive");
         let up = |entity: Entity| self.parent(entity).expect("alive");
+        // A model's nodes and an instance's entities go with their root: no operation moves them.
         let is_node = |entity: Entity| self.get::<ModelNode>(entity).is_some();
+        let bound = |entity: Entity| is_node(entity) || given_now.contains(&id_of(entity));
         let given: HashSet<EntityId> = giving.iter().skip(1).copied().collect();
         let to_give: HashSet<EntityId> = to_give.iter().skip(1).copied().collect();
         let gives = |id: &EntityId| to_give.contains(id);
@@ -462,22 +521,31 @@ impl World {
         leaving.extend(&held);
         leaving.sort_unstable();
         let leaves = |id: &EntityId| leaving.binary_search(id).is_ok();
+        let goes = |mut at: Entity| loop {
+            match up(at) {
+                _ if leaves(&id_of(at)) => break true,
+                Some(above) if bound(at) => at = above,
+                _ => break false,
+            }
+        };
         let (mut out, mut back) = (Vec::new(), Vec::new());
         for &from in &leaving {
             let from_entity = self.entity(from).expect("alive");
-            // A model's nodes go with their root, so what's under them moves out too.
+            // What's under those that go with their root moves out too.
             let mut moved = Vec::new();
             let mut next: Vec<Entity> = self.children(from_entity).expect("alive").collect();
             while let Some(child) = next.pop() {
-                if is_node(child) {
-                    next.extend(self.children(child).expect("alive"));
-                } else if !leaves(&id_of(child)) {
-                    moved.push(id_of(child));
+                if leaves(&id_of(child)) {
+                    continue;
+                }
+                match bound(child) {
+                    true => next.extend(self.children(child).expect("alive")),
+                    false => moved.push(id_of(child)),
                 }
             }
             moved.sort_unstable();
             let mut stays = up(from_entity);
-            while let Some(entity) = stays.filter(|&up| is_node(up) || leaves(&id_of(up))) {
+            while let Some(entity) = stays.filter(|&up| is_node(up) || goes(up)) {
                 stays = up(entity);
             }
             for entity in moved {
@@ -495,10 +563,10 @@ impl World {
                 }
             }
         }
-        // One under another, perhaps through a model's nodes, goes with it.
+        // One under another, perhaps through those that go with their root, goes with it.
         let deletes = held.iter().filter(|&&id| {
             let mut above = up(self.entity(id).expect("alive"));
-            while let Some(entity) = above.filter(|&up| is_node(up)) {
+            while let Some(entity) = above.filter(|&up| bound(up) && !leaves(&id_of(up))) {
                 above = up(entity);
             }
             above.is_none_or(|above| held.binary_search(&id_of(above)).is_err())
