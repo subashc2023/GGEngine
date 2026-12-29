@@ -39,7 +39,8 @@ impl Context {
     /// Missing ID files are written if `writes`, else warned of. Callers are a test's context with
     /// a root, and the tool API in a run that no thread watches. A context without a root scans
     /// nothing. A context reading a package scans nothing, because the package's assets have their
-    /// IDs. A texture takes its database ID as it's added, so later scans rename no texture.
+    /// IDs. An asset takes its database ID as it's added, or by the scan that finds an ID file that
+    /// came later.
     ///
     /// Each scan walks the root, reads every ID file and clones the catalog on the main thread.
     /// That costs O(files + assets), about 70 ms for 1,000 assets on Windows. ID files just copied
@@ -67,7 +68,8 @@ impl Context {
     ///
     /// The reload thread then follows each texture, model, font and prefab whose file moved since
     /// ([`HotReload::follow`]). What was refused for want of an asset found since is offered again
-    /// ([`offer_refused_again`](Self::offer_refused_again)).
+    /// ([`offer_refused_again`](Self::offer_refused_again)). Each asset whose ID file came since it
+    /// loaded goes by its ID ([`name_by_ids`](Self::name_by_ids)).
     #[cfg(feature = "dev")]
     fn set_catalog(&mut self, catalog: Catalog) {
         // Replays and joiners take their paths from the other run.
@@ -104,6 +106,7 @@ impl Context {
             }
             assets.set_catalog(catalog);
         });
+        self.name_by_ids();
         CATALOG_CHANGES.fetch_add(1, Ordering::Relaxed);
         let catalog = self.project.assets.catalog();
         self.ui.uis.follow(|asset| {

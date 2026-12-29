@@ -2585,6 +2585,111 @@ fn peers_are_networked_as_their_layers_attach_and_pick_up() {
     assert_eq!(*restarted_saw.borrow(), [("restored", true)]);
 }
 
+/// A script finds the same assets by the same names on a joiner as on a host that ran alone first:
+/// none by the name of a file deleted by a restart of that run, which nothing used, and one by the
+/// ID that came after it loaded.
+#[cfg(feature = "dev")]
+#[test]
+fn a_joiner_finds_what_a_host_that_ran_alone_finds() {
+    use std::fs;
+
+    let _real_time = crate::testing::real_time();
+    let script = "local Spin = gg.declare(\"Spin\", { count = 0 })\n\
+         function Spin.tick(entity, dt)\n\
+             entity[Spin.count] = entity[Spin.count] + 1\n\
+             if entity[Spin.count] % 4 == 0 then\n\
+                 for _, name in { \"gone.prefab\", \"00000000000000f0\" } do\n\
+                     pcall(function() gg.spawn({ Name = name }, { prefab = name }) end)\n\
+                 end\n\
+             end\n\
+         end\n\
+         return Spin\n";
+    let [(ours, first), (theirs, joining)] =
+        ["host", "joiner"].map(|peer| Game::scripted(&format!("net-ran-alone-{peer}"), script));
+    let gone = ours.0.join("gone.prefab");
+    for path in [
+        &gone,
+        &ours.0.join("late.prefab"),
+        &theirs.0.join("late.prefab"),
+    ] {
+        fs::write(path, "(entities: {\"00000000000000a1\": (Transform: ())})").expect("written");
+    }
+    let alone = |game: Game| {
+        let mut stack = Stack::default();
+        stack.push_layer(game);
+        (stack, Context::seeded(1).root(&ours.0))
+    };
+    let (mut stack, mut cx) = alone(first);
+    stack.attach(&mut cx).expect("loaded");
+    cx.add_prefab("gone.prefab", &gone).expect("added");
+    let of = crate::snapshot::Of {
+        world: cx.world(),
+        scenes: &[],
+        cached: &[],
+        open: &cx.scene.scenes.open,
+        scripts: &[],
+        mods: &[],
+        seen: None,
+        took: false,
+        sent: false,
+        exposure: None,
+    };
+    let playing = &crate::snapshot::Run::Playing;
+    let text = crate::snapshot::write(&of, playing, "Tested", stack.names(), 0).expect("written");
+    let snapshot = crate::snapshot::Snapshot::parse(text, "a file".to_owned(), "Tested");
+    fs::remove_file(&gone).expect("removed");
+
+    let (mut stack, mut cx) = alone(Game {
+        script: Some((
+            crate::Scripts::new().expect("Luau starts"),
+            ours.0.join("scripts/spin.luau"),
+        )),
+        ..Game::default()
+    });
+    cx.world_mut().register::<Score>().expect("described");
+    let restored = stack.restore(&mut cx, &snapshot.expect("read"), true);
+    restored.expect("restored");
+    let late = ours.0.join("late.prefab");
+    cx.add_prefab("late.prefab", &late).expect("added");
+    let id = "00000000000000f0";
+    let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
+    fs::write(late.with_extension("prefab.meta"), meta.text()).expect("its ID file");
+    cx.scan_assets(true);
+    let mut host = Peer { stack, cx, next: 0 };
+    host.turn();
+    let net = Net::Host(crate::args::Listen::at("127.0.0.1:0"));
+    let names = host.stack.names().to_vec();
+    let mut session = Lockstep::start(&net, TESTED, "Tested", BUILD, &names).expect("started");
+    session.clock = test_clock();
+    host.stack.lockstep(session);
+    host.turn();
+
+    let address = host.net().listening.expect("listening").to_string();
+    let logged = crate::testing::logged();
+    let mut joiner = Peer::new(
+        &Net::Join(crate::args::Endpoint::Address(address)),
+        Context::seeded(2).root(&theirs.0),
+        joining,
+    );
+    join(&mut host, &mut joiner);
+    let from = host.next.max(joiner.next);
+    for at in from + 1..from + 12 {
+        meet(&mut host, &mut joiner, at);
+        assert_eq!(host.cx.world().hash(), joiner.cx.world().hash(), "at {at}");
+    }
+    let found = |peer: &Peer| {
+        let assets = peer.cx.world().assets();
+        ["gone.prefab", id].map(|name| assets.prefab(name).is_some())
+    };
+    assert_eq!(
+        (found(&host), found(&joiner)),
+        ([false, true], [false, true])
+    );
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let parted = |code: &String| code.starts_with("net.desync") || code == "asset.stand_in";
+    assert!(!codes.iter().any(parted), "{codes:?}");
+}
+
 /// A joiner its host refuses (another app) closes its connection and retries only after
 /// [`REFUSED`].
 ///

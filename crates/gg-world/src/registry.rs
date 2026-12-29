@@ -12,6 +12,7 @@ use std::collections::HashMap;
 #[cfg(feature = "dev")]
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(feature = "dev")]
 use gg_api::asset::{AssetId, AssetKind};
@@ -20,6 +21,7 @@ use gg_diag::Code;
 use gg_renderer::{PackedSheet, PackedSheets, Texture};
 
 use crate::models::{Model, Nodes};
+use crate::reflect::Value;
 use crate::sheet::Described;
 use crate::{Component, Entity, Reflect, Transform, World};
 
@@ -173,6 +175,9 @@ pub struct Assets {
     /// A removal is noted by index and path, as `removed texture 2 assets/logo.png`, `removed
     /// model 0 models/truck.glb` and `removed mesh 3`. A restored run then removes it again, where
     /// its own assets line up.
+    ///
+    /// The line of an asset that goes by no name ([`forget`](Self::forget)) begins with
+    /// `forgotten `, so a run that follows this one names it by none either.
     added: Vec<Arc<str>>,
     /// How many entries in `added` begin with `"engine "`.
     engine_noted: usize,
@@ -195,6 +200,9 @@ pub struct Assets {
     /// changes.
     packed: Arc<PackedSheets>,
     packed_serial: u64,
+    /// The assets watched, each with whether a name has found it since
+    /// ([`watch_names`](Self::watch_names)). Copies of these assets note it together.
+    watched: Vec<(Value, Arc<AtomicBool>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -339,6 +347,7 @@ impl Default for Assets {
             revision: crate::ecs::next_serial(),
             packed: Arc::default(),
             packed_serial: 0,
+            watched: Vec::new(),
         }
     }
 }
@@ -393,7 +402,9 @@ impl Assets {
     /// Its names find it until another texture loads from its file, the same way the simulation
     /// finds it.
     pub fn texture(&self, name: &str) -> Option<Texture> {
-        self.by_name.get(name).copied()
+        let texture = self.by_name.get(name).copied()?;
+        self.found(Value::Texture(texture));
+        Some(texture)
     }
 
     /// The texture of index `index`, if a name names it and it isn't removed.
@@ -443,20 +454,26 @@ impl Assets {
     ///
     /// [`counts`]: Self::counts
     pub fn named_from(&self, from: Counts) -> impl Iterator<Item = (&str, &str)> {
+        let named = self.each_from(from).filter(|(_, name, path)| name != path);
+        named.map(|(_, name, path)| (name, path))
+    }
+
+    /// Each texture, model, font and prefab from `from` on (see [`counts`](Self::counts)), in the
+    /// order added: the value a component holds of it, its name and its path.
+    pub fn each_from(&self, from: Counts) -> impl Iterator<Item = (Value, &str, &str)> {
         let textures = self.textures.iter().skip(from.0).flatten();
-        let textures = textures.map(|named| (&named.name, &named.path));
-        let models = self.models.iter().skip(from.1);
-        let models = models.map(|model| (&model.name, &model.path));
-        let fonts = self
-            .fonts
-            .iter()
-            .skip(from.2)
-            .map(|(name, path)| (name, path));
-        let prefabs = self.prefabs.iter().skip(from.3);
-        let prefabs = prefabs.map(|prefab| (&prefab.name, &prefab.path));
-        let named = textures.chain(models).chain(fonts).chain(prefabs);
-        let named = named.filter(|(name, path)| name != path);
-        named.map(|(name, path)| (&**name, &**path))
+        let textures =
+            textures.map(|named| (Value::Texture(named.texture), &named.name, &named.path));
+        let models = self.models.iter().enumerate().skip(from.1);
+        let models =
+            models.map(|(at, model)| (Value::Model(Model::new(at)), &model.name, &model.path));
+        let fonts = self.fonts.iter().enumerate().skip(from.2);
+        let fonts = fonts.map(|(at, (name, path))| (Value::Font(Font::new(at)), name, path));
+        let prefabs = self.prefabs.iter().enumerate().skip(from.3);
+        let prefabs = prefabs
+            .map(|(at, prefab)| (Value::Prefab(Prefab::new(at)), &prefab.name, &prefab.path));
+        let each = textures.chain(models).chain(fonts).chain(prefabs);
+        each.map(|(asset, name, path)| (asset, &**name, &**path))
     }
 
     /// The name of `prefab`.
@@ -476,7 +493,9 @@ impl Assets {
 
     /// The prefab named `name`, by its name or path.
     pub fn prefab(&self, name: &str) -> Option<Prefab> {
-        self.prefab_names.get(name).copied()
+        let prefab = self.prefab_names.get(name).copied()?;
+        self.found(Value::Prefab(prefab));
+        Some(prefab)
     }
 
     /// The text of `prefab` as its file was last read. `None` for a stand-in, or a prefab another
@@ -486,7 +505,6 @@ impl Assets {
     }
 
     /// Each prefab's path and text, as its file was last read. It leaves out stand-ins.
-    #[cfg(feature = "dev")]
     pub fn prefab_texts(&self) -> impl Iterator<Item = (&str, &str)> {
         let prefabs = self.prefabs.iter();
         prefabs.filter_map(|prefab| Some((&*prefab.path, &**prefab.text.as_ref()?)))
@@ -542,7 +560,9 @@ impl Assets {
 
     /// The font named `name`, by its name or path.
     pub fn font(&self, name: &str) -> Option<Font> {
-        self.font_names.get(name).copied()
+        let font = self.font_names.get(name).copied()?;
+        self.found(Value::Font(font));
+        Some(font)
     }
 
     /// Adds `font`, the next added, from the file `path` names, named `name`.
@@ -577,7 +597,54 @@ impl Assets {
 
     /// Like [`texture`](Self::texture), for models.
     pub fn model(&self, name: &str) -> Option<Model> {
-        self.model_names.get(name).copied()
+        let model = self.model_names.get(name).copied()?;
+        self.found(Value::Model(model));
+        Some(model)
+    }
+
+    /// Notes that a name found `asset`, if it's watched.
+    fn found(&self, asset: Value) {
+        if let Some((_, found)) = self.watched.iter().find(|(watched, _)| *watched == asset) {
+            found.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Notes from now on whether a name finds each of `assets`, stand-ins that a restart put in,
+    /// until [`names_found`](Self::names_found).
+    ///
+    /// What the restart reads names its assets, so an asset that no name finds has no use left.
+    pub fn watch_names(&mut self, assets: impl IntoIterator<Item = Value>) {
+        let watched = assets.into_iter().map(|asset| (asset, Arc::default()));
+        self.watched = watched.collect();
+    }
+
+    /// Whether any asset is watched ([`watch_names`](Self::watch_names)).
+    pub fn watches_names(&self) -> bool {
+        !self.watched.is_empty()
+    }
+
+    /// Ends the watch of [`watch_names`](Self::watch_names), and returns whether a name found each
+    /// asset, in order.
+    pub fn names_found(&mut self) -> Vec<bool> {
+        let watched = std::mem::take(&mut self.watched).into_iter();
+        let found = watched.map(|(_, found)| found.load(Ordering::Relaxed));
+        found.collect()
+    }
+
+    /// Has `asset` go by no name from here on, so a text that names it loads its file, as in any
+    /// start. `line` is its line's place among [`added`](Self::added).
+    ///
+    /// It keeps its place, which other assets' indices count.
+    pub fn forget(&mut self, asset: &Value, line: usize) {
+        match *asset {
+            Value::Texture(texture) => self.by_name.retain(|_, named| *named != texture),
+            Value::Model(model) => self.model_names.retain(|_, named| *named != model),
+            Value::Font(font) => self.font_names.retain(|_, named| *named != font),
+            Value::Prefab(prefab) => self.prefab_names.retain(|_, named| *named != prefab),
+            _ => unreachable!("each is an asset"),
+        }
+        self.added[line] = format!("forgotten {}", self.added[line]).into();
+        self.bump_revision();
     }
 
     /// Like [`live_texture`](Self::live_texture), for models.
@@ -930,6 +997,34 @@ impl Assets {
         self.catalog = catalog;
     }
 
+    /// Names each asset of `named` by the name with it from now on. Its path finds it still.
+    #[cfg(feature = "dev")]
+    pub fn name_anew(&mut self, named: impl IntoIterator<Item = (Value, Arc<str>)>) {
+        self.names = crate::ecs::next_serial();
+        for (asset, name) in named {
+            match asset {
+                Value::Texture(texture) => {
+                    let named = self.textures[texture.index() as usize].as_mut();
+                    named.expect("a texture of a file is named").name = name.clone();
+                    self.alias(texture, name);
+                }
+                Value::Model(model) => {
+                    self.models[model.index()].name = name.clone();
+                    self.alias_model(model, name);
+                }
+                Value::Font(font) => {
+                    self.fonts[font.index()].0 = name.clone();
+                    self.alias_font(font, name);
+                }
+                Value::Prefab(prefab) => {
+                    self.prefabs[prefab.index()].name = name.clone();
+                    self.alias_prefab(prefab, name);
+                }
+                _ => unreachable!("each is an asset"),
+            }
+        }
+    }
+
     /// See `Catalog::bind`.
     #[cfg(feature = "dev")]
     pub fn bind(&mut self, path: Arc<str>, kind: AssetKind, id: AssetId) {
@@ -1014,6 +1109,16 @@ impl Catalog {
     pub fn path(&self, id: AssetId) -> Option<&str> {
         let path = self.ids.get(&id)?;
         (self.id(path) == Some(id)).then_some(&**path)
+    }
+
+    /// The name by ID of the asset from the file at `path`, a model's image's place after its
+    /// model's ID.
+    pub fn name(&self, path: &str) -> Option<Arc<str>> {
+        if let Some(id) = self.id(path) {
+            return Some(id.to_string().into());
+        }
+        let (model, image) = path.rsplit_once('#')?;
+        Some(format!("{}#{image}", self.id(model)?).into())
     }
 
     /// The ID files whose assets the last scan didn't find, in path order.

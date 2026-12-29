@@ -320,6 +320,7 @@ impl Context {
             assets,
             loaded: Loaded::default(),
             refused: Vec::new(),
+            stood_in: None,
         };
         Self {
             world,

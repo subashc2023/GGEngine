@@ -17,6 +17,7 @@ use super::Edited;
 #[cfg(doc)]
 use super::Ticker;
 use super::here::{Away, Here, Hop};
+use super::named::StandIn;
 use super::queued::PLAYER_INPUT;
 #[cfg(feature = "dev")]
 use super::through::{Passed, Through};
@@ -521,6 +522,8 @@ impl Stack {
             }
         }
         self.tell_session(cx);
+        #[cfg(feature = "dev")]
+        cx.name_by_ids();
     }
 
     /// Ends `net`, the session the run left.
@@ -1235,12 +1238,30 @@ impl Stack {
     /// authors' logs, as its joiner's world does. The peers' worlds would part otherwise. So its
     /// prefabs hold what its run held ([`Context::keep_prefabs`]).
     ///
+    /// Of the assets that stand in for deleted files, a run alone warns of those that what the
+    /// snapshot holds still names.
+    ///
     /// Fails as a layer's [`Layer::load`] does, and like [`Snapshot::restore`].
     pub(crate) fn restore(
         &mut self,
         cx: &mut Context,
         snapshot: &Snapshot,
         serves: bool,
+    ) -> Result<(u64, bool)> {
+        let mut stand_ins = Vec::new();
+        let restored = self.restore_from(cx, snapshot, serves, &mut stand_ins);
+        cx.settle_stand_ins(stand_ins);
+        restored
+    }
+
+    /// Does what [`restore`](Self::restore) says, except for the warnings of `stand_ins`, which it
+    /// gives.
+    fn restore_from(
+        &mut self,
+        cx: &mut Context,
+        snapshot: &Snapshot,
+        serves: bool,
+        stand_ins: &mut Vec<StandIn>,
     ) -> Result<(u64, bool)> {
         let _zone = gg_core::zone!();
         #[cfg(feature = "dev")]
@@ -1279,7 +1300,12 @@ impl Stack {
             let names = snapshot.names.iter();
             cx.name_as(names.map(|(path, name)| (name.clone(), path.clone())));
         }
-        cx.load_restored(snapshot.added());
+        // A session's other runs may name what no file has here, so that keeps its name.
+        if self.ticking.net.is_some() || self.took_world {
+            cx.load_restored(snapshot.added());
+        } else {
+            *stand_ins = cx.load_restored_alone(snapshot.added());
+        }
         // A lockstep host restarted in place also takes scripts and mods from its snapshot, as
         // applied on both peers. Its files may hold a text both refused, or one saved since its
         // watch last looked. Its watch then offers each file that differs, as a save. A host

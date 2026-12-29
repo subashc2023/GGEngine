@@ -527,6 +527,9 @@ pub(crate) struct ProjectPart {
     /// A recording writes them, and its replay refuses them again in `load_scene_file` instead of
     /// standing in. So the replay's scene fails to load where its run's did.
     pub(crate) refused: Vec<Arc<str>>,
+    /// The stand-ins whose warnings wait, while a restart takes its snapshot's notes again
+    /// ([`load_restored_alone`](Context::load_restored_alone)).
+    stood_in: Option<Vec<named::StandIn>>,
 }
 
 /// A [`Context`]'s part: what the run puts out, its window and how it presents, its sound, and the

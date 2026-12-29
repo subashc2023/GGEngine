@@ -2099,9 +2099,13 @@ fn edits_as_a_playing_copy_hosts_a_session_are_kept() {
 
 /// Has `stack`'s run host a session.
 fn host(stack: &mut Stack) {
+    stack.lockstep(hosting());
+}
+
+fn hosting() -> Lockstep {
     let net = Net::Host(crate::args::Listen::at("127.0.0.1:0"));
     let code = crate::net::TESTED;
-    stack.lockstep(Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]).expect("hosting"));
+    Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]).expect("hosting")
 }
 
 /// Offers `operation` as an edit of `gg`'s in `stack`'s session, and runs the ticks from `from` that
@@ -3377,6 +3381,309 @@ fn a_prefab_without_instances_keeps_the_text_that_loads() {
     cx.world_mut().register::<Lantern>().expect("registered");
     cx.take_reloaded(false);
     assert_eq!(text(&cx), lantern);
+}
+
+/// An asset of each kind for [`write_assets`], by the end of its file's name.
+const KINDS: [&str; 4] = [".prefab", ".png", ".ttf", ".glb"];
+
+/// Writes an asset file of each of [`KINDS`] in `dir`, named `name` and that.
+fn write_assets(dir: &Path, name: &str) {
+    let (color, depth) = (png::ColorType::Rgba, png::BitDepth::Eight);
+    let files = [
+        prefab(&[(0xa1, None)]).into_bytes(),
+        crate::image::tests::png(color, depth, 1, &[9; 4], None),
+        crate::font::INTER.file.to_vec(),
+        crate::gltf::tests::model(),
+    ];
+    for (kind, bytes) in KINDS.iter().zip(files) {
+        fs::write(dir.join(format!("{name}{kind}")), bytes).expect("written");
+    }
+}
+
+/// Writes the ID files of [`write_assets`]' files, whose IDs are `first` and those after it.
+fn write_ids(dir: &Path, name: &str, first: u64) {
+    for (kind, id) in KINDS.iter().zip(first..) {
+        let id = format!("{id:016x}").parse().expect("an ID");
+        let text = gg_api::asset::Meta::new(id).text();
+        fs::write(dir.join(format!("{name}{kind}.meta")), text).expect("written");
+    }
+}
+
+/// The ID that [`write_ids`] gives each file of [`write_assets`], where the first's is `first`.
+fn id_in(first: u64) -> impl Fn(&str) -> String {
+    move |file| {
+        let kind = KINDS.iter().position(|kind| file.ends_with(kind));
+        format!("{:016x}", first + kind.expect("of a kind") as u64)
+    }
+}
+
+/// Entities from ID `first` on that name the assets of [`write_assets`], the model's image too,
+/// each by what `named` gives for its file's name.
+fn naming(first: u64, name: &str, named: impl Fn(&str) -> String) -> String {
+    let [prefab, png, font, model] = KINDS.map(|kind| named(&format!("{name}{kind}")));
+    let components = [
+        format!("PrefabRoot: (\"{prefab}\"), Transform: ()"),
+        format!("Sprite: (texture: Some(\"{png}\"))"),
+        format!("Text: (font: Some(\"{font}\"))"),
+        format!("ModelRoot: (\"{model}\"), Transform: ()"),
+        format!("Sprite: (texture: Some(\"{model}#0\"))"),
+    ];
+    let entities = (first..).zip(components);
+    let entities = entities.map(|(id, given)| format!("\"{id:016x}\": ({given}),\n"));
+    entities.collect()
+}
+
+/// An asset that loaded before its ID file came goes by its ID from then on, in the scene's file, a
+/// cell's and a prefab's, and in what a cell gone out keeps. So all of them read after a rename, in
+/// the run and after a restart, though other files are at the old paths by then.
+///
+/// In a recorded run or a session it goes by its path to the end, because the other run was told
+/// that.
+#[test]
+fn an_asset_goes_by_its_id_once_that_comes() {
+    use crate::cells::{Cell, WorldCellsInternal};
+    use crate::layer::Asked;
+    use gg_core::math::IVec3;
+
+    let dir = Scratch::new("late-ids");
+    let scenes = world_project(&dir.0);
+    let (mut cx, mut stack) = (started(&dir.0), Stack::default());
+    bring_cells_in(&mut cx);
+    write_assets(&dir.0, "late");
+    let (path, cell) = (scenes.join("main.ron"), scenes.join("cells/1_0_0.ron"));
+    let named = naming(0x20, "late", str::to_owned);
+    let scene = fs::read_to_string(&path).expect("read");
+    let scene = scene.replacen("entities: {\n", &format!("entities: {{\n{named}"), 1);
+    save(&path, &scene, 2);
+    look_now(&mut cx, &mut stack);
+    assert_eq!(cx.dev.reload.as_ref().expect("applied").error, None);
+    let late = cx.world().assets().texture("late.png").expect("loaded");
+    let sprite = crate::Sprite {
+        texture: Some(late),
+        ..crate::Sprite::default()
+    };
+    let add = Operation::Add {
+        entity: id_of(1),
+        component: "Sprite".into(),
+        value: sprite.to_value(),
+    };
+    apply(&mut cx, &mut stack, "gg", vec![add]);
+    stack.play(&mut cx, 0);
+    let text = format!(
+        "(entities: {{\n{}}})\n",
+        naming(0x50, "late", str::to_owned)
+    );
+    let roots = cx.world_mut().load_scene(&text).expect("loads");
+    let out = Cell(IVec3::new(4, 0, 0));
+    let kept = cx.world_mut().keep_cell(out, &roots, false);
+    assert_eq!(kept.expect("saved"), roots.len());
+
+    let read = |path: &Path| crate::ecs::read_scene(path).expect("read");
+    // How many kinds of asset `text` names by path, and by ID.
+    let names = |text: &str| {
+        let named = |of: &dyn Fn(&str) -> String| {
+            let kinds = KINDS.iter().filter(|kind| {
+                let name = of(&format!("late{kind}"));
+                text.contains(&format!("\"{name}"))
+            });
+            kinds.count()
+        };
+        (named(&str::to_owned), named(&id_in(0xf0)))
+    };
+    write_ids(&dir.0, "late", 0xf0);
+    let hash = cx.world().hash();
+    cx.session.own.recorded = true;
+    cx.scan_assets(true);
+    assert_eq!(cx.world().hash(), hash, "as its replay goes");
+    cx.session.own.recorded = false;
+    let session = crate::net::Session::Peer(Box::new(hosting()));
+    cx.session.asked = Some(Asked::Start(Box::new(session)));
+    stack.take_asked(&mut cx);
+    assert_eq!(cx.world().hash(), hash, "as its joiner goes");
+    open_scene::save(&mut cx, None, true).expect("saved");
+    assert_eq!(names(&read(&path)), (4, 0));
+    cx.session.asked = Some(Asked::Leave);
+    stack.take_asked(&mut cx);
+    look_now(&mut cx, &mut stack);
+    assert!(!unsaved(&mut cx, 0), "the file names them by path yet");
+
+    let edited = |cx: &mut Context, stack: &mut Stack, to| {
+        let entity = EntityId::new(0x20).expect("an ID");
+        apply(
+            cx,
+            stack,
+            "gg",
+            vec![set_x(id_of(1), 10.0 + to), set_x(entity, to)],
+        );
+        open_scene::save(cx, None, false).expect("saved");
+        assert_eq!(names(&read(&path)), (0, 4));
+        assert_eq!(names(&read(&cell)), (0, 1));
+        assert!(!unsaved(cx, 0));
+    };
+    edited(&mut cx, &mut stack, 6.0);
+    for kind in KINDS {
+        for end in ["", ".meta"] {
+            let file = |name: &str| dir.0.join(format!("{name}{kind}{end}"));
+            fs::rename(file("late"), file("moved")).expect("renamed");
+        }
+    }
+    cx.scan_assets(true);
+    edited(&mut cx, &mut stack, 7.0);
+    let holder = cx.world().entity(id_of(1)).expect("alive");
+    let holder = cx.world().id(holder).expect("alive");
+    let saved = cx.save_prefab(holder, Some(Path::new("holder.prefab")));
+    let saved = read(&dir.0.join(saved.expect("saved").path));
+    assert_eq!(names(&saved), (0, 1));
+    write_assets(&dir.0, "late");
+    write_ids(&dir.0, "late", 0x90);
+    cx.scan_assets(true);
+    let others = naming(0x80, "late", id_in(0x90));
+    let others = cx.load_scene_assets(&format!("(entities: {{\n{others}}})\n"));
+    assert!(others.expect("reads").is_empty());
+
+    let logged = crate::testing::logged();
+    let (mut cx, _stack) = restarted(&dir, (cx, stack), false);
+    look_at(&mut cx, 45.0);
+    cx.stream_stopped();
+    cx.stream_stopped();
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let wrong = ["asset.stand_in", "cells.refused", "snapshot.hash"];
+    assert!(
+        !codes.iter().any(|code| wrong.contains(&code.as_str())),
+        "{codes:?}"
+    );
+    let linked = |cx: &Context, id| {
+        let entity = cx.world().entity(EntityId::new(id).expect("an ID"));
+        let link = cx.world().get::<crate::PrefabRoot>(entity.expect("alive"));
+        let link = link.expect("linked").0;
+        cx.world().assets().prefab_path(link).to_owned()
+    };
+    assert_eq!([0x20, 0x50].map(|id| linked(&cx, id)), ["moved.prefab"; 2]);
+    assert_eq!(linked(&started(&dir.0), 0x20), "moved.prefab");
+}
+
+/// A restart warns of a deleted file only where something still uses its asset: the playing copy,
+/// the world as edited, an undo, a scene edited in play, what a cell gone out keeps, or a prefab
+/// that only code spawns, which spawns still. Any other goes by no name from then on, so its path or
+/// ID loads its file again once that's back. Another restart keeps it so.
+#[test]
+fn a_restart_warns_of_a_deleted_asset_only_where_something_uses_it() {
+    use crate::assets::Asset;
+    use crate::cells::{Cell, WorldCellsInternal};
+    use gg_core::math::IVec3;
+
+    let dir = Scratch::new("restart-deleted-assets");
+    project(&dir.0, 1);
+    let used = ["edited", "undone", "kept", "played", "cell", "spawned"];
+    for (name, first) in used.iter().chain(&["unused"]).zip((0xa0..).step_by(16)) {
+        write_assets(&dir.0, name);
+        write_ids(&dir.0, name, first);
+    }
+    let own = |file: &str| file.to_owned();
+    let scene = |entities: String| format!("(entities: {{\n{entities}}})\n");
+    let main = scene(naming(0x10, "edited", own) + &naming(0x20, "undone", own));
+    save(&dir.0.join("scenes/main.ron"), &main, 0);
+    let level = scene(naming(0x30, "kept", own));
+    save(&dir.0.join("scenes/level.ron"), &level, 0);
+    save(&dir.0.join("scenes/last.ron"), &scene(String::new()), 0);
+    let (mut cx, mut stack) = (started(&dir.0), Stack::default());
+    look_now(&mut cx, &mut stack);
+    stack.play(&mut cx, 0);
+    let delete = |id| Operation::Delete {
+        entity: EntityId::new(id).expect("an ID"),
+    };
+    apply(
+        &mut cx,
+        &mut stack,
+        "gg",
+        (0x20..0x25).map(delete).collect(),
+    );
+    change(&mut cx, "scenes/level.ron");
+    let kept = EntityId::new(0x30).expect("an ID");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(kept, 3.0)]);
+    change(&mut cx, "scenes/last.ron");
+    let mut spawn = |name: &str, first| {
+        let text = scene(naming(first, name, own));
+        cx.load_scene_assets(&text).expect("reads");
+        cx.world_mut().load_scene(&text).expect("loads")
+    };
+    spawn("played", 0x40);
+    let cell = spawn("cell", 0x50);
+    for entity in spawn("unused", 0x60) {
+        cx.world_mut().despawn(entity).expect("alive");
+    }
+    let out = cx.world_mut().keep_cell(Cell(IVec3::ZERO), &cell, false);
+    out.expect("saved");
+    // Not the model's image, which no stand-in has.
+    let parts = naming(0x70, "spawned", own);
+    let parts = parts.lines().take(KINDS.len());
+    let under = "\": (Parent: (\"00000000000000a1\"), ";
+    let parts: String = parts.map(|part| part.replace("\": (", under)).collect();
+    let shot = prefab(&[(0xa1, None)]).replace("})\n", &format!("{parts}}})\n"));
+    let path = dir.0.join("shot.prefab");
+    fs::write(&path, shot).expect("written");
+    cx.add_prefab("shot.prefab", &path).expect("added");
+
+    for name in used.iter().chain(&["unused"]) {
+        for end in KINDS
+            .iter()
+            .flat_map(|kind| [kind.to_string(), format!("{kind}.meta")])
+        {
+            fs::remove_file(dir.0.join(format!("{name}{end}"))).expect("removed");
+        }
+    }
+    let logged = crate::testing::logged();
+    let run = restarted(&dir, (cx, stack), false);
+    let codes = logged.codes.try_iter();
+    let stood_in = codes.filter(|code| code == "asset.stand_in").count();
+    assert_eq!(stood_in, used.len() * KINDS.len());
+    write_assets(&dir.0, "unused");
+    let (mut cx, stack) = restarted(&dir, run, false);
+    let shot = cx.world().assets().prefab("shot.prefab").expect("loaded");
+    let spawned = shot.spawn(&mut cx.world().clone(), Transform::IDENTITY);
+    spawned.expect("its text finds the stand-ins");
+    let named = KINDS.map(|kind| {
+        let names = ["unused", "kept"].map(|name| format!("{name}{kind}"));
+        names.map(|name| {
+            let assets = cx.world().assets();
+            assets.prefab(&name).is_some()
+                || assets.texture(&name).is_some()
+                || assets.font(&name).is_some()
+                || assets.model(&name).is_some()
+        })
+    });
+    assert_eq!(named, [[false, true]; 4]);
+    let kept = cx.dev.kept[0].world.query::<&crate::PrefabRoot>().next();
+    let kept = kept.expect("still linked").0;
+    assert_eq!(cx.world().assets().prefab_path(kept), "kept.prefab");
+
+    // The watch reads files in the order their assets were added, so it had read these by then.
+    write_assets(&dir.0, "spawned");
+    let start = Instant::now();
+    while !cx.loaded_asset("spawned.png").0 {
+        assert!(start.elapsed() < Duration::from_secs(30), "never read");
+        std::thread::sleep(Duration::from_millis(5));
+        cx.take_reloaded(false);
+    }
+    assert!(!cx.loaded_asset("unused.png").0);
+
+    // Two load again before their ID files come back, and the others after.
+    let first = [Asset::Prefab("unused.prefab"), Asset::Texture("unused.png")];
+    cx.load_named(first, false);
+    write_ids(&dir.0, "unused", 0x100);
+    cx.scan_assets(true);
+    let id = id_in(0x100);
+    let text = scene(naming(0x80, "unused", &id));
+    let missing = cx.load_scene_assets(&text).expect("reads");
+    assert!(missing.is_empty(), "{missing:?}");
+    let mut world = cx.world().clone();
+    world.load_scene(&text).expect("loads");
+    assert!(world.query::<&crate::ModelNode>().next().is_some());
+    let (cx, _stack) = restarted(&dir, (cx, stack), false);
+    let assets = cx.world().assets();
+    let back = assets.prefab(&id(".prefab")).expect("loaded");
+    assert!(assets.prefab_text(back).is_some());
+    assert!(assets.texture(&id(".png")).is_some());
 }
 
 /// Unlinking an instance puts its entities into the open scene, which a save then writes.

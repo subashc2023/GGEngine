@@ -19,9 +19,13 @@ use gg_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+#[cfg(feature = "dev")]
+use crate::WorldInternal;
 use crate::codes;
 use crate::ecs::Saved;
 use crate::ecs::{MOST_SCENE, Parsed, text_digest};
+#[cfg(feature = "dev")]
+use crate::registry::Assets;
 use crate::sealed::Sealed;
 use crate::{Component, Entity, EntityId, Owner, Transform, World};
 
@@ -891,6 +895,14 @@ pub trait WorldCellsInternal {
     /// edit.
     fn forget_came_as(&mut self, cell: Cell);
 
+    /// Has the texts that cells out keep name the assets at `paths` as the world does now, where the
+    /// texts name them by path. So the texts outlive a rename of the files.
+    ///
+    /// `before` are the world's assets before they were named so. A cell in whose roots saved as they
+    /// came ([`came_as`]) is noted to save so by the names now too.
+    #[cfg(feature = "dev")]
+    fn rename_in_cells(&mut self, before: &Arc<Assets>, paths: &[Arc<str>]);
+
     /// The cell whose file has path `author` from the asset root, under the world's [`Cells`].
     fn cell_of_file(&self, author: &str) -> Option<Cell>;
 
@@ -1292,6 +1304,52 @@ impl WorldCellsInternal for World {
         }
     }
 
+    #[cfg(feature = "dev")]
+    fn rename_in_cells(&mut self, before: &Arc<Assets>, paths: &[Arc<str>]) {
+        let Some(CellState { kept, came_as, .. }) = self.resource::<CellState>() else {
+            return;
+        };
+        let (mut kept, mut came_as) = (kept.clone(), came_as.clone());
+        let quoted = paths.iter().map(|path| {
+            let mut quoted = String::new();
+            crate::ecs::quote(&mut quoted, path);
+            quoted
+        });
+        let quoted: Vec<String> = quoted.collect();
+        let names = |text: &str| quoted.iter().any(|path| text.contains(path));
+        for kept in kept.values_mut().flat_map(|kept| &mut kept.texts) {
+            if names(&kept.text)
+                && let Ok(text) = self.scene_canonical(&kept.text)
+            {
+                *kept = KeptText::new(&text);
+            }
+        }
+        let mut roots = Vec::new();
+        if let Some((_, cells, _)) = self.world_cells() {
+            self.streamed_roots(cells.size, &mut roots);
+        }
+        let saved = |world: &Self, cell: Cell| {
+            let roots = roots.iter().filter(|(of, ..)| *of == cell);
+            let roots: Vec<Entity> = roots.map(|&(.., root)| root).collect();
+            world.save_scene(&roots).ok()
+        };
+        let now = Arc::clone(self.shared_assets());
+        self.share_assets(before);
+        came_as.retain(|&cell, digest| {
+            let text = saved(self, cell);
+            text.is_some_and(|text| names(&text) && text_digest(&text) == *digest)
+        });
+        self.share_assets(&now);
+        for (&cell, digest) in &mut came_as {
+            if let Some(text) = saved(self, cell) {
+                *digest = text_digest(&text);
+            }
+        }
+        let state = cell_state_mut(self);
+        state.kept = kept;
+        state.came_as.extend(came_as);
+    }
+
     fn cell_of_file(&self, author: &str) -> Option<Cell> {
         let (_, cells, _) = self.world_cells()?;
         let name = author
@@ -1494,6 +1552,48 @@ mod tests {
         own.load_whole((1..).zip(text.lines()), true)
             .expect("loaded");
         assert!(own.resource::<CellState>() == Some(&cells));
+    }
+
+    /// Once an asset goes by its ID, what a cell out keeps names it so, and a cell in that nothing
+    /// changed still goes out unchanged.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn cells_name_an_asset_anew_with_the_world() {
+        let (path, id): (Arc<str>, Arc<str>) = ("late.prefab".into(), "00000000000000f0".into());
+        let mut world = cell_world(1);
+        world.register::<Transform>().expect("described");
+        world.register::<crate::PrefabRoot>().expect("described");
+        let prefab = "(entities: {\"00000000000000c1\": (Transform: ())})";
+        let assets = world.assets_mut();
+        let late = assets.add_prefab(path.clone(), path.clone(), Some(prefab.into()));
+        world.spawn(Cells {
+            folder: "cells".to_owned(),
+            size: 10.0,
+        });
+        let text =
+            |root| format!("(entities: {{\"{root}\": (PrefabRoot: (\"{path}\"), Transform: ())}})");
+        let [out, inside] = [5, 0].map(|x| Cell(IVec3::new(x, 0, 0)));
+        let roots = world.load_scene(&text("00000000000000b1")).expect("loaded");
+        world.keep_cell(out, &roots, false).expect("kept");
+        let file = text("00000000000000a1");
+        let entering = Entering {
+            file: Some((1, world.parse_scene(&file).expect("parsed"))),
+            kept: Vec::new(),
+            came_as: came_as(&world, &file),
+        };
+        world.enter_cell(inside, entering).expect("entered");
+
+        let before = Arc::clone(world.shared_assets());
+        let named = [(crate::reflect::Value::Prefab(late), id.clone())];
+        world.assets_mut().name_anew(named);
+        world.rename_in_cells(&before, &[path]);
+        let mut roots = Vec::new();
+        world.streamed_roots(10.0, &mut roots);
+        let roots: Vec<Entity> = roots.into_iter().map(|(.., root)| root).collect();
+        assert_eq!(world.keep_cell(inside, &roots, true).expect("out"), 1);
+        let kept = &world.resource::<CellState>().expect("held").kept;
+        assert_eq!(kept.keys().collect::<Vec<_>>(), [&out]);
+        assert!(kept[&out].texts[0].text.contains(&*id));
     }
 
     /// Loading `CellState` from another run pre-charges `GROWTH` while parsing JSON and releases

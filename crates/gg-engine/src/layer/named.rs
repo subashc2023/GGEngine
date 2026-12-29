@@ -10,7 +10,7 @@ use std::time::SystemTime;
 #[cfg(feature = "dev")]
 use gg_api::asset::AssetId;
 use gg_core::{Error, Result};
-use gg_diag::About;
+use gg_diag::{About, Code};
 use gg_renderer::{Map, Mipmaps, Texels, Texture};
 use tracing::{debug, warn};
 
@@ -20,18 +20,48 @@ use super::adds::{model_types, with_loading_named};
 use super::folders::stamp;
 #[cfg(doc)]
 use crate::World;
-use crate::assets::{self, Asset};
+use crate::assets::Assets;
 #[cfg(doc)]
-use crate::assets::{Assets, Loaded};
+use crate::assets::Loaded;
+use crate::assets::{self, Asset};
+#[cfg(feature = "dev")]
+use crate::cells::WorldCellsInternal;
 use crate::codes;
 use crate::font::Font;
+#[cfg(feature = "dev")]
+use crate::hot_reload::Asset as HotAsset;
 use crate::model::{Made, Nodes};
 use crate::recording::text::Text;
+use crate::reflect::Value;
 use crate::sheet;
 #[cfg(doc)]
 use crate::snapshot::Snapshot;
 use crate::snapshot::{self, Again};
 use crate::{Model, Prefab, Shape};
+
+/// An asset that stands in for one that couldn't load, and what its warning says.
+pub(crate) struct StandIn {
+    asset: Value,
+    /// Its line's place among [`Assets::added`].
+    line: usize,
+    name: String,
+    path: String,
+    cause: Code,
+    message: String,
+}
+
+impl StandIn {
+    fn warn(&self) {
+        warn!(
+            code = codes::ASSET_STAND_IN.as_str(),
+            name = self.name,
+            path = self.path,
+            cause = self.cause.as_str(),
+            "{}",
+            self.message
+        );
+    }
+}
 
 impl Context {
     /// Loads each texture, model, font and prefab that `names` names.
@@ -296,6 +326,8 @@ impl Context {
     ///   asset has. It loads like [`load_named`](Self::load_named) with `stand_in`, in the order
     ///   that run loaded them. So a texture's index, which what's opaque holds, is what it was. A
     ///   path outside the root, which only a layer gives, stands in.
+    /// - It loads none that went by no name in that run ([`Assets::forget`]), and puts a stand-in of
+    ///   no name in its place, unwarned.
     /// - It adds again each shader and mesh the engine added when first asked for, and notes it
     ///   where that run noted it ([`note_engine`](Self::note_engine)). That run's frames added it,
     ///   and this run hasn't drawn those frames yet. The addition shifts the indices of what came
@@ -317,6 +349,7 @@ impl Context {
         for (at, line) in lines.iter().enumerate().skip(common) {
             match snapshot::again(line) {
                 Some(Again::Load { asset, named }) => self.load_named_as([asset], true, named),
+                Some(Again::Forgotten { asset, named }) => self.stand_in_unnamed(asset, named),
                 Some(Again::Engine { mesh, index, name }) => {
                     let added = if mesh {
                         self.gpu.meshes.add_engine(name)
@@ -701,14 +734,11 @@ impl Context {
         self.alias(texture, &name.into());
         self.added("texture", &path);
         self.pin_texture_if_not_cell(texture);
-        warn!(
-            code = codes::ASSET_STAND_IN.as_str(),
-            name,
-            path = &*path,
-            cause = why.code().as_str(),
+        let message = format!(
             "Texture `{name}` can't be loaded, so a stand-in of magenta and black squares takes \
              its place, as the run follows another, which names it: {why:#}"
         );
+        self.stood_in(Value::Texture(texture), name, &path, why, message);
     }
 
     /// Like [`stand_in`](Self::stand_in), with a model of no nodes.
@@ -733,14 +763,11 @@ impl Context {
         self.project.loaded.made.push(Made::default());
         self.added("model", &format!("{path} {}", model_types()));
         self.pin_model_if_not_cell(model);
-        warn!(
-            code = codes::ASSET_STAND_IN.as_str(),
-            name,
-            path = &*path,
-            cause = why.code().as_str(),
+        let message = format!(
             "Model `{name}` can't be loaded, so a stand-in of no nodes takes its place, as the run \
              follows another, which names it: {why:#}"
         );
+        self.stood_in(Value::Model(model), name, &path, why, message);
     }
 
     /// Like [`stand_in`](Self::stand_in), with a font that draws in the engine's.
@@ -771,14 +798,11 @@ impl Context {
             assets.alias_font(font, name.into());
         });
         self.added("font", &path);
-        warn!(
-            code = codes::ASSET_STAND_IN.as_str(),
-            name,
-            path = &*path,
-            cause = why.code().as_str(),
+        let message = format!(
             "Font `{name}` can't be loaded, so text in it draws in the engine's own font, Inter, \
              as the run follows another, which names it: {why:#}"
         );
+        self.stood_in(Value::Font(font), name, &path, why, message);
     }
 
     /// Like [`stand_in_model`](Self::stand_in_model), with a prefab whose instances are only their
@@ -796,19 +820,110 @@ impl Context {
             }
             None => (name.into(), name.into()),
         };
-        self.add_assets(|assets| {
+        let prefab = self.add_assets(|assets| {
             let prefab = assets.add_prefab(path.clone(), named, None);
             assets.alias_prefab(prefab, name.into());
+            prefab
         });
         self.added("prefab", &path);
-        warn!(
-            code = codes::ASSET_STAND_IN.as_str(),
-            name,
-            path = &*path,
-            cause = why.code().as_str(),
+        let message = format!(
             "Prefab `{name}` can't be loaded, so a stand-in whose instances are their roots alone \
              takes its place, as the run follows another, which names it: {why:#}"
         );
+        self.stood_in(Value::Prefab(prefab), name, &path, why, message);
+    }
+
+    /// Puts a stand-in of no name in the place of `asset`, which went by none in the run that this
+    /// one goes on from, `named` like [`Again::Forgotten`]'s.
+    ///
+    /// Its file is left alone, there or not, so that every run finds nothing by its names.
+    fn stand_in_unnamed(&mut self, asset: Asset<&str>, named: bool) {
+        let waiting = self.project.stood_in.replace(Vec::new());
+        let why = Error::new(codes::ASSET_STAND_IN, "nothing names it");
+        with_loading_named(named, || match asset {
+            Asset::Texture(path) => self.stand_in(path, Some(path), &why),
+            Asset::Model(path) => self.stand_in_model(path, Some(path), &why),
+            Asset::Font(path) => self.stand_in_font(path, Some(path), &why),
+            Asset::Prefab(path) => self.stand_in_prefab(path, Some(path), &why),
+        });
+        let stood_in = std::mem::replace(&mut self.project.stood_in, waiting);
+        for stand_in in stood_in.into_iter().flatten() {
+            self.forget(&stand_in);
+        }
+    }
+
+    /// Warns `asset.stand_in` with `message` that `asset` stands in for the one that text names
+    /// `name`, from `path`, which couldn't load for `why`.
+    ///
+    /// Where a restart takes its snapshot's notes again, the warning waits until it's known whether
+    /// anything uses the asset ([`load_restored_alone`](Self::load_restored_alone)).
+    fn stood_in(&mut self, asset: Value, name: &str, path: &str, why: &Error, message: String) {
+        let stand_in = StandIn {
+            asset,
+            line: self.project.assets.added().len() - 1,
+            name: name.to_owned(),
+            path: path.to_owned(),
+            cause: why.code(),
+            message,
+        };
+        match &mut self.project.stood_in {
+            Some(waiting) => waiting.push(stand_in),
+            None => stand_in.warn(),
+        }
+    }
+
+    /// Like [`load_restored`](Self::load_restored), for a run alone. It returns the stand-ins it
+    /// put in, and has warned of none.
+    ///
+    /// The snapshot notes each asset its run ever loaded, and one of a file deleted since may have
+    /// no use left. What the snapshot holds, and the texts of the prefabs loaded, name those that do
+    /// as they're read, which [`settle_stand_ins`](Self::settle_stand_ins) then tells.
+    pub(crate) fn load_restored_alone(&mut self, lines: &[String]) -> Vec<StandIn> {
+        self.project.stood_in = Some(Vec::new());
+        self.load_restored(lines);
+        let stand_ins = self.project.stood_in.take().unwrap_or_default();
+        if !stand_ins.is_empty() {
+            let assets = stand_ins.iter().map(|stand_in| stand_in.asset.clone());
+            self.add_assets(|all| all.watch_names(assets));
+        }
+        stand_ins
+    }
+
+    /// Warns of each of `stand_ins`, from [`load_restored_alone`](Self::load_restored_alone), that
+    /// something names, once the restart has read what its snapshot holds.
+    ///
+    /// The others go by no name from then on ([`Assets::forget`]). So a text that names one later
+    /// loads its file, or is refused, as in any start.
+    pub(crate) fn settle_stand_ins(&mut self, stand_ins: Vec<StandIn>) {
+        if stand_ins.is_empty() {
+            return;
+        }
+        let named = self.add_assets(Assets::names_found);
+        for (stand_in, named) in stand_ins.into_iter().zip(named) {
+            if named {
+                stand_in.warn();
+            } else {
+                debug!(name = stand_in.name, "Not loaded again, as nothing uses it");
+                self.forget(&stand_in);
+            }
+        }
+    }
+
+    /// Has `stand_in` go by no name from here on ([`Assets::forget`]).
+    ///
+    /// It gives way to no file either. Its file loads anew where a text names it, as an asset that
+    /// the runs that follow this one load too.
+    fn forget(&mut self, stand_in: &StandIn) {
+        #[cfg(feature = "dev")]
+        if let Some(hot_reload) = &mut self.dev.hot_reload {
+            match stand_in.asset {
+                Value::Texture(texture) => hot_reload.unwatch(HotAsset::Texture(texture)),
+                Value::Font(font) => hot_reload.unwatch(HotAsset::Font(font)),
+                // A model's or a prefab's is never watched.
+                _ => {}
+            }
+        }
+        self.add_assets(|assets| assets.forget(&stand_in.asset, stand_in.line));
     }
 
     /// The name of the texture or model loaded from `file`.
@@ -994,6 +1109,64 @@ impl Context {
         let mut given = self.dev.given.take().unwrap_or_default();
         given.extend(names.into_iter().map(|(name, path)| (path, name)));
         self.rename(given);
+    }
+
+    /// Has each asset that loaded before its ID file came go by its ID, as if that had been there:
+    /// in the worlds, and in what their cells keep.
+    ///
+    /// Not in a session, a recorded run or a run given its names ([`name_as`](Self::name_as)),
+    /// because ticks read the names, and another run was told the paths. Nor a model or prefab that
+    /// stands in for a file: a text that names the ID loads the file.
+    #[cfg(feature = "dev")]
+    pub(super) fn name_by_ids(&mut self) {
+        if self.dev.given.is_some() || self.session.networked || self.session.own.recorded {
+            return;
+        }
+        /// Whether no other asset goes by the name that finds `by`.
+        fn free<T: PartialEq>(by: Option<T>, asset: T) -> bool {
+            by.is_none_or(|by| by == asset)
+        }
+        let (assets, loaded) = (&self.project.assets, &self.project.loaded);
+        let (mut paths, mut named) = (Vec::new(), Vec::new());
+        for (asset, name, path) in assets.each_from((0, 0, 0, 0)) {
+            let id = assets.catalog().name(path).filter(|_| name == path);
+            let Some(id) = id else { continue };
+            let goes = match asset {
+                Value::Texture(texture) => {
+                    assets.live_texture(path) == Some(texture)
+                        && free(assets.live_texture(&id), texture)
+                }
+                Value::Model(model) => {
+                    loaded.models.values().any(|&loaded| loaded == model)
+                        && free(assets.live_model(&id), model)
+                }
+                Value::Font(font) => {
+                    assets.font(path) == Some(font) && free(assets.font(&id), font)
+                }
+                Value::Prefab(prefab) => {
+                    assets.prefab(path) == Some(prefab)
+                        && assets.prefab_text(prefab).is_some()
+                        && free(assets.prefab(&id), prefab)
+                }
+                _ => unreachable!("each is an asset"),
+            };
+            if goes {
+                paths.push(path.into());
+                named.push((asset, id));
+            }
+        }
+        if named.is_empty() {
+            return;
+        }
+        let before = Arc::clone(assets);
+        self.add_assets(|assets| assets.name_anew(named));
+        self.world.rename_in_cells(&before, &paths);
+        if let Some(edited) = &mut self.dev.edited {
+            edited.world.rename_in_cells(&before, &paths);
+        }
+        for kept in &mut self.dev.kept {
+            kept.world.rename_in_cells(&before, &paths);
+        }
     }
 
     /// Names textures by `given`, and every other by its path, from now on.

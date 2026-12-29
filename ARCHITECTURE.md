@@ -1162,6 +1162,9 @@ lines.
     ([Art](#art)'s soft edges).
   - Everything that names an asset, from scenes to the world's hash, names it by ID. Where an asset
     has no ID, it's named by path.
+  - An asset that loads before its ID file comes goes by its path until a scan finds the ID, and by
+    the ID from then on. In a session or a recorded run it keeps its path, because the other run
+    was told that.
   - A development run serving the tool API maintains ID files, except a lockstep joiner
     ([asset.rs](crates/gg-api/src/asset.rs), [assets.rs](crates/gg-engine/src/assets.rs),
     [asset_watch.rs](crates/gg-engine/src/asset_watch.rs)). Such a run:
@@ -1176,7 +1179,9 @@ lines.
     package can't honour it.
   - A run's names travel with what other processes read of it. So a replay or a lockstep joiner
     runs as the original did, at any ID files its disk holds.
-  - A stand-in (`asset.stand_in`) takes the place of an asset that won't load.
+  - A stand-in (`asset.stand_in`) takes the place of an asset that won't load. A local restart
+    warns only of those that something still names. The others go by no name from then on, in the
+    runs that follow too.
   - A removed asset's name still finds it inside ticks. So nothing the simulation reads depends on
     when the asset was removed.
 - **Prefabs.** A `.prefab` file is a scene of one subtree.

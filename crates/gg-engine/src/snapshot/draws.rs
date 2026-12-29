@@ -55,6 +55,7 @@ impl<'a> Assets<'a> {
         let mut assets = Self::default();
         let (mut meshes, mut shaders, mut textures) = (1, 1, 1);
         for line in lines {
+            let line = line.strip_prefix("forgotten ").unwrap_or(line);
             if line.starts_with("engine ") || line.starts_with("removed ") {
                 match again(line)? {
                     Again::Engine { mesh, index, .. } => {
@@ -68,7 +69,7 @@ impl<'a> Assets<'a> {
                         assets.removed.insert(index);
                     }
                     Again::RemoveTexture(..) | Again::RemoveModel(..) => {}
-                    Again::Load { .. } => return None,
+                    Again::Load { .. } | Again::Forgotten { .. } => return None,
                 }
                 continue;
             }

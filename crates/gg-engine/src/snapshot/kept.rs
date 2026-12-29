@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use gg_core::{Error, Result, base64};
+use gg_world::WorldInternal;
 
 use super::{SavedWorld, Snapshot, WARNED};
 use crate::ecs::{Budget, Opaque};
@@ -83,18 +84,23 @@ impl Snapshot {
         let author = saved.author;
         let path = path_of(cx.project.root.as_deref(), &author);
         let file = SceneFile::new(path, author.clone(), saved.file);
-        let text = saved.edited.and_then(|edited| {
+        if let Some(edited) = &saved.edited {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "a text that doesn't load gives way to the world's bytes"
             )]
-            let _ = cx.load_scene_assets(&edited);
-            KeptScene::new(cx.world(), file.clone(), &edited).ok()
-        });
+            let _ = cx.load_scene_assets(edited);
+        }
+        // Both name assets as the snapshot's run did, such as by the ID of a file deleted since.
+        let mut types = cx.world().emptied();
+        let own = self.share_named(&mut types);
+        let text = saved
+            .edited
+            .and_then(|edited| KeptScene::new(&types, file.clone(), &edited).ok());
         let kept = match text {
             Some(kept) => Ok(kept),
             None => {
-                let world = self.refitted(cx.world(), &author, &saved.world);
+                let world = self.refitted(&types, &author, &saved.world);
                 world.map(|world| KeptScene::of(world, file))
             }
         };
@@ -110,6 +116,7 @@ impl Snapshot {
                 return None;
             }
         };
+        kept.world.share_assets(&own);
         let made = saved.made.iter().filter_map(|id| id.parse().ok());
         let mut open = Open {
             author: Some(author),

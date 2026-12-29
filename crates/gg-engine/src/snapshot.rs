@@ -125,7 +125,7 @@ use gg_world::registry::AssetRefs;
 use tracing::{info, warn};
 
 use crate::assets::Asset;
-use crate::cells::{Seen, WorldCellsInternal};
+use crate::cells::{CellState, Seen, WorldCellsInternal};
 use crate::codes;
 use crate::ecs::{Budget, MOST_SCENE, Opaque, WorldHash};
 use crate::luau::ModText;
@@ -576,6 +576,8 @@ fn world_hash(text: &str) -> Option<WorldHash> {
 ///   counts: `texture 1 1 2 assets/logo.png` (added by a layer) or `named texture 1 1 2
 ///   assets/logo.png` (loaded where text named it). A model's line has its two types' names and
 ///   sizes after the path, whatever build wrote them.
+/// - One that went by no name, by its line after `forgotten `
+///   ([`Assets::forget`](crate::assets::Assets::forget)).
 /// - A removal of a texture or model by index and path (`removed texture 2 assets/logo.png`), or
 ///   of a mesh by index (`removed mesh 3`).
 /// - A shader or mesh the engine added when first asked for, by index and name
@@ -583,6 +585,10 @@ fn world_hash(text: &str) -> Option<WorldHash> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Again<'a> {
     Load {
+        asset: Asset<&'a str>,
+        named: bool,
+    },
+    Forgotten {
         asset: Asset<&'a str>,
         named: bool,
     },
@@ -623,7 +629,7 @@ pub(crate) fn repointed(line: &str, moved: &HashMap<Arc<str>, Arc<str>>) -> Opti
             ..
         } => path,
         Again::RemoveTexture(_, path) | Again::RemoveModel(_, path) => path,
-        Again::RemoveMesh(_) | Again::Engine { .. } => return None,
+        Again::Forgotten { .. } | Again::RemoveMesh(_) | Again::Engine { .. } => return None,
     };
     let now = moved.get(path)?;
     // The kind and counts precede the path. A model's types follow it.
@@ -705,6 +711,12 @@ pub(crate) fn follow_file(file: Vec<u8>, catalog: &crate::assets::Catalog) -> Ve
 ///
 /// Returns `None` for a mesh's or shader's line, because the run's layers add those as they load.
 pub(crate) fn again(line: &str) -> Option<Again<'_>> {
+    if let Some(line) = line.strip_prefix("forgotten ") {
+        return match again(line)? {
+            Again::Load { asset, named } => Some(Again::Forgotten { asset, named }),
+            _ => None,
+        };
+    }
     let (named, line) = match line.strip_prefix("named ") {
         Some(rest) => (true, rest),
         None => (false, line),
@@ -1696,6 +1708,21 @@ impl Snapshot {
         };
         let restored = loaded.as_ref().ok();
         let restored = restored.map(|changes| world.hash_as_saved(changes));
+        // Texts that no load reads until later name assets too: those that cells gone out keep, and
+        // those of prefabs that only code spawns.
+        let assets = world.assets();
+        if assets.watches_names() {
+            let cells = world.resource::<CellState>().into_iter();
+            let kept = cells.flat_map(|cells| cells.kept.values().flat_map(|kept| &kept.texts));
+            let prefabs = assets.prefab_texts().map(|(_, text)| text);
+            for text in kept.map(|kept| &*kept.text).chain(prefabs) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "it finds each asset by its name, which is all it's for"
+                )]
+                let _ = world.scene_assets(text);
+            }
+        }
         #[cfg(feature = "dev")]
         world.share_assets(&own);
         let changes = loaded.map_err(|error| {
@@ -1936,12 +1963,13 @@ mod tests {
     ///
     /// - A texture's, model's, font's or prefab's line gives its path, spaces included, and
     ///   whether text named it (`named ` prefix). A model's line gives it with any types.
+    /// - A forgotten one's line gives the same, as forgotten.
     /// - A removal gives its index and path. A mesh's removal gives only the index.
     /// - An engine's shader or mesh gives its index and name.
     /// - A mesh's or shader's line gives nothing.
     #[test]
     fn asset_lines_give_what_a_restore_takes_again() {
-        use Again::{Engine, Load, RemoveMesh, RemoveModel, RemoveTexture};
+        use Again::{Engine, Forgotten, Load, RemoveMesh, RemoveModel, RemoveTexture};
         let model = format!(
             "model 3 4 2 assets/a truck.glb {}",
             crate::layer::model_types()
@@ -2017,6 +2045,14 @@ mod tests {
                 "removed model 0 assets/a truck.glb",
                 Some(RemoveModel(0, "assets/a truck.glb")),
             ),
+            (
+                "forgotten named texture 1 1 2 assets/a stone.png",
+                Some(Forgotten {
+                    asset: Asset::Texture("assets/a stone.png"),
+                    named: true,
+                }),
+            ),
+            ("forgotten removed mesh 3", None),
             ("removed mesh 3", Some(RemoveMesh(3))),
             ("removed mesh 3 floor", None),
             ("removed texture two a.png", None),
