@@ -26,6 +26,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use gg_api::asset::{AssetKind, Meta};
 use gg_api::{Failure, Look, Project, Sheet};
 
 use crate::codes;
@@ -456,14 +457,16 @@ fn named_in(text: &str, placeholder: &str, folder: &Path) -> Vec<PathBuf> {
     paths.collect()
 }
 
-/// Whether `path` is an input as [`Place::shown`] gives it: a recipe's path, a file of the engine's own,
-/// or one outside the project, by the folders up to it.
+/// Whether `path` is an input as [`Place::shown`] gives it: a file in the project, one of the engine's
+/// own, or one outside the project, by the folders up to it.
+///
+/// Its name is what a model gives it, even one that Windows forbids, as an input is only read.
 fn is_input(path: &str) -> bool {
     let mut path = path.strip_prefix(OWN).unwrap_or(path);
     while let Some(rest) = path.strip_prefix("../") {
         path = rest;
     }
-    is_recipe_path(path)
+    path.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
 /// Whether `path` is a safe cross-OS relative path inside its folder, with `/` between parts.
@@ -553,6 +556,17 @@ impl Place {
     pub fn stamp(&self, name: &str) -> Result<PathBuf, Failure> {
         check_name(name)?;
         Ok(self.folder().join(format!("{name}.{STAMP}")))
+    }
+
+    /// Recipe `name` as its file is named: a disk that ignores case finds it by other names too.
+    ///
+    /// # Errors
+    ///
+    /// - `recipe.bad`: as [`check_name`] fails.
+    pub fn spelled(&self, name: &str) -> Result<String, Failure> {
+        let held = on_disk(&self.recipe(name)?);
+        let held = held.as_ref().and_then(|held| held.file_stem()?.to_str());
+        Ok(held.unwrap_or(name).to_owned())
     }
 
     /// An asset at `path` from the asset root.
@@ -757,6 +771,21 @@ impl Place {
         parts.collect::<Vec<_>>().join("/")
     }
 
+    /// The output at `path` from the asset root, as [`shown`](Self::shown) gives it, in its folders as
+    /// the disk names them. One that ignores case keeps a folder's name whatever a recipe calls it.
+    pub fn output(&self, path: &Path) -> String {
+        let mut folder = self.assets.clone();
+        for part in path.parent().into_iter().flat_map(Path::components) {
+            let said = folder.join(part);
+            let held = on_disk(&said);
+            match held.as_ref().and_then(|held| held.file_name()) {
+                Some(name) => folder.push(name),
+                None => folder = said,
+            }
+        }
+        self.shown(&folder.join(path.file_name().unwrap_or_default()))
+    }
+
     /// The file of an input or output, as [`inputs`](Self::inputs) names it. A drawing's kit has none,
     /// because gg holds it.
     pub fn file(&self, shown: &str) -> PathBuf {
@@ -798,23 +827,43 @@ impl Place {
         }
     }
 
-    /// The files that recipes other than `name` write, as [`shown`](Self::shown) gives them: those a
-    /// recipe says, and those its stamp holds.
+    /// What recipes other than `name` write.
     ///
     /// # Errors
     ///
     /// - As [`names`](Self::names) and [`Stamp::read`] fail.
-    pub fn others(&self, name: &str) -> Result<BTreeSet<String>, Failure> {
-        let mut outputs = BTreeSet::new();
+    pub fn others(&self, name: &str) -> Result<Others, Failure> {
+        let mut others = Others::default();
         for other in self.names()?.iter().filter(|other| *other != name) {
-            if let Ok(recipe) = self.recipe(other).and_then(|file| Recipe::read(&file)) {
-                let said = recipe.outputs();
-                outputs.extend(said.iter().map(|path| self.shown(&self.assets.join(path))));
+            match self.recipe(other).and_then(|file| Recipe::read(&file)) {
+                Ok(recipe) => {
+                    for path in recipe.outputs() {
+                        let said = self.output(&path);
+                        if AssetKind::of(&path).is_some() {
+                            let id = format!("{said}.{}", Meta::EXTENSION);
+                            others.outputs.insert(id);
+                        }
+                        others.outputs.insert(said);
+                    }
+                }
+                Err(failure) => others.unread = Some(failure),
             }
             let stamp = Stamp::read(self, other)?.unwrap_or_default();
-            outputs.extend(stamp.outputs.into_keys());
+            others.outputs.extend(stamp.outputs.into_keys());
         }
-        Ok(outputs)
+        Ok(others)
+    }
+
+    /// Which of `others` is the output `shown` by another name: on a disk that ignores case, one that
+    /// differs from it only in case.
+    pub fn alias<'a>(
+        &self,
+        shown: &str,
+        others: impl IntoIterator<Item = &'a String>,
+    ) -> Option<&'a String> {
+        let file = on_disk(&self.file(shown))?;
+        let mut others = others.into_iter().filter(|other| *other != shown);
+        others.find(|other| on_disk(&self.file(other)).as_ref() == Some(&file))
     }
 
     /// The names of the stamps whose recipes are gone, sorted.
@@ -824,9 +873,31 @@ impl Place {
     /// - As [`names`](Self::names) fails.
     pub fn orphans(&self) -> Result<Vec<String>, Failure> {
         let recipes = self.names()?;
+        let stamp = |name: &String| format!("{FOLDER}/{name}.{STAMP}");
+        let theirs: Vec<_> = recipes.iter().map(stamp).collect();
         let mut stamps = self.files(STAMP)?;
-        stamps.retain(|name| !recipes.contains(name));
+        stamps.retain(|name| {
+            let its = stamp(name);
+            !theirs.contains(&its) && self.alias(&its, &theirs).is_none()
+        });
         Ok(stamps)
+    }
+}
+
+/// What the recipes other than one write, as [`Place::others`] finds it.
+#[derive(Clone, Debug, Default)]
+pub struct Others {
+    /// The files a recipe says with their ID files, and those its stamp holds, as [`Place::shown`]
+    /// gives them.
+    pub outputs: BTreeSet<String>,
+    /// Why one of them doesn't read, which may write any file.
+    pub unread: Option<Failure>,
+}
+
+impl Others {
+    /// Whether one that reads writes `shown`, by that name or another of the same file.
+    pub fn write(&self, place: &Place, shown: &str) -> bool {
+        self.outputs.contains(shown) || place.alias(shown, &self.outputs).is_some()
     }
 }
 
@@ -991,6 +1062,7 @@ impl Stamp {
             .write_all(self.text().as_bytes())
             .and_then(|()| file.sync_all());
         drop(file);
+        let written = written.and_then(|()| respell(&path));
         if let Err(error) = written.and_then(|()| fs::rename(&temp, &path)) {
             #[expect(
                 clippy::let_underscore_must_use,
@@ -1000,6 +1072,22 @@ impl Stamp {
             return Err(failed(error));
         }
         Ok(())
+    }
+}
+
+/// The file or folder at `path` as its disk names it, or `None` if there's none. A link is `None` too,
+/// as it's a file of its own.
+fn on_disk(path: &Path) -> Option<PathBuf> {
+    let held = (!path.is_symlink()).then(|| fs::canonicalize(path));
+    held?.ok()
+}
+
+/// Names the file at `path` as `path` does. A disk that ignores case keeps the name of a file that
+/// another replaces.
+pub fn respell(path: &Path) -> io::Result<()> {
+    match on_disk(path) {
+        Some(held) if held.file_name() != path.file_name() => fs::rename(held, path),
+        _ => Ok(()),
     }
 }
 
@@ -1055,7 +1143,8 @@ pub enum State {
     Fresh,
     /// Never built: it has no stamp.
     Unbuilt,
-    /// Its recipe is gone, and these files that it wrote are left. No other recipe writes them.
+    /// Its recipe is gone, and these files that it wrote are left. No other recipe that reads writes
+    /// them.
     Orphaned { outputs: Vec<String> },
     /// Inputs changed, came or went since it was built. The engine's own are by name, as `gg:biped`.
     Stale { changed: Vec<String> },
@@ -1082,7 +1171,7 @@ pub fn status(place: &Place, name: &str) -> Result<State, Failure> {
         let left = stamp
             .outputs
             .keys()
-            .filter(|output| !others.contains(*output) && place.file(output).exists());
+            .filter(|output| place.file(output).exists() && !others.write(place, output));
         let outputs = left.cloned().collect();
         return Ok(State::Orphaned { outputs });
     }
@@ -1563,6 +1652,30 @@ mod tests {
         fs::remove_file(&path).expect("removed");
         fs::create_dir(&path).expect("an unreadable stamp");
         refused();
+        let _ = fs::remove_dir_all(&place.project);
+    }
+
+    /// A glTF can name files that Windows forbids, which are read and never written.
+    #[test]
+    fn a_stamp_reads_back_whatever_a_model_names() {
+        let place = place("named");
+        let gltf = r#"{"images": [{"uri": "brick%3F.png"}]}"#;
+        fs::write(place.asset("models/wall.gltf"), gltf).expect("a model");
+        let bake = r#"(bake: Some((models: ["models/wall.gltf"], sheet: "wall", look: "iso")))"#;
+        let recipe: Recipe = ron::from_str(bake).expect("reads");
+        let hash = gg_sha256::sha256(b"wall");
+        let inputs = place.inputs("wall", &recipe);
+        assert!(
+            inputs.contains(&"models/brick?.png".to_owned()),
+            "{inputs:?}"
+        );
+        let stamp = Stamp {
+            inputs: inputs.into_iter().map(|it| (it, hash.clone())).collect(),
+            outputs: BTreeMap::from([("wall.png".to_owned(), hash.clone())]),
+            found: Found::default(),
+        };
+        stamp.write(&place, "wall").expect("written");
+        assert_eq!(Stamp::read(&place, "wall"), Ok(Some(stamp)));
         let _ = fs::remove_dir_all(&place.project);
     }
 

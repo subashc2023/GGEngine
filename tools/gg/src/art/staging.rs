@@ -211,6 +211,7 @@ impl<'a> Draft<'a> {
     /// - `art.stale`: an input changed since the build read it.
     /// - `art.edited`: an output differs from the last build and it isn't `force`d, or an output or
     ///   the stamp changed during the build.
+    /// - As [`Gone::of`] fails.
     pub fn publish(mut self, mut stamp: Stamp, force: bool) -> Result<Published, Failure> {
         self.identify()?;
         let _lock = Self::lock()?;
@@ -235,7 +236,7 @@ impl<'a> Draft<'a> {
             });
         }
         self.check_stamp()?;
-        let shown = |path: &Path| self.place.shown(&self.place.assets.join(path));
+        let shown = |path: &Path| self.place.output(path);
         let writes: BTreeSet<String> = self.written.iter().map(|path| shown(path)).collect();
         let outputs = self.previous.as_ref().map(|stamp| &stamp.outputs);
         let gone = match outputs {
@@ -247,6 +248,27 @@ impl<'a> Draft<'a> {
             kept: gone.kept,
             ..Published::default()
         };
+        let stamps = || {
+            let own = self.previous.iter().map(|stamp| &stamp.outputs);
+            own.chain([&self.left])
+        };
+        let held = |shown: &String| stamps().find_map(|its| its.get(shown));
+        // Files that this build names anew and a disk that ignores case has by their last name.
+        let fresh = writes.iter().filter(|now| held(now).is_none());
+        let respelled: BTreeMap<&String, &String> = fresh
+            .filter_map(|now| {
+                Some((
+                    now,
+                    self.place.alias(now, stamps().flat_map(|its| its.keys()))?,
+                ))
+            })
+            .collect();
+        let id = format!(".{}", Meta::EXTENSION);
+        for (now, was) in &respelled {
+            if let (Some(now), Some(was)) = (now.strip_suffix(&id), was.strip_suffix(&id)) {
+                done.renamed.insert(was.to_owned(), now.to_owned());
+            }
+        }
         let mut changes = Vec::new();
         for path in &self.written {
             let new = self.assets.join(path);
@@ -259,8 +281,7 @@ impl<'a> Draft<'a> {
                 if now != *before {
                     return Err(edited(&live));
                 }
-                let stamped = self.previous.iter().map(|stamp| &stamp.outputs);
-                let recorded = stamped.chain([&self.left]).find_map(|its| its.get(&shown));
+                let recorded = held(&shown).or_else(|| held(respelled.get(&shown)?));
                 let id = self.ids.contains(path) && recorded.is_none();
                 if !force && !id && before.is_some() && before.as_ref() != recorded {
                     let message = format!(
@@ -293,6 +314,11 @@ impl<'a> Draft<'a> {
         }
         let mut keep = false;
         let installed = install(&changes, &self.dir, &mut keep, || {
+            // From the last, as a picture's ID file and description come after it by name.
+            for shown in writes.iter().rev() {
+                let file = self.place.file(shown);
+                recipe::respell(&file).map_err(|error| failed(&file, error))?;
+            }
             // Another tool can still edit an earlier output while we install a later one.
             for (shown, hash) in &stamp.outputs {
                 let path = self.place.project.join(shown);
@@ -331,7 +357,7 @@ impl<'a> Draft<'a> {
     /// A sheet that holds the same picture as one that's gone is that one. So is the one sheet that's
     /// new where one is gone.
     fn rename(&self, gone: &Gone) -> Result<BTreeMap<String, String>, Failure> {
-        let shown = |path: &Path| self.place.shown(&self.place.assets.join(path));
+        let shown = |path: &Path| self.place.output(path);
         let mut fresh = Vec::new();
         for path in &self.written {
             let id = Meta::path(path);
@@ -339,8 +365,7 @@ impl<'a> Draft<'a> {
                 fresh.push((shown(path), recipe::hash(&self.assets.join(path))?));
             }
         }
-        let ided = |shown: &&String| gone.removed.contains_key(&format!("{shown}.meta"));
-        let mut old = sheets(gone.removed.iter().filter(|(shown, _)| ided(shown)));
+        let mut old = sheets(gone.ided.iter());
         let mut new = sheets(fresh.iter().map(|(shown, hash)| (shown, hash)));
         let mut pairs = Vec::new();
         for base in old.keys().cloned().collect::<Vec<_>>() {
@@ -421,13 +446,22 @@ fn parted(shown: &str) -> (&str, &str) {
 struct Gone {
     /// Those to remove as that build left them, with their ID files, and each one's hash.
     removed: BTreeMap<String, String>,
+    /// The assets whose ID files are among them, with their hashes as that build left them. A file that
+    /// someone deleted still has its ID.
+    ided: BTreeMap<String, String>,
     /// Those that were edited since.
     kept: Vec<String>,
 }
 
 impl Gone {
     /// Those of `outputs`, which recipe `name` wrote, that are neither in `writes` nor another
-    /// recipe's.
+    /// recipe's, by whatever name.
+    ///
+    /// # Errors
+    ///
+    /// - `recipe.bad`, `recipe.read`: there are some to remove, and a recipe that doesn't read may write
+    ///   them. Removing one would lose its asset ID.
+    /// - As [`Place::others`] fails.
     fn of(
         place: &Place,
         name: &str,
@@ -438,6 +472,7 @@ impl Gone {
         let id = format!(".{}", Meta::EXTENSION);
         let left = (outputs.iter())
             .filter(|(shown, _)| !writes.contains(*shown) && !shown.ends_with(&id))
+            .filter(|(shown, _)| place.alias(shown, writes).is_none())
             .collect::<Vec<_>>();
         if left.is_empty() {
             return Ok(gone);
@@ -445,7 +480,7 @@ impl Gone {
         let others = place.others(name)?;
         for (shown, was) in left
             .into_iter()
-            .filter(|(shown, _)| !others.contains(*shown))
+            .filter(|(shown, _)| !others.write(place, shown))
         {
             let now = place.now(shown)?;
             if now.as_ref().is_some_and(|hash| hash != was) {
@@ -455,9 +490,15 @@ impl Gone {
             // An edit to an asset's ID file protects the asset too, even if the ID is new.
             if AssetKind::of(Path::new(shown)).is_some() {
                 let id = format!("{shown}{id}");
+                let written = writes.contains(&id)
+                    || place.alias(&id, writes).is_some()
+                    || others.write(place, &id);
+                // With the asset gone, only its ID file tells that it goes on by another case.
+                if written && now.is_none() {
+                    continue;
+                }
                 let hash = place.now(&id)?;
-                if hash.as_ref() != outputs.get(&id) || writes.contains(&id) || others.contains(&id)
-                {
+                if hash.as_ref() != outputs.get(&id) || written {
                     if now.is_some() {
                         gone.kept.push(shown.clone());
                     }
@@ -468,11 +509,22 @@ impl Gone {
                 }
                 if let Some(hash) = hash {
                     gone.removed.insert(id, hash);
+                    gone.ided.insert(shown.clone(), was.clone());
                 }
             }
             if let Some(now) = now {
                 gone.removed.insert(shown.clone(), now);
             }
+        }
+        if let Some(unread) = others.unread.filter(|_| !gone.removed.is_empty()) {
+            let files: Vec<_> = gone.removed.into_keys().collect();
+            let message = format!(
+                "{name} no longer writes {}, which a recipe that doesn't read may write now. Fix that \
+                 one, then build {name} again: {}",
+                files.join(", "),
+                unread.message
+            );
+            return Err(Failure::new(unread.code, message));
         }
         Ok(gone)
     }
@@ -504,7 +556,7 @@ fn removals(
 /// # Errors
 ///
 /// - `recipe.write`: one can't be removed. Those that were are put back.
-/// - As reading the project's stamps fails.
+/// - As [`Gone::of`] and reading the project's stamps fail.
 pub(super) fn clear(place: &Place, name: &str) -> Result<Published, Failure> {
     let _lock = Draft::lock()?;
     let stamp = Stamp::read(place, name)?.unwrap_or_default();

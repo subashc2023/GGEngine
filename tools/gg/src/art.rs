@@ -1057,6 +1057,8 @@ pub fn passed(done: &Value) -> bool {
 /// Recipe `name`'s state in `place`, as `gg art status` tells it: with what its build found wrong while
 /// it's fresh, or why it doesn't read.
 fn state(place: &Place, name: &str) -> Value {
+    let spelled = place.spelled(name);
+    let name = spelled.as_deref().unwrap_or(name);
     let state = recipe::status(place, name);
     let found = match &state {
         Ok(recipe::State::Fresh) => Stamp::read(place, name).ok().flatten(),
@@ -1616,7 +1618,8 @@ fn complaint(said: &[String]) -> String {
 }
 
 /// Builds recipes `names` of `place`, or every one that isn't fresh. Returns what each did, among
-/// them why one failed, which stops none of the others unless the cooker itself doesn't run.
+/// them why one failed. That stops the others only if the cooker itself doesn't run, or, for one with
+/// files to remove, if a recipe doesn't read ([`staging::Draft::publish`]).
 ///
 /// # Errors
 ///
@@ -1692,7 +1695,7 @@ fn build_one(
     shutdown: Option<Shutdown<'_>>,
 ) -> Result<Value, Failure> {
     let start = Instant::now();
-    recipe::check_name(name)?;
+    let name = &*place.spelled(name)?;
     match recipe::status(place, name)? {
         recipe::State::Fresh if !force => return Ok(state(place, name)),
         recipe::State::Orphaned { .. } => {
@@ -3012,6 +3015,155 @@ mod tests {
         );
         assert!(place.asset("long.png").exists());
         assert_eq!(fs::read_to_string(meta).unwrap(), edited);
+        fs::remove_dir_all(&place.project).unwrap();
+    }
+
+    /// What a recipe that doesn't read writes can't be told, so nothing that another left is removed
+    /// until it's fixed.
+    #[test]
+    fn a_broken_recipe_may_write_what_another_left() {
+        use std::fs;
+        let place = project("claimed");
+        drawn(&place, "dot.px", LINE, "ll ll");
+        drawn(&place, "bar.px", LINE, "l l");
+        let recipe = |name: &str, drawings: &[&str]| {
+            let draws = drawings.iter();
+            let draws = draws.map(|name| format!(r#"(file: "{name}.px", sheet: "{name}")"#));
+            let text = format!("(draw: [{}])", draws.collect::<Vec<_>>().join(", "));
+            fs::write(place.recipe(name).unwrap(), text).unwrap();
+        };
+        let build = |name: &str| build_one(&place, name, false, &mut None, None);
+        let ids = || {
+            let id = |name: &str| Meta::read(&place.asset(&format!("{name}.png.meta")));
+            ["dot", "bar"].map(|name| id(name).map(|meta| meta.id))
+        };
+        recipe("two", &["dot", "bar"]);
+        build("two").expect("built");
+        let was = ids();
+
+        // One of its drawings moves to a recipe with a slip in it.
+        recipe("two", &["dot"]);
+        fs::write(place.recipe("other").unwrap(), "(draw: [").unwrap();
+        let refused = build("two");
+        assert_eq!(ids(), was);
+        let refused = refused.expect_err("what `other` writes can't be told");
+        assert_eq!(refused.code, gg_art::codes::RECIPE_BAD.as_str());
+        for named in ["assets/bar.png", "other.art"] {
+            assert!(refused.message.contains(named), "{refused:?}");
+        }
+        recipe("other", &["bar"]);
+        for name in ["two", "other"] {
+            assert_eq!(build(name).expect("built")["state"], "built");
+        }
+        assert_eq!(ids(), was);
+
+        // And one is renamed with a slip in it.
+        fs::remove_file(place.recipe("two").unwrap()).unwrap();
+        fs::write(place.recipe("pair").unwrap(), "(draw: [").unwrap();
+        let refused = build("two");
+        assert_eq!(ids(), was);
+        assert!(refused.unwrap_err().message.contains("pair.art"));
+        recipe("pair", &["dot"]);
+        assert_eq!(build("pair").expect("built")["state"], "built");
+        assert_eq!(ids(), was);
+        fs::remove_dir_all(&place.project).unwrap();
+    }
+
+    /// A sheet renamed only in case is the same files on a disk that ignores case, as macOS's and
+    /// Windows' do. It keeps its ID, and its stamp names its files as the disk does.
+    #[test]
+    fn a_sheet_renamed_in_case_keeps_its_id() {
+        use std::fs;
+        let place = project("case");
+        drawn(&place, "dot.px", LINE, "ll ll");
+        let say = |name: &str, sheet: &str| {
+            let text = format!(r#"(draw: [(file: "dot.px", sheet: "{sheet}")])"#);
+            fs::write(place.recipe(name).unwrap(), text).unwrap();
+        };
+        let build = |name: &str, sheet: &str| {
+            say(name, sheet);
+            build_one(&place, name, false, &mut None, None).expect("built")
+        };
+        let id = |sheet: &str| {
+            let read = Meta::read(&place.asset(&format!("{sheet}.png.meta")));
+            read.unwrap().id
+        };
+        let stamped = |name: &str| {
+            let stamp = Stamp::read(&place, name).unwrap().unwrap();
+            for output in stamp.outputs.keys() {
+                let path = Path::new(output).ancestors();
+                for part in path.take_while(|path| *path != Path::new("assets")) {
+                    let folder = place.project.join(part.parent().unwrap());
+                    let listed = fs::read_dir(folder).unwrap();
+                    let mut listed = listed.map(|entry| entry.unwrap().file_name());
+                    let there = listed.any(|its| Some(&*its) == part.file_name());
+                    assert!(there, "{output} has another name on disk");
+                }
+            }
+            assert_eq!(recipe::status(&place, name), Ok(recipe::State::Fresh));
+        };
+        build("dot", "dot");
+        let was = id("dot");
+        let built = build("dot", "Dot");
+        assert_eq!(id("Dot"), was);
+        let renamed = json!({"assets/dot.png": "assets/Dot.png"});
+        assert_eq!(built["renamed"], renamed);
+        stamped("dot");
+        // With another drawing in it.
+        drawn(&place, "dot.px", LINE, "lll lll lll");
+        build("dot", "DOT");
+        assert_eq!(id("DOT"), was);
+        stamped("dot");
+        // With its picture gone, which leaves only its ID file.
+        for (from, to) in [("DOT", "dot"), ("dot", "round")] {
+            fs::remove_file(place.asset(&format!("{from}.png"))).unwrap();
+            let built = build("dot", to);
+            assert_eq!(id(to), was);
+            let [from, to] = [from, to].map(|sheet| format!("assets/{sheet}.png"));
+            assert_eq!(built["renamed"], json!({from: to}));
+            stamped("dot");
+        }
+        // In a folder, which others' files can be in, so it keeps its name.
+        for sheet in ["sprites/dot", "Sprites/dot"] {
+            build("dot", sheet);
+            assert_eq!(id(sheet), was);
+            stamped("dot");
+        }
+        // And with its recipe gone, for another's that writes the same file.
+        say("other", "Sprites/Dot");
+        fs::remove_file(place.asset("Sprites/dot.png")).unwrap();
+        fs::remove_file(place.recipe("dot").unwrap()).unwrap();
+        build_one(&place, "dot", false, &mut None, None).expect("removed");
+        build("other", "Sprites/Dot");
+        let ignores_case = place.asset("SPRITES").exists();
+        assert_eq!(id("Sprites/Dot") == was, ignores_case);
+        stamped("other");
+        fs::remove_dir_all(&place.project).unwrap();
+    }
+
+    /// A recipe renamed only in case is one recipe, not a second that's never fresh.
+    #[test]
+    fn a_recipe_renamed_in_case_is_one() {
+        use std::fs;
+        let place = project("recipe-case");
+        drawn(&place, "dot.px", LINE, "ll ll");
+        let recipe = r#"(draw: [(file: "dot.px", sheet: "dot")])"#;
+        fs::write(place.recipe("dot").unwrap(), recipe).unwrap();
+        build_all(&place, &[], false).expect("built");
+        fs::rename(place.recipe("dot").unwrap(), place.recipe("Dot").unwrap()).unwrap();
+        let built = build_all(&place, &[], false).expect("built");
+        assert_eq!(built.as_array().unwrap().len(), 1, "{built}");
+        assert_eq!(built[0]["state"], "built");
+        let fresh = json!([{"recipe": "Dot", "state": "fresh"}]);
+        assert_eq!(build_all(&place, &[], false), Ok(fresh.clone()));
+        let mut listed = fs::read_dir(place.folder()).unwrap();
+        assert!(listed.any(|entry| entry.unwrap().file_name() == "Dot.stamp"));
+        // By its last name too, where the disk still finds it.
+        if place.recipe("dot").unwrap().exists() {
+            let names = ["dot".to_owned()];
+            assert_eq!(build_all(&place, &names, false), Ok(fresh));
+            assert_eq!(state(&place, "dot")["recipe"], "Dot");
+        }
         fs::remove_dir_all(&place.project).unwrap();
     }
 

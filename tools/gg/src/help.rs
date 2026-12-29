@@ -1653,7 +1653,8 @@ ignores keys.
               Restore a damaged stamp or check the outputs before moving it aside.
               It removes what the last build wrote and this one doesn't (`removed`), except what
               was edited (`kept`). A renamed sheet keeps its asset IDs (`renamed`). Naming a
-              deleted recipe removes what it left.
+              deleted recipe removes what it left. While another recipe doesn't read, which may
+              write those files now, a build with some to remove fails and names it
               Under `gg run`, saving a recipe or an input builds it. `gg wait` tells how it went in
               `art`, and `gg wait --recipe NAME` waits for it, both with what's `found` wrong
   craft       Work in a headless session of Craft APP: photocraft, vectorcraft or anicraft. It

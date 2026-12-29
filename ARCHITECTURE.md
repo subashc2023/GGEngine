@@ -996,6 +996,8 @@ them. Pixel art is text too, and the Craft apps make flat art. `gg art` drives t
     edits of the engine make none so.
   - The stamp names what a build no longer writes: the build removes it unless it was edited. A renamed
     sheet's IDs go with it, so scenes still find it. Each picture's ID file is an output too.
+    A recipe that doesn't read may write any file, so while there's one, a build with files to remove
+    fails instead.
   - `gg art build` lints the glTF models a recipe bakes, which someone else made. A lint error stops
     the build.
   - A recipe builds in a private folder under the asset root, hidden from asset scans. Craft sees
