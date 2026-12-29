@@ -541,7 +541,8 @@ a game built with another CARGO_TARGET_DIR is under that directory, which gg the
 - `scene`: the open scene's file.
 - `unsaved`: whether the scene, as the world holds it now, differs from its file. A game playing
   from its start changes it as it ticks, so it's true once anything moves.
-- `edited`: whether authors edited it since it was saved or opened, which ticks never set.
+- `edited`: whether authors edited it since it was saved or opened, which ticks never set. A file
+  that drops a generator or a grid's shapes sets it too: only the scene has what they made.
 - `playing_scene`: the scene the game changed to as it played, where it isn't `scene`. Edits go to
   it.
 - `also_unsaved`: the scenes other than `scene` with unsaved edits, made as the game played them.

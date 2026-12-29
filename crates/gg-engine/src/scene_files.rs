@@ -384,9 +384,11 @@ pub(crate) struct Open {
     /// Whether an author's edit has applied since the scene was last saved, opened or made new, or
     /// since its file's save applied.
     ///
-    /// It is the tool API status's `edited`. Ticks and a script's reload never set it. An undo back
-    /// to the saved scene leaves it set. Snapshots keep it, and so does the edited world a playing
-    /// copy replaces.
+    /// It is the tool API status's `edited`. Ticks and a script's reload never set it. A file's
+    /// save sets it where it drops a generator or a grid's shapes and leaves what they made only
+    /// here. While any of that is left, only a save of the scene clears it. An undo back to the
+    /// saved scene leaves it set. Snapshots keep it, and so does the edited world a playing copy
+    /// replaces.
     pub(crate) edited: bool,
 }
 
@@ -702,6 +704,7 @@ mod watch {
     use crate::cells::WorldCellsInternal;
     use crate::codes;
     use crate::ecs::{Cut, SceneEdit};
+    use crate::edits::rows::{Made, any_left};
     use crate::edits::{Done, Edit};
     use crate::layer::{Dev, Edited, Keeper, Stack};
     use crate::{Context, EntityId, World};
@@ -1068,8 +1071,11 @@ mod watch {
         holds: bool,
     ) -> Result<Done> {
         // `edited` keeps its value, except it clears for the open scene's own file, because that
-        // file's save leaves the scene as saved.
+        // file's save leaves the scene as saved. What a generator or a grid's shapes made and left
+        // is in no file: a save that drops them sets `edited`. While any is left, that only
+        // clears where the scene `holds` the save, which has them.
         let edited = cx.scene.scenes.open.edited;
+        let made = Made::of(cx.world());
         let mut files = mem::take(&mut cx.scene.scenes.files);
         let kept = Edit::Scene {
             path: author.to_owned(),
@@ -1103,7 +1109,8 @@ mod watch {
         // The open scene's file text as last applied may have changed.
         cx.scene.scenes.changed();
         let own = cx.scene.scenes.open.author.as_deref() == Some(author);
-        cx.scene.scenes.open.edited = edited && (!own || applied.is_err());
+        let stays = !own || applied.is_err() || (!holds && any_left(cx.world()));
+        cx.scene.scenes.open.edited = (edited && stays) || made.left_in(cx.world());
         // An author may have given an instance it unlinked another prefab, whose entities no text
         // holds.
         if cx.project.start.is_some() && applied.as_ref().is_ok_and(|&operations| operations > 0) {
@@ -2527,7 +2534,8 @@ mod open_scene {
     }
 
     /// Whether a scene holds what its file lacks and only a save keeps, the open scene or a kept
-    /// one: its authors' edits, or a scene whose file or a cell's [`no_longer_load`]s.
+    /// one: its authors' edits, what a generator gone made ([`Open::edited`]), or a scene whose
+    /// file or a cell's [`no_longer_load`]s.
     ///
     /// Ticks and the layers' attach leave a scene [`unsaved`] too, but make no edits.
     pub(crate) fn unsaved_edits(cx: &mut Context, ticks: u64) -> bool {

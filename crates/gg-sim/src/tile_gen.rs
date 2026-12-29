@@ -684,8 +684,15 @@ fn stale(world: &World) -> Vec<Entity> {
 
 /// The work of [`fill`], or for `only` that of [`fill_one`].
 fn fill_maps(world: &mut World, only: Option<Entity>) {
-    let mut stale = stale(world);
-    stale.retain(|&entity| only.is_none_or(|only| only == entity));
+    let stale = match only {
+        // Not found among every map: an edit may fill thousands, one at a time.
+        Some(entity) => {
+            let map = Generator::of(world, entity).zip(world.get::<TileMap>(entity));
+            let needs = map.is_some_and(|(generator, map)| generator.needs_fill(map));
+            needs.then_some(entity).into_iter().collect()
+        }
+        None => stale(world),
+    };
     for entity in stale {
         let generator = Generator::of(world, entity).expect("found with one");
         let map = world.get::<TileMap>(entity).expect("found with one");

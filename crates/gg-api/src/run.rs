@@ -89,7 +89,9 @@ pub struct Status {
     ///
     /// - An author's edit is `apply`, `append`, `amend`, `undo` or `redo`, from a client or the
     ///   Inspector.
-    /// - Ticks, scripts' reloads and other scene files' saves don't set it.
+    /// - Ticks, scripts' reloads and other scene files' saves don't set it. A saved scene or prefab
+    ///   file does where it drops a generator or a grid's shapes, because what they made is then
+    ///   in no file. While any of that is left, only a save of the scene clears it.
     /// - A playing copy's edit passes through to the world as edited, setting it there.
     /// - A snapshot keeps it, as across `gg run`'s restarts.
     /// - An undo back to the saved state leaves it true.

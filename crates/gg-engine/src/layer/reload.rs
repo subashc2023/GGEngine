@@ -12,17 +12,19 @@ use tracing::{info, warn};
 use super::Context;
 #[cfg(feature = "dev")]
 use super::RefusedPrefab;
-#[cfg(doc)]
+#[cfg(any(doc, feature = "dev"))]
 use crate::World;
 use crate::assets;
 use crate::audio::{Music, Sound};
 use crate::codes;
 #[cfg(feature = "dev")]
-use crate::edits::rows::settle_maps;
+use crate::edits::rows::{Made, settle_maps};
 use crate::font::{self, Font};
 use crate::hot_reload::{Asset as HotAsset, HotReload, ReadTexture, Reloaded, Source};
 use crate::image::Image;
 use crate::model;
+#[cfg(feature = "dev")]
+use crate::scene_files::Open;
 use crate::{Model, Prefab, gltf};
 
 impl Context {
@@ -490,13 +492,19 @@ impl Context {
             .iter()
             .map(|kept| kept.world.refits_all(texts));
         let kept_refits = kept_refits.collect::<gg_core::Result<Vec<_>>>()?;
-        self.world.refit_prefab(refits);
+        // What a generator or shapes made, and the text no longer makes, is then in no file.
+        let take = |world: &mut World, open: &mut Open, refits| {
+            let made = Made::of(world);
+            world.refit_prefab(refits);
+            open.edited |= made.left_in(world);
+        };
+        take(&mut self.world, &mut self.scene.scenes.open, refits);
         if let (Some(edited), Some(refits)) = (&mut self.dev.edited, edited_refits) {
-            edited.world.refit_prefab(refits);
+            take(&mut edited.world, &mut edited.open, refits);
             settle_maps(&mut edited.world);
         }
         for (kept, refits) in self.dev.kept.iter_mut().zip(kept_refits) {
-            kept.world.refit_prefab(refits);
+            take(&mut kept.world, &mut kept.open, refits);
             settle_maps(&mut kept.world);
         }
         // What the scenes hold may differ from their files now, and a file may name what's gone.

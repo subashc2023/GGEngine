@@ -5,6 +5,8 @@
 use crate::ecs::Operation;
 use crate::reflect::Value;
 #[cfg(feature = "dev")]
+use crate::tile_gen::Generator;
+#[cfg(feature = "dev")]
 use crate::{Entity, EntityId, PrefabRoot, Sand, TerrainGen, TileGen};
 use crate::{TileMap, World};
 
@@ -75,6 +77,56 @@ pub(crate) fn make_maps(world: &mut World, maps: &[EntityId]) {
 pub(crate) fn settle_maps(world: &mut World) {
     crate::tile_gen::settle(world);
     crate::sand::settle(world);
+}
+
+/// The maps with a generator and the grids with shapes of a world, found before a file changes it.
+#[cfg(feature = "dev")]
+pub(crate) struct Made {
+    maps: Vec<Entity>,
+    grids: Vec<Entity>,
+}
+
+#[cfg(feature = "dev")]
+impl Made {
+    pub(crate) fn of(world: &World) -> Self {
+        let maps = world.query::<(Entity, &TileMap)>().map(|(map, _)| map);
+        let grids = world.query::<(Entity, &Sand)>();
+        let grids = grids.filter(|(_, sand)| !sand.shapes.is_empty());
+        Self {
+            maps: maps
+                .filter(|&map| Generator::of(world, map).is_some())
+                .collect(),
+            grids: grids.map(|(grid, _)| grid).collect(),
+        }
+    }
+
+    /// Whether what one of these had made outlasts, in `world`, its generator or shapes. It's then
+    /// in no file.
+    pub(crate) fn left_in(&self, world: &World) -> bool {
+        self.maps.iter().any(|&map| map_left(world, map))
+            || self.grids.iter().any(|&grid| grid_left(world, grid))
+    }
+}
+
+/// Whether a map or grid of `world` holds what a generator or shapes made that have gone since.
+#[cfg(feature = "dev")]
+pub(crate) fn any_left(world: &World) -> bool {
+    let mut maps = world.query::<(Entity, &TileMap)>();
+    let mut grids = world.query::<(Entity, &Sand)>();
+    maps.any(|(map, _)| map_left(world, map)) || grids.any(|(grid, _)| grid_left(world, grid))
+}
+
+#[cfg(feature = "dev")]
+fn map_left(world: &World, entity: Entity) -> bool {
+    let map = world.get::<TileMap>(entity);
+    map.is_some_and(|map| !map.tiles.is_empty() && map.made_tiles != 0)
+        && Generator::of(world, entity).is_none()
+}
+
+#[cfg(feature = "dev")]
+fn grid_left(world: &World, entity: Entity) -> bool {
+    let grid = world.get::<Sand>(entity);
+    grid.is_some_and(|grid| grid.shapes.is_empty() && !grid.cells.is_empty() && grid.made != 0)
 }
 
 /// The entity whose map `operation` or its undo needs made, if any.

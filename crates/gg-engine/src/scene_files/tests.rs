@@ -3284,6 +3284,105 @@ fn what_a_prefab_made_in_play_outlasts_its_generator() {
     assert_eq!(made(&cx), shown);
 }
 
+/// Tiles and cells that a file leaves only in the scene, as it drops what made them, are unsaved
+/// edits: the scene changed back to in play holds them. The file is a prefab's or the scene's.
+#[test]
+fn what_a_generator_gone_leaves_only_in_the_scene_is_an_unsaved_edit() {
+    let id = |n: u64| EntityId::new(n).expect("not zero");
+    let parts = |generator: &str, shape: &str| {
+        format!(
+            "Transform: (), TileMap: (), {generator} Sand: (width: 4, height: 2, materials: \
+             [(name: \"air\"), (name: \"wood\", motion: Static)], shapes: [{shape}])"
+        )
+    };
+    let generator = "TileGen: (width: 12, height: 8),";
+    let floor = "(material: \"wood\", form: Rect(x: 0, y: 1, width: 4, height: 1))";
+    let ground = |generator, shape| {
+        let parts = parts(generator, shape);
+        format!("(entities: {{\"00000000000000a1\": ({parts})}})\n")
+    };
+    let instance = "PrefabRoot: (\"ground.prefab\"), Transform: ()".to_owned();
+    let scene = |more: &str| lamp_scene("b.prefab", &format!("\"{}\": ({more}),\n", id(0x20)));
+    let held = |world: &World| {
+        let entity = world.entity(id(0x20)).expect("alive");
+        let map = world.get::<crate::TileMap>(entity).expect("a map");
+        let sand = world.get::<crate::Sand>(entity).expect("a grid");
+        (map.tiles.len(), sand.cells.material(0, 1))
+    };
+    for (prefabs, play, generator_goes) in [
+        (true, false, true),
+        (true, true, true),
+        (true, true, false),
+        (false, false, true),
+        (false, true, true),
+        (false, true, false),
+    ] {
+        let which = format!("prefab {prefabs}, play {play}, generator {generator_goes}");
+        let (left, shape) = match generator_goes {
+            true => ("", floor),
+            false => (generator, ""),
+        };
+        let name = format!("generator-gone-{prefabs}-{play}-{generator_goes}");
+        let (dir, path, _, _) = lamps(&name, &lamp_scene("b.prefab", ""));
+        save(&dir.0.join("ground.prefab"), &ground(generator, floor), 0);
+        let was = match prefabs {
+            true => instance.clone(),
+            false => parts(generator, floor),
+        };
+        save(&path, &scene(&was), 0);
+        let (mut cx, mut stack) = (started(&dir.0), Stack::default());
+        look_now(&mut cx, &mut stack);
+        stack.attach(&mut cx).expect("attached");
+        if play {
+            stack.play(&mut cx, 0);
+        }
+        cx.draw_world(1.0, 0.0, 0);
+        assert!(!open_scene::unsaved_edits(&mut cx, 0), "{which}");
+        if prefabs {
+            let prefab = cx.world().assets().prefab("ground.prefab").expect("loaded");
+            let text = ground(left, shape);
+            cx.reload_prefab(prefab, &dir.0.join("ground.prefab"), text, false);
+        } else {
+            save(&path, &scene(&parts(left, shape)), 2);
+            look_now(&mut cx, &mut stack);
+        }
+        cx.draw_world(1.0, 0.0, 1);
+        let shown = held(cx.world());
+        assert_eq!(shown, (8, Some(1)), "{which}");
+        assert!(open_scene::unsaved_edits(&mut cx, 1), "{which}");
+        if play {
+            cx.change_scene("scenes/main.ron").expect("changed");
+            cx.confirm_scene();
+            cx.draw_world(1.0, 0.0, 2);
+            assert_eq!(held(cx.world()), shown, "{which}");
+        }
+        // Nor does the scene's file, saved for something else since, hold them.
+        let more = format!("\"{}\": (Transform: ()),\n}})\n", id(0x30));
+        let text = fs::read_to_string(&path)
+            .expect("read")
+            .replace("})\n", &more);
+        save(&path, &text, 4);
+        look_now(&mut cx, &mut stack);
+        assert!(cx.world().entity(id(0x30)).is_some(), "{which}");
+        assert!(open_scene::unsaved_edits(&mut cx, 3), "{which}");
+        // Half of them save as a session's host, which takes its own save in at a tick.
+        let hosts = prefabs;
+        if hosts {
+            host(&mut stack);
+        }
+        open_scene::save(&mut cx, None, hosts).expect("saved");
+        if hosts {
+            look_now(&mut cx, &mut stack);
+            for number in 0..=DELAY {
+                assert!(stack.tick(&mut cx, Tick { number }), "{number}");
+            }
+        }
+        assert!(!open_scene::unsaved_edits(&mut cx, 4), "{which}");
+        let edited = cx.dev.edited.as_ref().map(|edited| &edited.open);
+        assert!(!edited.unwrap_or(&cx.scene.scenes.open).edited, "{which}");
+    }
+}
+
 /// Files saved with an asset that the database doesn't know yet, as a pull brings them, apply once
 /// a scan finds the asset: a prefab's file, and a scene's in the copy and the world as edited.
 #[test]
