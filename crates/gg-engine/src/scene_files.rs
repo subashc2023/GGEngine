@@ -650,7 +650,7 @@ mod watch {
     use crate::assets::Asset;
     use crate::cells::WorldCellsInternal;
     use crate::codes;
-    use crate::ecs::SceneEdit;
+    use crate::ecs::{Cut, SceneEdit};
     use crate::edits::{Done, Edit};
     use crate::layer::{Dev, Edited, Keeper, Stack};
     use crate::{Context, EntityId, World};
@@ -1125,8 +1125,9 @@ mod watch {
         let _ = cx.load_scene_assets(&text);
         let path = file.path.display();
         let author = || file.author.clone();
-        // The file as last applied, or what still reads of it once a rebuild took a field away.
-        // Where nothing does, the world's entities stand for it.
+        // The file as last applied, or what still reads of it once a rebuild took a field away or a
+        // prefab lost an entity. Where nothing does, the world's entities stand for it.
+        let mut cut = Vec::new();
         let old = match cx.world().scene_loads(&file.text) {
             Ok(()) => Some(Arc::clone(&file.text)),
             Err(error) => {
@@ -1136,8 +1137,11 @@ mod watch {
                     "{path}: the file as last applied no longer loads, so its save is compared \
                      with what still reads of it: {error:#}"
                 );
-                let readable = cx.world().scene_readable(&file.text);
-                readable.ok().map(Arc::from)
+                let readable = cx.world().scene_readable(&file.text).ok();
+                readable.map(|(text, left_out)| {
+                    cut = left_out;
+                    Arc::from(text)
+                })
             }
         };
         let deleted = match &old {
@@ -1147,6 +1151,16 @@ mod watch {
         // A cell's roots stream in the world, because its load gave them `Streamed`.
         let (old, new) = match cell {
             true => {
+                // One whose parent was cut is a root in `old` alone, not where the cell's load gave
+                // roots theirs.
+                let roots = cut.iter().filter(|cut| cut.component == "Parent");
+                let roots: Vec<Cut> = roots
+                    .map(|cut| Cut {
+                        component: "Streamed".to_owned(),
+                        ..cut.clone()
+                    })
+                    .collect();
+                cut.extend(roots);
                 let world = cx.world();
                 let old = old.and_then(|old| world.streamed_text(&old).ok().map(Arc::<str>::from));
                 (old, world.streamed_text(&text))
@@ -1162,7 +1176,7 @@ mod watch {
             // entities. All of it is one edit: a refused append undoes what came before it.
             let mut begun = false;
             loop {
-                let found = match cx.world().scene_edit(old.as_deref(), &new) {
+                let found = match cx.world().scene_edit_past(old.as_deref(), &cut, &new) {
                     Ok(found) => found,
                     Err(error) => {
                         if begun {
@@ -1208,7 +1222,7 @@ mod watch {
             // for the log. So a failure, which the edit's loads make unlikely, leaves the log
             // without it.
             if let Some(old) = &old {
-                left_out = cx.world().scene_left_out(old, &new).unwrap_or_default();
+                left_out = (cx.world().scene_left_out(old, &cut, &new)).unwrap_or_default();
             }
             Ok(())
         });

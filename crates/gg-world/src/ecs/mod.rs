@@ -105,13 +105,13 @@ use resources::Resources;
 pub use resources::{Measure, Resource, Saved};
 #[cfg(feature = "dev")]
 pub(crate) use scene::save_cell_roots;
+#[cfg(feature = "dev")]
+#[doc(hidden)]
+pub use scene::{Cut, cells_folders, write_scenes};
 pub use scene::{
     MAX_DEPTH, MOST_SCENE, Parsed, SceneName, check_scene_save, float, quote, read_scene,
     scene_text, write_scene,
 };
-#[cfg(feature = "dev")]
-#[doc(hidden)]
-pub use scene::{cells_folders, write_scenes};
 use table::{AnyColumn, Components, Row};
 pub use table::{ComponentId, RUN, Table, marked_since};
 

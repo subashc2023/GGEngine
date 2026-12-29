@@ -3266,6 +3266,83 @@ fn what_is_under_an_entity_its_prefab_no_longer_gives_moves_up() {
     check_holds(&cx, &fs::read_to_string(&path).expect("read"));
 }
 
+/// A scene file saved after a prefab's file dropped a part that its last text named applies whole,
+/// though that text no longer loads.
+///
+/// - What was under the part or named it is as the file has it now, even where it has nothing, and
+///   even if an author had taken the component away.
+/// - Unsaved edits of other entities stay.
+#[test]
+fn a_file_applies_whole_after_a_prefab_drops_a_part_it_named() {
+    let id = |n: u64| EntityId::new(n).expect("not zero");
+    let dropped = part(0x10, 0xb3);
+    let entity = |n: u64, more: &str| format!("\"{n:016x}\": ({more}Transform: ()),\n");
+    let under = |up: EntityId| format!("Parent: (\"{up}\"), ");
+    let follows = |at: &str| format!("CameraFollow: (target: {at}), ");
+    let kept = entity(0x20, "") + &entity(0x21, &under(id(0x20)));
+    let kept = kept + &entity(0x22, &follows("Some(\"0000000000000020\")"));
+    let named = follows(&format!("Some(\"{dropped}\")"));
+    let was = entity(0x12, &under(dropped))
+        + &entity(0x13, &under(id(0x20)))
+        + &entity(0x14, &named)
+        + &entity(0x15, &named)
+        + &entity(0x16, &named);
+    let now = entity(0x12, "") + &entity(0x13, "") + &entity(0x14, "");
+    let now = lamp_scene(
+        "a.prefab",
+        &(kept.clone() + &now + &[0x15, 0x16].map(|n| entity(n, &follows("None"))).concat()),
+    );
+    let was = lamp_scene("a.prefab", &(kept + &was));
+    let (dir, path, mut cx, mut stack) = lamps("part-gone-then-saved", &was);
+    stack.play(&mut cx, 0);
+    let taken = Operation::Remove {
+        entity: id(0x16),
+        component: "CameraFollow".into(),
+    };
+    apply(&mut cx, &mut stack, "gg", vec![taken]);
+    let unsaved = vec![
+        Operation::Reparent {
+            entity: id(0x21),
+            parent: Some(id(0x11)),
+        },
+        Operation::Set {
+            entity: id(0x22),
+            component: "CameraFollow".into(),
+            path: "target".into(),
+            value: Value::Option(None),
+        },
+    ];
+    apply(&mut cx, &mut stack, "gg", unsaved);
+    let root = cx.world().entity(id(0x10)).expect("alive");
+    let linked = cx.world().get::<crate::PrefabRoot>(root).expect("linked").0;
+    let without = prefab(&[(0xa1, None), (0xb2, Some(0xa1))]);
+    cx.reload_prefab(linked, &dir.0.join("a.prefab"), without, false);
+    save(&path, &now, 2);
+    look_now(&mut cx, &mut stack);
+    assert_eq!(cx.dev.reload.as_ref().expect("applied").error, None);
+    for world in [cx.world(), held(&cx)] {
+        let up = |n: u64| {
+            let entity = world.entity(id(n)).expect("alive");
+            let up = world.parent(entity).expect("alive");
+            up.and_then(|up| world.id(up))
+        };
+        assert_eq!([0x12, 0x13, 0x21].map(up), [None, None, Some(id(0x11))]);
+        let follows = |n: u64| {
+            let entity = world.entity(id(n)).expect("alive");
+            let follow = world.get::<crate::CameraFollow>(entity);
+            follow.map(|follow| follow.target)
+        };
+        assert_eq!(
+            [0x14, 0x15, 0x16, 0x22].map(follows),
+            [None, Some(None), Some(None), Some(None)]
+        );
+    }
+    client(&mut cx, &mut stack, step("gg", true));
+    check_holds(&cx, &now);
+    stack.stop(&mut cx);
+    check_holds(&cx, &now);
+}
+
 /// A save is refused, not left hanging, where its parents and the world's make a ring.
 ///
 /// The file puts one entity under another, which the game has put under the first, and drops a
@@ -4165,9 +4242,11 @@ fn new_and_open_from_a_world_leave_none_of_its_cells() {
 
 /// A saved cell file applies to its cell in like the open scene's file.
 ///
-/// It applies as an edit of its own, which an undo takes back, and a root it adds streams. A cell
-/// file made since brings its cell in. A cell file saved while a copy plays applies to the world as
-/// edited too.
+/// - It applies as an edit of its own, which an undo takes back.
+/// - A root it adds streams. So does an entity it makes a root once a prefab dropped the part that
+///   held it.
+/// - A cell file made since brings its cell in.
+/// - One saved while a copy plays applies to the world as edited too.
 #[test]
 fn a_cell_s_file_saved_applies_to_its_cell_in() {
     let dir = Scratch::new("open-scene-world-watch");
@@ -4202,6 +4281,26 @@ fn a_cell_s_file_saved_applies_to_its_cell_in() {
     cx.stream_stopped();
     cx.stream_stopped();
     assert_eq!(xs(cx.world()), [0, 1, 2, 3], "its file made since");
+    let lamp = dir.0.join("lamp.prefab");
+    save(&lamp, &prefab(&[(0xa1, None), (0xb2, Some(0xa1))]), 0);
+    let two = |parent: &str| {
+        let at = "Transform: (translation: (25.0, 0.0, 0.0))";
+        let lamp = format!("\"0000000000000030\": (PrefabRoot: (\"lamp.prefab\"), {at}),\n");
+        let held = format!("\"0000000000000031\": ({parent}{at}),\n");
+        cells_scene(&[(id_of(2).get(), 25.0)]).replace("    },\n)", &(lamp + &held + "},\n)"))
+    };
+    let path = scenes.join("cells/2_0_0.ron");
+    let under = format!("Parent: (\"{}\"), ", part(0x30, 0xb2));
+    save(&path, &two(&under), 2);
+    look_now(&mut cx, &mut stack);
+    let linked = cx.world().assets().prefab("lamp.prefab").expect("loaded");
+    cx.reload_prefab(linked, &lamp, prefab(&[(0xa1, None)]), false);
+    save(&path, &two(""), 4);
+    look_now(&mut cx, &mut stack);
+    let held = EntityId::new(0x31).expect("an ID");
+    let held = cx.world().entity(held).expect("kept");
+    assert_eq!(cx.world().parent(held).expect("alive"), None);
+    assert!(cx.world().get::<crate::Streamed>(held).is_some());
     stack.play(&mut cx, 0);
     save(&one, &cells_scene(&[(id_of(1).get(), 18.0)]), 4);
     look_now(&mut cx, &mut stack);

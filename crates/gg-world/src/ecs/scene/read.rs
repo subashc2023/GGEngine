@@ -22,6 +22,8 @@ use serde::de::{
     self, DeserializeSeed, Deserializer, EnumAccess, MapAccess, SeqAccess, VariantAccess, Visitor,
 };
 
+#[cfg(feature = "dev")]
+use super::Cut;
 use super::template::Expanding;
 #[cfg(feature = "dev")]
 use super::write::push_name;
@@ -1075,9 +1077,9 @@ pub(super) fn ids(text: &str) -> Result<Vec<EntityId>> {
     keys.entities.keys().map(|id| id.parse()).collect()
 }
 
-/// Scene `text` without what `world`'s types no longer read ([`World::scene_readable`]).
+/// What still reads of scene `text`, and what doesn't ([`World::scene_readable`]).
 #[cfg(feature = "dev")]
-pub(super) fn readable(world: &World, text: &str) -> Result<String> {
+pub(super) fn readable(world: &World, text: &str) -> Result<(String, Vec<Cut>)> {
     use std::collections::BTreeMap;
 
     use ron::value::RawValue;
@@ -1092,23 +1094,36 @@ pub(super) fn readable(world: &World, text: &str) -> Result<String> {
     let mut reading = deserializer(text)?;
     let scene = Scene::deserialize(&mut reading);
     let scene = scene.map_err(|error| syntax(&reading.span_error(error)))?;
+    // Whether each prefab linked loads, by how the text names it.
+    let mut links: HashMap<&str, bool> = HashMap::new();
     let mut entities = Vec::new();
+    let mut cut = Vec::new();
     for (id, components) in &scene.entities {
+        let entity: EntityId = id.parse()?;
         let mut left = Vec::new();
         for (name, value) in fields(components.get_ron())? {
+            let linked = (name == "PrefabRoot").then(|| {
+                *links.entry(value).or_insert_with(|| {
+                    let text = format!("(entities: {{\"{id}\": ({name}: {value})}})");
+                    parse(world, &text, false, &mut Expanding::default()).is_ok()
+                })
+            });
             let reads = |value: &str| {
+                if let Some(linked) = linked {
+                    return linked;
+                }
                 let text = format!("(entities: {{\"{id}\": ({name}: {value})}})");
                 let mut load = Load::new(world, false, None, false);
                 let read = deserializer(&text)
                     .map(|mut text| run(&mut load, &mut Staging::default(), &mut text));
                 read.is_ok_and(|read| read.is_ok())
             };
-            left.extend(readable_part(value, &reads).map(|value| (name, value)));
+            let value = readable_component(entity, &name, value, &reads, &mut cut);
+            left.extend(value.map(|value| (name, value)));
         }
-        entities.push((id, left));
+        entities.push((entity, left));
     }
-    // Each round takes a component type from every entity, for what no value tells by itself: a
-    // field without a default that the text never gave.
+    // Each round takes out what no value tells by itself.
     loop {
         let mut text = "(entities: {".to_owned();
         for (id, components) in &entities {
@@ -1118,35 +1133,131 @@ pub(super) fn readable(world: &World, text: &str) -> Result<String> {
         }
         text += "})";
         let Err(error) = parse(world, &text, false, &mut Expanding::default()) else {
-            return Ok(text);
+            return Ok((text, cut));
         };
-        let refused = error.about().and_then(|about| about.component.clone());
-        let mut taken = false;
-        for (_, components) in &mut entities {
-            let held = components.len();
-            components.retain(|(name, _)| Some(name) != refused.as_ref());
-            taken |= components.len() < held;
+        let before = cut.len();
+        if error.code() == codes::SCENE_UNKNOWN_ID {
+            // All at once: a prefab may have lost many parts, and a round reads the whole text.
+            let gone = unknown(world, &text)?;
+            let reads = |value: &str| !value.split('"').any(|part| gone.contains(part));
+            for (entity, components) in &mut entities {
+                components.retain_mut(|(name, value)| {
+                    let left = readable_component(*entity, name, value, &reads, &mut cut);
+                    left.map(|left| *value = left).is_some()
+                });
+            }
+        } else {
+            let about = error.about().cloned().unwrap_or_default();
+            let refused = about.component.unwrap_or_default();
+            // Those that lost a field of it lack what the rest may still give, so they go first.
+            let lost = cut.iter().filter(|cut| cut.component == refused);
+            let lost: HashSet<EntityId> = lost.map(|cut| cut.entity).collect();
+            let lost_first = entities.iter().any(|(entity, components)| {
+                lost.contains(entity) && components.iter().any(|(name, _)| *name == refused)
+            });
+            for (entity, components) in &mut entities {
+                components.retain(|(name, _)| {
+                    let goes = *name == refused
+                        && match &*refused {
+                            "Parent" | "PrefabRoot" => about.entity == Some(entity.get()),
+                            _ => !lost_first || lost.contains(entity),
+                        };
+                    if goes {
+                        cut.push(Cut {
+                            entity: *entity,
+                            component: refused.clone(),
+                            path: String::new(),
+                        });
+                    }
+                    !goes
+                });
+            }
         }
-        if !taken {
+        if cut.len() == before {
             return Err(error);
         }
     }
 }
 
-/// `value` without its fields, at any depth, that `reads` refuses; `None` where the rest doesn't
-/// read either.
+/// The IDs scene `text` names that neither it nor its instances' prefabs give, as it writes them.
+///
+/// Fails like [`parse`], except for those.
 #[cfg(feature = "dev")]
-fn readable_part(value: &str, reads: &dyn Fn(&str) -> bool) -> Option<String> {
+fn unknown(world: &World, text: &str) -> Result<HashSet<String>> {
+    let (load, staging) = staged(world, text, false, None)?;
+    let linked = world.component::<PrefabRoot>();
+    let mut expanding = Expanding::default();
+    let mut given = HashSet::new();
+    for entity in &load.entities {
+        let mut entries =
+            (staging.entity_slice(entity).iter()).map(|&at| &staging.entries[at as usize]);
+        if let Some(link) = entries.find(|entry| Some(entry.component) == linked) {
+            let links = staging.column(link.component).vec::<PrefabRoot>();
+            let template = expanding.template(world, links[link.row as usize].0)?;
+            given.extend(template.ids(entity.id)?);
+        }
+    }
+    let named = load.entities.iter().filter(|entity| entity.key_item == 0);
+    let unknown = named.filter(|entity| !given.contains(&entity.id));
+    Ok(unknown.map(|entity| entity.id.to_string()).collect())
+}
+
+/// [`readable_part`] of `value`, `entity`'s component `name`, adding what goes to `cut`.
+#[cfg(feature = "dev")]
+fn readable_component(
+    entity: EntityId,
+    name: &str,
+    value: &str,
+    reads: &dyn Fn(&str) -> bool,
+    cut: &mut Vec<Cut>,
+) -> Option<String> {
+    let mut paths = Vec::new();
+    let left = readable_part(value, "", reads, &mut paths);
+    if left.is_none() {
+        paths.push(String::new());
+    }
+    cut.extend(paths.into_iter().map(|path| Cut {
+        entity,
+        component: plain(name).to_owned(),
+        path,
+    }));
+    left
+}
+
+/// `value`, at `path`, without its fields, at any depth, that `reads` refuses, whose paths it adds
+/// to `cut`; `None` where the rest doesn't read either.
+#[cfg(feature = "dev")]
+fn readable_part(
+    value: &str,
+    path: &str,
+    reads: &dyn Fn(&str) -> bool,
+    cut: &mut Vec<String>,
+) -> Option<String> {
     if reads(value) {
         return Some(value.to_owned());
     }
+    let before = cut.len();
     let mut left = "(".to_owned();
     for (name, value) in fields(value).ok()? {
-        let read = readable_part(value, &|value| reads(&format!("({name}: {value})")));
-        left.extend(read.map(|value| format!("{name}: {value}, ")));
+        let path = reflect::join(path, plain(&name));
+        let reads = |value: &str| reads(&format!("({name}: {value})"));
+        match readable_part(value, &path, &reads, cut) {
+            Some(value) => left.push_str(&format!("{name}: {value}, ")),
+            None => cut.push(path),
+        }
     }
     left.push(')');
-    reads(&left).then_some(left)
+    let read = reads(&left);
+    if !read {
+        cut.truncate(before);
+    }
+    read.then_some(left)
+}
+
+/// `name` as reflection has it, from how a scene writes it.
+#[cfg(feature = "dev")]
+fn plain(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
 }
 
 /// The fields of struct `text` as their text, each with its name as a scene writes it.

@@ -428,6 +428,16 @@ struct Rope {
     length: f32,
 }
 
+/// What a cut is of, as a test lists it: the entity's last digits, and the component's field.
+#[cfg(feature = "dev")]
+fn cuts(cut: &[super::Cut]) -> Vec<String> {
+    let cut = cut.iter().map(|cut| {
+        let field = crate::reflect::join(&cut.component, &cut.path);
+        format!("{:x} {field}", cut.entity.get())
+    });
+    cut.collect()
+}
+
 /// What still reads of a text saved before its types changed. Only the fields that don't read
 /// go, at any depth, and a component goes that isn't registered or whose new field has no default.
 #[cfg(feature = "dev")]
@@ -468,11 +478,106 @@ fn a_text_from_before_its_types_changed_reads_without_what_they_lack() {
     world.register::<Leash>().expect("registered");
     world.register::<Rope>().expect("registered");
     world.scene_loads(text).expect_err("its types changed");
-    let read = world.scene_readable(text).expect("reads");
+    let (read, cut) = world.scene_readable(text).expect("reads");
     let canonical = |text: &str| world.scene_canonical(text).expect("loads");
     assert_eq!(canonical(&read), canonical(expected));
+    let gone = [
+        "a0 Gone",
+        "a0 Mover.rate",
+        "a0 Mover.stride.width",
+        "a0 Patrol.stops",
+        "b0 Rope",
+    ];
+    assert_eq!(cuts(&cut), gone);
     let error = world.scene_readable("(entities: {").expect_err("no scene");
     assert_eq!(error.code(), "scene.syntax", "{error}");
+}
+
+/// A file saved after its last text stopped loading applies what it has now where that text no
+/// longer reads, even a default or nothing. What the world changed elsewhere stays, and so does its
+/// removal of a component that the file changed only by a field that the type has no more.
+#[cfg(feature = "dev")]
+#[test]
+fn a_file_applies_where_its_old_text_no_longer_reads() {
+    let scene = |entities: [&str; 9]| {
+        let entities = entities.iter().enumerate();
+        let entities = entities.map(|(n, held)| format!("\"00000000000000a{n}\": ({held}), "));
+        format!("(entities: {{{}}})", entities.collect::<String>())
+    };
+    // The build has no `Dash`, a prefab no longer gives the entity whose ID ends in `ff`, and
+    // another doesn't load.
+    let old = scene([
+        "Patrol: (target: None, stops: [], mode: Dash)",
+        "Patrol: (target: None, stops: [], mode: Bounce(2))",
+        "Rope: (to: \"00000000000000ff\", length: 2.0)",
+        "Rope: (to: \"00000000000000a0\", length: 3.0)",
+        "Leash: (\"00000000000000ff\")",
+        "Parent: (\"00000000000000ff\")",
+        "PrefabRoot: (\"bad.prefab\")",
+        "Patrol: (target: None, stops: [], mode: Dash)",
+        "Patrol: (target: None, stops: [], mode: Bounce(3), speed: 1.0)",
+    ]);
+    let new = scene([
+        "Patrol: (target: None, stops: [], mode: Idle)",
+        "Patrol: (target: None, stops: [], mode: Bounce(2))",
+        "Rope: (to: \"00000000000000a0\", length: 2.0)",
+        "Rope: (to: \"00000000000000a0\", length: 3.0)",
+        "",
+        "",
+        "",
+        "Patrol: (target: None, stops: [], mode: Idle)",
+        "Patrol: (target: None, stops: [], mode: Bounce(3))",
+    ]);
+    let held = scene([
+        "Patrol: (target: None, stops: [], mode: Loop(pause: 1.0))",
+        "Patrol: (target: None, stops: [], mode: Bounce(7))",
+        "Rope: (to: \"00000000000000a1\", length: 2.0)",
+        "Rope: (to: \"00000000000000a0\", length: 9.0)",
+        "Leash: (\"00000000000000a0\")",
+        "Parent: (\"00000000000000a0\")",
+        "",
+        "",
+        "",
+    ]);
+    let mut world = World::seeded(22);
+    world.register::<crate::PrefabRoot>().expect("registered");
+    // Its error is about its own `Rope`, not the scene's.
+    let bad = "(entities: {\"00000000000000b0\": (Rope: (length: 1.0))})";
+    let assets = world.assets_mut();
+    assets.add_prefab("bad.prefab".into(), "bad.prefab".into(), Some(bad.into()));
+    world.register::<Patrol>().expect("registered");
+    world.register::<Leash>().expect("registered");
+    world.register::<Rope>().expect("registered");
+    world.load_scene(&held).expect("loads");
+    let (read, cut) = world.scene_readable(&old).expect("reads");
+    let gone = [
+        "a0 Patrol.mode",
+        "a6 PrefabRoot",
+        "a7 Patrol.mode",
+        "a8 Patrol.speed",
+        "a2 Rope.to",
+        "a4 Leash",
+        "a5 Parent",
+        "a2 Rope",
+    ];
+    assert_eq!(cuts(&cut), gone);
+    let edit = world.scene_edit_past(Some(&read), &cut, &new);
+    let Ok(crate::ecs::SceneEdit::Changes(changes)) = edit else {
+        panic!("no entity to make: {edit:?}");
+    };
+    Log::default()
+        .apply_all(&mut world, changes)
+        .expect("applied");
+    let expected = new
+        .replace("Bounce(2)", "Bounce(7)")
+        .replace("length: 3.0", "length: 9.0")
+        .replace("Patrol: (target: None, stops: [], mode: Bounce(3))", "");
+    let mut expects = world.emptied();
+    expects.load_scene(&expected).expect("loads");
+    assert_eq!(world.dump(), expects.dump());
+    let done = world.scene_edit_past(Some(&read), &cut, &new);
+    let nothing = crate::ecs::SceneEdit::Changes(Vec::new());
+    assert_eq!(done.expect("both load"), nothing);
 }
 
 /// A scene's worlds' cells' folders read only from its syntax, in ID order, at any types it

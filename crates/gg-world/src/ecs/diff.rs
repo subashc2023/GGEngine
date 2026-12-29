@@ -12,7 +12,7 @@ use gg_core::Result;
 #[cfg(feature = "dev")]
 use super::ops::Operation;
 #[cfg(feature = "dev")]
-use super::scene::Expanding;
+use super::scene::{Cut, Expanding};
 use super::{Entity, EntityId, World};
 #[cfg(feature = "dev")]
 use crate::ModelNode;
@@ -141,14 +141,35 @@ impl World {
     ///
     /// Without `old`, the world's entities stand for what the file held, as when a scene opens.
     /// Then each field of `new`'s entities that the world holds otherwise is set, and nothing is
-    /// removed or deleted. For an `old` that no longer loads, give what still reads of it
-    /// ([`scene_readable`](Self::scene_readable)).
+    /// removed or deleted. For an `old` that no longer loads, ask
+    /// [`scene_edit_past`](Self::scene_edit_past).
     ///
     /// Fails like [`load_scene`](Self::load_scene) for `new` and `old`.
     #[cfg(feature = "dev")]
     #[doc(hidden)]
     pub fn scene_edit(&self, old: Option<&str>, new: &str) -> Result<SceneEdit> {
+        self.scene_edit_past(old, &[], new)
+    }
+
+    /// [`scene_edit`](Self::scene_edit) from what still reads of the file's old text, without `cut`
+    /// ([`scene_readable`](Self::scene_readable)).
+    ///
+    /// The file changed what was cut, because `new` loads and can't hold it. So what `new` holds
+    /// there applies, even where it holds nothing or a default.
+    ///
+    /// Fails like `scene_edit`.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn scene_edit_past(&self, old: Option<&str>, cut: &[Cut], new: &str) -> Result<SceneEdit> {
         let _zone = gg_core::zone!();
+        let mut cuts: HashMap<EntityId, Vec<&Cut>> = HashMap::new();
+        for cut in cut {
+            cuts.entry(cut.entity).or_default().push(cut);
+        }
+        let cut_of = |id: EntityId| cuts.get(&id).into_iter().flatten().copied();
+        let cut_whole = |id: EntityId, component: &str| {
+            cut_of(id).any(|cut| cut.component == component && cut.path.is_empty())
+        };
         let mut before = self.emptied();
         if let Some(old) = old {
             before.load_scene(old)?;
@@ -228,8 +249,8 @@ impl World {
                 // A link the file changes is taken first, so the rest may set what the prefab
                 // gives.
                 let was = match old {
-                    Some(_) => link(&before, before.entity(id)),
-                    None => link(self, Some(entity)),
+                    Some(_) if !cut_whole(id, LINK) => link(&before, before.entity(id)),
+                    _ => link(self, Some(entity)),
                 };
                 let now = link(self, Some(entity));
                 let component = || reflect::Ident::from(LINK);
@@ -368,22 +389,37 @@ impl World {
                 let a = before.entity(id);
                 names.extend(a.into_iter().flat_map(|a| components(&before, a)));
             }
+            names.extend(cut_of(id).map(|cut| &*cut.component));
             names.retain(|&name| name != PARENT);
             names.sort_unstable();
             names.dedup();
             for name in names {
-                let was = a.and_then(|a| held.get_field(a, name, "").ok());
+                let whole = cut_whole(id, name);
+                let was = a.filter(|_| !whole);
+                let was = was.and_then(|a| held.get_field(a, name, "").ok());
                 let is = after.get_field(b, name, "").ok();
                 let now = self.get_field(entity, name, "").ok();
                 let component = || reflect::Ident::from(name.to_owned());
+                // What the file has now where its old text was cut. A field its type no longer has
+                // has nothing.
+                let cut = cut_of(id).filter(|cut| cut.component == name);
+                let cut: Vec<(&str, Value)> = cut
+                    .filter_map(|Cut { path, .. }| {
+                        let value = after.get_field(b, name, path).ok()?;
+                        Some((&**path, value))
+                    })
+                    .collect();
                 match (was, is, now) {
-                    (Some(_), None, Some(_)) => operations.push(Operation::Remove {
-                        entity: id,
-                        component: component(),
-                    }),
+                    (was, None, Some(_)) if whole || was.is_some() => {
+                        operations.push(Operation::Remove {
+                            entity: id,
+                            component: component(),
+                        });
+                    }
                     // Added unless the game took away what the file holds as the file held it.
                     (was, Some(is), None)
-                        if was.as_ref().is_none_or(|was| !same(was, held, &is, &after)) =>
+                        if was.as_ref().is_none_or(|was| !same(was, held, &is, &after))
+                            || !cut.is_empty() =>
                     {
                         operations.push(Operation::Add {
                             entity: id,
@@ -402,6 +438,11 @@ impl World {
                     (Some(was), Some(is), Some(_)) => {
                         let mut changed = Vec::new();
                         changes(&was, held, &is, &after, String::new(), &mut changed);
+                        for (path, value) in cut {
+                            if changed.iter().all(|(at, _)| at != path) {
+                                changed.push((path.to_owned(), value));
+                            }
+                        }
                         for (path, value) in changed {
                             let now = self.get_field(entity, name, &path).ok();
                             if now.is_some_and(|now| same(&now, self, &value, &after)) {
@@ -422,7 +463,8 @@ impl World {
             let there = |parent: Option<EntityId>| {
                 parent.is_none_or(|parent| self.entity(parent).is_some())
             };
-            let mut moved = a.is_none_or(|a| parent_id(held, a) != parent);
+            let mut moved = a.is_none_or(|a| parent_id(held, a) != parent)
+                || (cut_whole(id, PARENT) && !given_now.contains(&id));
             let then = match parent.filter(|_| moved && there(parent)) {
                 Some(parent) => self.entity(parent),
                 None if moved && parent.is_none() => None,
@@ -582,6 +624,8 @@ impl World {
     /// [`scene_edit`](Self::scene_edit) leaves them out. They come in ID order, each with the
     /// [`Name`](crate::Name) the file gives it.
     ///
+    /// - What was `cut` from `old` counts as held otherwise
+    ///   ([`scene_edit_past`](Self::scene_edit_past)).
     /// - Asked once the edit applied, the list also has each new entity left out under a deleted
     ///   one.
     /// - The entities a prefab's instance gives are left to its root.
@@ -589,16 +633,26 @@ impl World {
     /// Fails like [`load_scene`](Self::load_scene) for `new` and `old`.
     #[cfg(feature = "dev")]
     #[doc(hidden)]
-    pub fn scene_left_out(&self, old: &str, new: &str) -> Result<Vec<(EntityId, Option<String>)>> {
+    pub fn scene_left_out(
+        &self,
+        old: &str,
+        cut: &[Cut],
+        new: &str,
+    ) -> Result<Vec<(EntityId, Option<String>)>> {
         let _zone = gg_core::zone!();
         let mut before = self.emptied();
         before.load_scene(old)?;
         let mut after = self.emptied();
         after.load_scene(new)?;
         let given = given(&after)?;
+        let cut: HashSet<EntityId> = cut.iter().map(|cut| cut.entity).collect();
         let mut left: Vec<EntityId> = scene_ids(&after)
             .filter(|&id| self.entity(id).is_none() && !given.contains(&id))
-            .filter(|&id| before.entity(id).is_none() || differs(id, &before, &after).is_some())
+            .filter(|id| {
+                cut.contains(id)
+                    || before.entity(*id).is_none()
+                    || differs(*id, &before, &after).is_some()
+            })
             .collect();
         left.sort_unstable();
         let named = |id: EntityId| {
@@ -1251,7 +1305,7 @@ mod tests {
             "nothing left"
         );
         assert_eq!(
-            world.scene_left_out(&old, &new).expect("both load"),
+            world.scene_left_out(&old, &[], &new).expect("both load"),
             [(c_id, None)],
             "c, which the game deleted and the file moved; not b, which the file deleted"
         );
@@ -1418,7 +1472,7 @@ mod tests {
         assert!(world.entity(n_id).is_none(), "its parent is gone");
         // Not p, because the file doesn't change p.
         assert_eq!(
-            world.scene_left_out(&old, &new).expect("both load"),
+            world.scene_left_out(&old, &[], &new).expect("both load"),
             [(n_id, Some("Kid".to_owned()))],
             "n, under p, which the game deleted, by the name the file gives"
         );

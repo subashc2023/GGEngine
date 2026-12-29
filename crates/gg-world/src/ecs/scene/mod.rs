@@ -186,6 +186,17 @@ pub enum SceneName<'a> {
     Text(&'a str),
 }
 
+/// What [`World::scene_readable`] leaves out of an entity's component.
+#[cfg(feature = "dev")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct Cut {
+    pub entity: EntityId,
+    pub component: String,
+    /// The field, as [`World::get_field`] takes it; empty for the whole component.
+    pub path: String,
+}
+
 impl World {
     /// `roots` and their descendants as canonical scene text; one root makes a prefab.
     ///
@@ -361,22 +372,26 @@ impl World {
         read::ids(text)
     }
 
-    /// Scene `text` without what the world's types no longer read, for a text that loaded in a
-    /// build before this one.
+    /// Scene `text` without what no longer reads, and what that is, for a text that loaded before
+    /// the types or the prefabs it names changed.
     ///
     /// Each entity stays, and so does every field that reads as it did.
     ///
     /// - A field goes that its type lacks, or whose value isn't of its type or names an asset not
-    ///   loaded. One inside a list, a tuple or a variant takes the whole of that with it.
-    /// - A component goes that isn't registered, or that reads with none of its fields.
-    /// - A component type goes from every entity where one still doesn't load, such as with a new
-    ///   field that has no default.
+    ///   loaded or an entity that's gone, as one its prefab no longer gives. One inside a list, a
+    ///   tuple or a variant takes the whole of that with it.
+    /// - A component goes that isn't registered, or that reads with none of its fields, and a link
+    ///   to a prefab that doesn't load.
+    /// - A `Parent` goes that makes a ring.
+    /// - Another component that still doesn't load goes from the entities that lost a field of it.
+    ///   Without any, its type goes from every entity, such as with a new field that has no
+    ///   default.
     ///
     /// Fails like [`load_scene`](Self::load_scene) into the world without its entities, for text
     /// that doesn't load even so.
     #[cfg(feature = "dev")]
     #[doc(hidden)]
-    pub fn scene_readable(&self, text: &str) -> Result<String> {
+    pub fn scene_readable(&self, text: &str) -> Result<(String, Vec<Cut>)> {
         let _zone = gg_core::zone!();
         read::readable(&self.emptied(), text)
     }
