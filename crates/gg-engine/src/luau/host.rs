@@ -1376,10 +1376,12 @@ impl Host {
         if !failed.is_empty() {
             let mut scripts_changed = false;
             for (path, error) in failed {
-                let is_script = self.scripts.iter().any(|loaded| loaded.path == path)
-                    || prev_scripts.iter().any(|loaded| loaded.path == path);
-                let then = if is_script {
+                let ran = prev_scripts.iter().any(|loaded| loaded.path == path);
+                let is_script = ran || self.scripts.iter().any(|loaded| loaded.path == path);
+                let then = if ran {
                     "the script runs as it did"
+                } else if is_script {
+                    "it runs nothing until a save of it loads"
                 } else {
                     "the module, and the scripts that require it, run as they did"
                 };

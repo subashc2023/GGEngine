@@ -5042,6 +5042,38 @@ fn files_saved_in_a_folder_load_after_what_they_need() {
     );
 }
 
+/// A refused save's warning says whether the script runs as it did, or never ran.
+#[test]
+fn a_refused_save_says_whether_its_script_runs() {
+    let dir = Scratch::new("luau-refused-save");
+    let (mut cx, mut host) = loaded(&dir, &[]);
+    host.load_folder(&mut cx, "scripts").expect("loaded");
+    let log = dir.0.join("log");
+    let file = fs::File::create(&log).expect("made");
+    let lines = tracing_subscriber::fmt::layer().with_writer(std::sync::Mutex::new(file));
+    let _logged = crate::testing::logged_with(lines);
+    let [never, ran] = [
+        "; it runs nothing until a save of it loads",
+        "; the script runs as it did",
+    ];
+    let said = |text: &str| {
+        fs::read_to_string(&log)
+            .expect("read")
+            .matches(text)
+            .count()
+    };
+    save(&mut cx, "scripts/foe.luau", "error(1)").expect_err("it fails");
+    assert_eq!((said(never), said(ran)), (1, 0));
+    save(
+        &mut cx,
+        "scripts/foe.luau",
+        "return gg.declare(\"Foe\", {})",
+    )
+    .expect("a script");
+    save(&mut cx, "scripts/foe.luau", "error(1)").expect_err("it fails");
+    assert_eq!((said(never), said(ran)), (1, 1));
+}
+
 /// A restored run loads a script whose module's file fails as its snapshot held them, warning
 /// why. Its watch then reads the files, so a fixed module reloads the script.
 #[cfg(feature = "dev")]

@@ -1781,7 +1781,7 @@ impl Hosts {
     /// - Neither: the host that loaded a folder holding `path` adds it there, as a script or a
     ///   module. Outside such folders, it's added as a module ([`add_module`]).
     ///
-    /// Logs why it's refused. A refused script or module runs as it did.
+    /// Logs why it's refused. A refused script or module runs as it did, if it had loaded.
     ///
     /// # Errors
     ///
@@ -1806,6 +1806,7 @@ impl Hosts {
             self.failed.borrow_mut().remove(path);
         }
         let module = self.store.borrow().contains_key(path);
+        let ran = host.is_some();
         let folder = || self.hosts().find(|host| host.borrow().holds(path));
         let reloaded = match host {
             Some(host) => host.borrow_mut().reload(world, path, text),
@@ -1819,9 +1820,10 @@ impl Hosts {
             },
         };
         if let Err(error) = &reloaded {
-            let then = match module {
-                true => "the module, and the scripts that require it, run as they did",
-                false => "the script runs as it did",
+            let then = match (module, ran) {
+                (true, _) => "the module, and the scripts that require it, run as they did",
+                (false, true) => "the script runs as it did",
+                (false, false) => "it runs nothing until a save of it loads",
             };
             gg_core::log_warn!(error, script = path, "{error:#}; {then}");
         }

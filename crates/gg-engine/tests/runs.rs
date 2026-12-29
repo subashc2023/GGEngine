@@ -22,6 +22,8 @@ mod run_log;
 #[path = "support/session.rs"]
 mod session;
 
+#[path = "runs/args.rs"]
+mod args;
 #[cfg(feature = "dev")]
 #[path = "runs/front_end.rs"]
 mod front_end;
@@ -63,6 +65,12 @@ struct Case {
 }
 
 const CASES: &[Case] = &[
+    Case {
+        key: "args",
+        name: "args::a_run_that_refuses_its_arguments_logs_why",
+        gpu: false,
+        run: args::run,
+    },
     #[cfg(feature = "dev")]
     Case {
         key: "front_end",

@@ -502,8 +502,13 @@ impl ReadTexture {
 
 enum Message {
     Watch(Source),
-    /// `asset`'s file is at a new path (renamed or moved) and holds what it did.
-    Moved(Asset, PathBuf),
+    /// `asset`'s file is at a new path (renamed or moved) and holds what it did. Its log lines
+    /// call it `name` from then on.
+    Moved {
+        asset: Asset,
+        name: String,
+        path: PathBuf,
+    },
     /// A removed texture or model: watch it no more.
     Unwatch(Asset),
 }
@@ -540,7 +545,7 @@ struct Seen(AtomicU64);
 /// An asset whose file is under the asset root. [`HotReload::follow`] follows it.
 struct Followed {
     asset: Asset,
-    /// The name it was loaded as.
+    /// The name it was loaded as, which its log lines give. A name that is its path moves with it.
     name: String,
     /// Its asset ID, once the database has one for its file.
     ///
@@ -662,6 +667,9 @@ impl HotReload {
                 continue;
             }
             let path = root.join(at);
+            if followed.at.as_deref() == Some(&*followed.name) {
+                at.clone_into(&mut followed.name);
+            }
             let name = followed.name.clone();
             // Never read, so the first look reads it.
             let read_at = SystemTime::UNIX_EPOCH;
@@ -678,7 +686,11 @@ impl HotReload {
                     path,
                     read_at,
                 }),
-                (_, asset) => Message::Moved(asset.clone(), path),
+                (_, asset) => Message::Moved {
+                    asset: asset.clone(),
+                    name,
+                    path,
+                },
             });
             followed.at = Some(at.into());
         }
@@ -876,22 +888,35 @@ fn take(
             // read and sent back.
             *before = None;
         }
-        Message::Moved(asset, path) => {
+        Message::Moved { asset, name, path } => {
             let found = (watched.iter_mut().flatten())
                 .find(|(source, _)| source.asset() == Some(asset.clone()));
             if let Some((source, files)) = found {
                 files.moved(&path);
                 match source {
                     Source::Shader(_) => {}
-                    Source::Texture { path: was, .. }
-                    | Source::Model { path: was, .. }
-                    | Source::Font { path: was, .. }
-                    | Source::Prefab { path: was, .. }
-                    | Source::Ui { path: was, .. }
-                    | Source::Sound { path: was, .. }
-                    | Source::Music { path: was, .. }
-                    | Source::Scene { path: was, .. }
-                    | Source::Cells { path: was, .. } => *was = path,
+                    Source::Texture {
+                        path: at, name: of, ..
+                    }
+                    | Source::Model {
+                        path: at, name: of, ..
+                    }
+                    | Source::Font {
+                        path: at, name: of, ..
+                    }
+                    | Source::Prefab {
+                        path: at, name: of, ..
+                    }
+                    | Source::Ui {
+                        path: at, name: of, ..
+                    }
+                    | Source::Sound {
+                        path: at, name: of, ..
+                    }
+                    | Source::Music {
+                        path: at, name: of, ..
+                    } => (*at, *of) = (path, name),
+                    Source::Scene { path: at, .. } | Source::Cells { path: at, .. } => *at = path,
                 }
             }
         }
@@ -1689,6 +1714,54 @@ mod tests {
         crate::image::tests::png(color, depth, width, &pixels, None)
     }
 
+    /// Once its file is renamed, an asset's log lines name it by its new path, unless a layer named
+    /// it otherwise.
+    #[test]
+    fn a_renamed_file_s_asset_is_named_by_its_new_path() {
+        let (messages, sent) = mpsc::channel();
+        let mut hot = HotReload {
+            sent: 0,
+            messages: Some(messages),
+            reloaded: mpsc::channel().1,
+            followed: Vec::new(),
+            seen: Arc::default(),
+            looked_at: None,
+            scenes_gen: 0,
+            watched_scenes: BTreeMap::new(),
+            watched_cells: None,
+        };
+        let id: AssetId = "5f3c9a1e07b2d846".parse().expect("an ID");
+        let root = Path::new("root");
+        let mut watched = Vec::new();
+        for (index, name) in ["models/floor.model", "the floor"].into_iter().enumerate() {
+            let source = Source::Model {
+                model: Model::new(index),
+                name: name.to_owned(),
+                path: root.join("models/floor.model"),
+                files: Vec::new(),
+                read_at: SystemTime::now(),
+            };
+            hot.watch(source, Some(id), Some("models/floor.model".into()));
+        }
+        let mut catalog = Catalog::default();
+        for renamed in ["models/deck.model", "models/plank.model"] {
+            let deck = crate::assets::Cataloged {
+                kind: gg_api::asset::AssetKind::Model,
+                id: Some(id),
+                present: true,
+                problem: None,
+            };
+            catalog.assets.insert(renamed.into(), deck);
+            catalog.ids.insert(id, renamed.into());
+            hot.follow(&catalog, root);
+            for message in sent.try_iter() {
+                take(message, &mut watched, &mut None);
+            }
+            let named = watched.iter().flatten().map(|(source, _)| source.name());
+            assert_eq!(named.collect::<Vec<_>>(), [renamed, "the floor"]);
+        }
+    }
+
     #[test]
     fn a_texture_or_a_model_edited_comes_back_read_and_one_moved_is_followed() {
         let scratch = Scratch::new("watch-assets");
@@ -1755,7 +1828,11 @@ mod tests {
         fs::rename(&image, &renamed).expect("renamed");
         let asset = Asset::Texture(Texture::WHITE);
         messages
-            .send(Message::Moved(asset, renamed.clone()))
+            .send(Message::Moved {
+                asset,
+                name: "b.png".to_owned(),
+                path: renamed.clone(),
+            })
             .expect("sent");
         let more = reloaded.recv_timeout(LOOK * 5);
         assert!(more.is_err(), "nothing comes back as it was");

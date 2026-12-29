@@ -534,7 +534,12 @@ fn paths_lead_to_fields_and_their_hints() {
         ("Sprite", "sampler.x", "which has no variant `x`"),
         ("Sprite", "sampler.LinearClamp", "has no fields"),
         ("Sprite", "rect[2]", "whose elements are `[0]` to `[1]`"),
-        ("Sprite", "rect.x", "which has no `x`"),
+        (
+            "Sprite",
+            "rect.x",
+            "which has no `x`: write an element as `rect[0]`",
+        ),
+        ("Sprite", "rect.1", "write an element as `rect[1]`"),
         (
             "Transform",
             "spin",

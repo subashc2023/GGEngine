@@ -1529,11 +1529,11 @@ fn run_args(
                 error.code(),
                 args::usage(program)
             );
-            // A build without `dev` has no console, so the log keeps the refusal.
-            if !cfg!(feature = "dev") {
-                let _log = gg_core::log::init(app.name, Some(&log_dir(app.name)), true);
-                gg_core::log_error!(error);
-            }
+            // The log keeps the refusal, for `gg run` to tell, and for a player's build, which has
+            // no console.
+            let console = !cfg!(feature = "dev");
+            let _log = gg_core::log::init(app.name, Some(&log_dir(app.name)), console);
+            gg_core::log_error!(error);
             return ExitCode::from(2);
         }
     };

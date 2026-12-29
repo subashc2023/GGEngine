@@ -499,7 +499,16 @@ impl World {
         }
         let template = Expanding::default().template(self, prefab)?;
         let named = format!("prefab `{}`", self.assets.prefab_path(prefab));
-        self.linkable(root, template, &named)?;
+        self.linkable(root, template, &named).map_err(|error| {
+            if error.code() != codes::ECS_PREFAB_MISSING {
+                return error;
+            }
+            let message = format!(
+                "{error}: a link spawns nothing, so the entity and those under it must hold all \
+                 that the prefab gives"
+            );
+            error.with_message(message)
+        })?;
         self.put(root, PrefabRoot(prefab)).expect("alive");
         Ok(())
     }
@@ -534,11 +543,7 @@ impl World {
         let mut handles = None;
         for (part, &id) in instance.ids.iter().enumerate() {
             let missing = |what: String| {
-                let message = format!(
-                    "{prefab} gives {what}, which isn't there to link: its subtree holds the \
-                     entities and components a prefab gives, under the IDs it mixes for them, to \
-                     link"
-                );
+                let message = format!("{prefab} gives {what}, which isn't there");
                 let about = About::default().entity(id.get());
                 Error::new(codes::ECS_PREFAB_MISSING, message).with_about(about)
             };

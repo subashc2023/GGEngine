@@ -1834,7 +1834,11 @@ fn a_prefab_the_playing_copy_cant_link_is_not_saved() {
     cx.world_mut().despawn(taken).expect("alive");
     let refused = cx.save_prefab(main, None).err().expect("refused");
     assert_eq!(refused.code(), "ecs.prefab_missing", "{refused}");
-    assert!(refused.to_string().contains("stop"), "{refused}");
+    let says = format!(
+        "play has changed what a prefab of entity {main} would hold, so stop \
+         the game to save it: the prefab saved gives entity {child}, which isn't there"
+    );
+    assert_eq!(refused.to_string(), says);
     assert!(!dir.0.join("prefabs").exists(), "nothing written");
     stack.stop(&mut cx);
     cx.save_prefab(main, None).expect("saved as edited");

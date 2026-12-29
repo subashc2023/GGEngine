@@ -275,6 +275,13 @@ impl Resolved {
                 self.steps.push(Step::Part(index));
                 self.ty = (**inner).clone();
             }
+            (Type::Array(..) | Type::List(_), Segment::Field(name)) => {
+                let index = name.parse::<u32>().unwrap_or(0);
+                return none(format!(
+                    "{}, which has no `{name}`: write an element as `{walked}[{index}]`",
+                    here(types, &orig_ty)
+                ));
+            }
             _ => {
                 return none(format!(
                     "{}, which has no `{segment}`",

@@ -1045,6 +1045,13 @@ fn instances_take_what_their_prefab_changes_and_keep_the_rest() {
     let error = world.refits(lamp, &cycle).err().expect("a cycle");
     assert_eq!(error.code(), "scene.prefab_cycle", "{error:#}");
     assert_eq!(world.hash(), hash, "nothing changed");
+    // A save needs the text last taken, as from a build that had a type of it, to load.
+    let gone = changed.replace("Lamp: (", "Torch: (");
+    (world.assets_mut()).set_prefab_text(lamp, gone.into());
+    let error = world.save_scene(&[root]).expect_err("no such type");
+    assert_eq!(error.code(), "reflect.unknown_type", "{error:#}");
+    let says = "a prefab's text as last taken doesn't load: in prefab `lamp.prefab`, ";
+    assert!(error.to_string().contains(says), "{error}");
 }
 
 /// Tiles drawn on a prefab's generated map reach the instances nobody drew on, which a save then

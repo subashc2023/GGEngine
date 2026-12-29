@@ -439,8 +439,9 @@ pub(crate) fn entity_matches_baseline(
 ///
 /// The entities they give join `saved` with their roots.
 ///
-/// Fails like [`Expanding::template`], and with `scene.prefab_missing` for an entity the prefab
-/// gives that code despawned.
+/// Fails like [`Expanding::template`], saying that the text is the prefab's as last taken, whose
+/// file may hold another by now. Fails with `scene.prefab_missing` for an entity the prefab gives
+/// that code despawned.
 fn instances(world: &World, saved: &mut Vec<(EntityId, Entity)>) -> Result<Claims> {
     let depth = |mut entity: Entity| {
         let mut depth = 0;
@@ -461,7 +462,15 @@ fn instances(world: &World, saved: &mut Vec<(EntityId, Entity)>) -> Result<Claim
         if claims.has(id) {
             continue;
         }
-        let instance = world.instance(root, &mut expanding)?.expect("linked");
+        let instance = world.instance(root, &mut expanding).map_err(|error| {
+            let message = format!(
+                "a scene saves what its instances change of their prefabs, but a prefab's text as \
+                 last taken doesn't load: {error}. The prefab's file may hold another text by now: \
+                 save the file with one that loads"
+            );
+            error.with_message(message)
+        })?;
+        let instance = instance.expect("linked");
         if let Some(gone) = instance.ids[1..]
             .iter()
             .find(|&&id| world.entity(id).is_none())
