@@ -32,7 +32,7 @@ pub(super) struct Module {
     /// The text it ran.
     pub(super) text: String,
     /// What its chunk returned, frozen.
-    value: Lua_,
+    pub(super) value: Lua_,
     /// The modules it reached through `require`, directly or not.
     pub(super) requires: Vec<String>,
     /// By each of its functions' index in its bytecode: where a closure of it keeps state, if it

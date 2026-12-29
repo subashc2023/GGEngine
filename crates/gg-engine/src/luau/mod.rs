@@ -1499,6 +1499,15 @@ impl Scripts {
             true => host.load_any(cx.world_mut(), name, text.clone(), None)?,
             false => Some(host.load(cx.world_mut(), name, text.clone())?),
         };
+        // The snapshot's script isn't a module now if its file was read as it's written, which a
+        // reload refuses too.
+        let script = cx.script.hosts.kept.get(name);
+        if !kept
+            && loaded.is_none()
+            && script.is_some_and(|text| compile::scan_components(text).0.is_some())
+        {
+            host.refuse_empty(name)?;
+        }
         drop(host);
         #[cfg(feature = "dev")]
         if !cx.reads_package() {
@@ -1587,8 +1596,12 @@ impl Scripts {
             if cx.script.hosts.store.borrow().contains_key(&name) {
                 continue;
             }
-            let text = (read(cx, &path).ok())
-                .or_else(|| cx.script.hosts.kept.get(&name).cloned())
+            let kept = cx.script.hosts.kept.get(&name);
+            let declares = |text: &String| compile::scan_components(text).0.is_some();
+            // A script loads as the snapshot held it where its file declares none any more.
+            let lost = |text: &String| kept.is_some_and(declares) && !declares(text);
+            let text = (read(cx, &path).ok().filter(|text| !lost(text)))
+                .or_else(|| kept.cloned())
                 .unwrap_or_default();
             files.push(path);
             texts.push((name, text));

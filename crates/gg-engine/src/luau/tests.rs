@@ -5096,6 +5096,50 @@ fn a_restore_loads_a_script_that_fails_as_its_snapshot_held_it() {
     assert_eq!(cx.world().get::<Mover>(mover).expect("a mover").steps, 106);
 }
 
+/// A restored run's folder keeps the component of a script whose file declares none any more, as
+/// read while it's written or with a typo: the script loads as the snapshot held it, before those
+/// that name its component. A file that is a module now loads as one.
+#[test]
+fn a_restored_folder_keeps_the_component_of_a_script_that_lost_its_declaration() {
+    let dir = Scratch::new("luau-folder-restore");
+    let scripts = dir.0.join("scripts");
+    let foe = "local Foe = gg.declare(\"Foe\", { worth = 2 })\nreturn Foe\n";
+    // First in the folder's order, but for its need of `Foe`.
+    let ally = "local Foe = gg.component(\"Foe\")\n\
+            local Ally = gg.declare(\"Ally\", { by = 1 })\n\
+            function Ally.added(entity) entity[Ally.by] = entity[Foe.worth] end\n\
+            return Ally\n";
+    let applied = [("ally", ally), ("foe", foe)];
+    let applied = applied.map(|(name, text)| (format!("scripts/{name}.luau"), text.to_owned()));
+    let restored = |ally: &str, foe: &str| {
+        let (mut cx, mut host) = loaded(&dir, &[]);
+        fs::write(scripts.join("ally.luau"), ally).expect("written");
+        fs::write(scripts.join("foe.luau"), foe).expect("written");
+        let logged = crate::testing::logged();
+        cx.script.hosts.keep(&applied);
+        let declared = host.load_folder(&mut cx, "scripts");
+        cx.script.hosts.keep(&[]);
+        let codes = logged.codes.try_iter().filter(|code| !code.is_empty());
+        (declared.expect("loaded"), codes.collect::<Vec<_>>())
+    };
+    let both = ["Ally", "Foe"].map(str::to_owned).to_vec();
+    assert_eq!(restored(ally, foe), (both.clone(), Vec::new()));
+    let refused = vec!["script.bad".to_owned()];
+    for broken in ["", "-- Foe", &foe.replace("declare", "declar")] {
+        assert_eq!(
+            restored(ally, broken),
+            (both.clone(), refused.clone()),
+            "{broken:?}"
+        );
+    }
+    let alone = "return gg.declare(\"Ally\", {})\n";
+    let ally = vec!["Ally".to_owned()];
+    assert_eq!(
+        restored(alone, "return { worth = 2 }\n"),
+        (ally, Vec::new())
+    );
+}
+
 /// A restore that takes a module's text from its snapshot runs again each module that required the
 /// file's text. So the script runs on the snapshot's module, and what it keeps of that module is
 /// checked against the text that made it.

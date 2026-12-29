@@ -1236,10 +1236,16 @@ impl Stack {
             hang::stranger();
         }
         self.tell_session(cx);
-        // A script whose file fails loads as the snapshot held it.
+        // A script whose file fails loads as the snapshot held it, and so do the mods where one
+        // fails: the world's components of its types would leave with them. Another run's mods
+        // aren't this game's to fall back to.
         cx.script.hosts.keep(&snapshot.scripts);
+        if !self.took_world {
+            cx.script.mods.kept.clone_from(&snapshot.mods);
+        }
         let loaded = self.load(cx);
         cx.script.hosts.keep(&[]);
+        cx.script.mods.kept.clear();
         loaded?;
         cx.run.attached = true;
         // The view's first frames show at the exposure the snapshot's run last showed.

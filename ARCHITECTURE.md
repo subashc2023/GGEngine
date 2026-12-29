@@ -479,7 +479,9 @@ the details.
     broken mods don't take working ones down.
   - A refused mod's component types leave the world. So the run's mods and data are what a load of
     those mods alone gives a replay.
-  - A refused mod warns, and the game runs without it.
+  - A refused mod warns, and the game runs without it. A restored run instead loads the mods as its
+    snapshot held them, if it held that one: a mistake in a mod's file must not take the mod's
+    components from the world, and from the scene at its next save.
   - A mod past its deadline is off for the run (`mod.deadline`): its calls end there, and its hooks
     run no more.
     - Its texts, types, components and data stay. So nothing is torn out of the world, and other

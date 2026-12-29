@@ -157,7 +157,12 @@ pub(super) fn spend_rerun(reruns: Option<&mut u64>, cost: u64) -> bool {
 ///
 /// A run's mods go whole into its snapshots and recording, data scripts included. So a lockstep
 /// joiner runs its host's mods, and a replay runs its recording's, each granted no more than its
-/// own game grants. A run restored from a snapshot loads those installed.
+/// own game grants.
+///
+/// A run restored from a snapshot, such as a restart, loads those installed. If one that the
+/// snapshot held is refused, the mods load as the snapshot held them, warning with the refusal's
+/// code. So the world keeps its components of their types. If one is refused so too, the game runs
+/// without it, and its components leave the world.
 pub struct Mods {
     set: Common<Set>,
 }
@@ -290,6 +295,9 @@ pub(crate) struct RunMods {
     pub(crate) dir: Option<PathBuf>,
     /// A replay's recorded mods, run in place of those installed.
     pub(crate) recorded: Option<Vec<ModText>>,
+    /// As a local run restores, its snapshot's mods, for mods whose files fail to load. Empty
+    /// otherwise.
+    pub(crate) kept: Vec<ModText>,
     /// The record of installed mods in play, in a run that keeps one.
     pub(crate) record: Option<Arc<Record>>,
     /// Whether a SyncTest runs each tick again, so its mods have no deadline by the clock.
@@ -354,6 +362,8 @@ impl Mods {
                 .collect(),
         });
         let own: Vec<ModText> = own.collect();
+        // Those refused as their files were read.
+        let mut unread = Vec::new();
         let (own, others) = match &cx.script.mods.recorded {
             Some(recorded) => {
                 hang::mods(&names(recorded.iter().filter(|text| !own.contains(text))));
@@ -368,7 +378,7 @@ impl Mods {
                 let left = MOST_LOAD.saturating_sub(taken);
                 let record = cx.script.mods.record.as_deref();
                 let installed = (cx.script.mods.dir.as_deref())
-                    .map(|dir| installed(dir, room, left, record))
+                    .map(|dir| installed(dir, room, left, record, &mut unread))
                     .unwrap_or_default();
                 let names = names(&installed);
                 hang::mods(&names);
@@ -393,7 +403,16 @@ impl Mods {
             pool,
             deadline: timed.then_some(DEADLINE),
         };
-        set.load_ordered(cx.world_mut(), own, others, as_ordered);
+        // One the player starts without stays out.
+        let held = |text: &ModText| {
+            let record = cx.script.mods.record.as_deref();
+            record.is_some_and(|record| {
+                manifest(&text.manifest).is_ok_and(|manifest| record.holds(&manifest.name))
+            })
+        };
+        let kept = cx.script.mods.kept.iter().filter(|text| !held(text));
+        let kept = kept.cloned().collect();
+        set.load_given(cx.world_mut(), own, others, as_ordered, unread, kept);
         let set = Common::new(set);
         cx.script.mods.sets.retain(|kept| kept.strong_count() > 0);
         cx.script.mods.sets.push(set.downgrade());
@@ -424,6 +443,7 @@ impl Mods {
 
 impl Set {
     /// Loads the game's `own` mods and `others`, as [`Mods::load`] says, in place of those it held.
+    /// Returns those it refused.
     ///
     /// When `as_ordered` is false, `own` mods load before `others` (dependencies first, then by
     /// name). A recording's mods and another run's pass `as_ordered` true: they're already in the
@@ -435,9 +455,10 @@ impl Set {
         own: Vec<ModText>,
         others: Vec<ModText>,
         as_ordered: bool,
-    ) {
+    ) -> Vec<Refused> {
         world.mods_loaded();
         self.mods.clear();
+        let mut refused = Vec::new();
         let types = world.component_types().len();
         let beside = !others.is_empty();
         let own_len = own.len();
@@ -448,7 +469,7 @@ impl Set {
             let manifest = match manifest(&text.manifest) {
                 Ok(manifest) => manifest,
                 Err(error) => {
-                    gg_core::log_warn!(error, "{error:#}; the game runs without it");
+                    refused.push(Refused { name: None, error });
                     continue;
                 }
             };
@@ -459,7 +480,7 @@ impl Set {
             };
             match self.check(&read, &manifest, &text) {
                 Ok(()) => read.push((rank, manifest, text)),
-                Err(error) => refuse(&manifest.name, &error),
+                Err(error) => refused.push(Refused::new(&manifest.name, error)),
             }
         }
         if let Some((_, first)) = texts.next() {
@@ -473,8 +494,8 @@ impl Set {
                  game runs without them"
             );
         }
-        let mut order = ordered(read);
-        if let Err(stopped) = self.settle(world, &mut order) {
+        let mut order = ordered(read, &mut refused);
+        if let Err(stopped) = self.settle(world, &mut order, &mut refused) {
             // The mods its last run loaded read data of mods it didn't settle. What's left is a
             // load of no mods, as a lockstep joiner or a replay would load it.
             self.mods.clear();
@@ -495,11 +516,60 @@ impl Set {
             for (manifest, _) in order.iter().filter(|(_, text)| !again.contains(text)) {
                 let name = &manifest.name;
                 let why = format!("{why} before it settled mod `{}`", shown(name));
-                refuse(name, &Error::new(codes::MOD_BUDGET, why));
+                refused.push(Refused::new(name, Error::new(codes::MOD_BUDGET, why)));
             }
             if !again.is_empty() {
-                return self.load_ordered(world, again, Vec::new(), false);
+                refused.extend(self.load_ordered(world, again, Vec::new(), false));
             }
+        }
+        refused
+    }
+
+    /// Whether a mod of `kept` hasn't loaded because it's among those `refused`: by its name, or as
+    /// one whose manifest doesn't read may be.
+    fn lost(&self, kept: &[ModText], refused: &[Refused]) -> bool {
+        let kept = kept.iter().filter_map(|text| manifest(&text.manifest).ok());
+        let mut lost = kept.filter(|kept| !self.mods.iter().any(|loaded| loaded.name == kept.name));
+        lost.any(|kept| {
+            let mut names = refused.iter().map(|refused| refused.name.as_ref());
+            names.any(|name| name.is_none_or(|name| *name == kept.name))
+        })
+    }
+
+    /// Loads like [`load_ordered`](Self::load_ordered), and logs the mods it refused, after those
+    /// `unread`, and those it loaded.
+    ///
+    /// Where it refuses a mod of `kept`, a restore's snapshot's, it loads all of `kept` in place of
+    /// what it was given: mods read each other's data, so they load as they did together. Else the
+    /// world restored would lose its components of that mod's types. If one of `kept` is refused
+    /// too, as once the game's code lacks a type it names, it loads what it was given.
+    fn load_given(
+        &mut self,
+        world: &mut World,
+        own: Vec<ModText>,
+        others: Vec<ModText>,
+        as_ordered: bool,
+        unread: Vec<Refused>,
+        kept: Vec<ModText>,
+    ) {
+        let given = (!kept.is_empty()).then(|| (own.clone(), others.clone()));
+        let mut refused = unread;
+        refused.extend(self.load_ordered(world, own, others, as_ordered));
+        let mut then = "the game runs without it";
+        if let Some((own, others)) = given
+            && self.lost(&kept, &refused)
+        {
+            hang::mods(&names(&kept));
+            world.forget_types(self.base_types);
+            if self.load_ordered(world, Vec::new(), kept, true).is_empty() {
+                then = "the mods load as the snapshot held them";
+            } else {
+                world.forget_types(self.base_types);
+                self.load_ordered(world, own, others, as_ordered);
+            }
+        }
+        for refused in &refused {
+            refused.warn(then);
         }
         for loaded in &self.mods {
             let grant = loaded.host.shared.held.as_ref().map(|held| &held.grant);
@@ -537,6 +607,7 @@ impl Set {
         &mut self,
         world: &mut World,
         order: &mut Vec<(Manifest, ModText)>,
+        refused: &mut Vec<Refused>,
     ) -> std::result::Result<(), Stopped> {
         let compiles = Compiles::default();
         // A refused mod's bytecode goes, as the load won't run it again.
@@ -562,8 +633,8 @@ impl Set {
                 Err((_, Short::Read)) => return Err(Stopped::Read),
                 Err((at, Short::Failed(error))) => {
                     let name = order[at].0.name.clone();
-                    refuse(&name, &error);
-                    without(order, &name);
+                    refused.push(Refused::new(&name, error));
+                    without(order, &name, refused);
                     forget(order);
                     reruns.get_or_insert(pooled);
                     continue;
@@ -583,12 +654,12 @@ impl Set {
                     }
                     Err(error) => {
                         let name = manifest.name.clone();
-                        refuse(&name, &error);
+                        refused.push(Refused::new(&name, error));
                         world.forget_types(before);
                         // Mods that leave without data scripts leave the data as it was, so the
                         // mods loaded keep what they read: the load goes on. Else it runs again
                         // without them, data stage first, so no mod keeps what it read of theirs.
-                        let data = without(order, &name);
+                        let data = without(order, &name, refused);
                         forget(order);
                         if data {
                             reruns.get_or_insert(pooled);
@@ -768,39 +839,56 @@ impl Set {
     }
 }
 
-/// Warns that mod `name` is refused for `error`, naming it by its first bytes, as [`Set::check`]
-/// may refuse it for its length.
-fn refuse(name: &str, error: &Error) {
-    struct Hex(u64);
-    impl std::fmt::Display for Hex {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(f, "{:016x}", self.0)
-        }
+/// A mod a load refused, and why. Its name isn't known if its manifest doesn't read.
+struct Refused {
+    name: Option<String>,
+    error: Error,
+}
+
+impl Refused {
+    fn new(name: &str, error: Error) -> Self {
+        let name = Some(name.to_owned());
+        Self { name, error }
     }
-    let about = error.about();
-    warn!(
-        code = error.code().as_str(),
-        entity = about
-            .and_then(|about| about.entity)
-            .map(|id| tracing::field::display(Hex(id))),
-        asset = about
-            .and_then(|about| about.asset)
-            .map(|id| tracing::field::display(Hex(id))),
-        path = about.and_then(|about| about.path.as_deref()),
-        line = about.and_then(|about| about.line),
-        column = about.and_then(|about| about.column),
-        component = about.and_then(|about| about.component.as_deref()),
-        field = about.and_then(|about| about.field.as_deref()),
-        "mod" = shown(name),
-        "{error:#}; the game runs without the mod"
-    );
+
+    /// Warns of it, and says what happens `then`. Its name shows by its first bytes, as
+    /// [`Set::check`] may refuse it for its length.
+    fn warn(&self, then: &str) {
+        struct Hex(u64);
+        impl std::fmt::Display for Hex {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "{:016x}", self.0)
+            }
+        }
+        let error = &self.error;
+        let about = error.about();
+        warn!(
+            code = error.code().as_str(),
+            entity = about
+                .and_then(|about| about.entity)
+                .map(|id| tracing::field::display(Hex(id))),
+            asset = about
+                .and_then(|about| about.asset)
+                .map(|id| tracing::field::display(Hex(id))),
+            path = about.and_then(|about| about.path.as_deref()),
+            line = about.and_then(|about| about.line),
+            column = about.and_then(|about| about.column),
+            component = about.and_then(|about| about.component.as_deref()),
+            field = about.and_then(|about| about.field.as_deref()),
+            "mod" = self.name.as_deref().map(shown),
+            "{error:#}; {then}"
+        );
+    }
 }
 
 /// `read` in load order: each mod after its dependencies, the rest in name order.
 ///
-/// Refuses (`mod.dependency`), with a warning, each mod whose dependency isn't among them or is
-/// refused, and each mod of a cycle.
-fn ordered(mut read: Vec<(usize, Manifest, ModText)>) -> Vec<(Manifest, ModText)> {
+/// Adds to `out` (`mod.dependency`) each mod whose dependency isn't among them or is refused, and
+/// each mod of a cycle.
+fn ordered(
+    mut read: Vec<(usize, Manifest, ModText)>,
+    out: &mut Vec<Refused>,
+) -> Vec<(Manifest, ModText)> {
     read.sort_by(|(a_rank, a, _), (b_rank, b, _)| (a_rank, &a.name).cmp(&(b_rank, &b.name)));
     let read: Vec<(Manifest, ModText)> = read
         .into_iter()
@@ -864,7 +952,7 @@ fn ordered(mut read: Vec<(usize, Manifest, ModText)>) -> Vec<(Manifest, ModText)
             }
             None => format!("mod `{shown_name}` depends on mods that depend back on it"),
         };
-        refuse(name, &Error::new(codes::MOD_DEPENDENCY, why));
+        out.push(Refused::new(name, Error::new(codes::MOD_DEPENDENCY, why)));
     }
     placed
 }
@@ -877,9 +965,9 @@ enum Stopped {
     Read,
 }
 
-/// Takes mod `name` out of `order`, and the mods that depend on it, directly or not, refusing each
-/// of those with `mod.dependency`. Returns whether any of them lists data scripts.
-fn without(order: &mut Vec<(Manifest, ModText)>, name: &str) -> bool {
+/// Takes mod `name` out of `order`, and the mods that depend on it, directly or not, adding each
+/// of those to `refused` (`mod.dependency`). Returns whether any of them lists data scripts.
+fn without(order: &mut Vec<(Manifest, ModText)>, name: &str, refused: &mut Vec<Refused>) -> bool {
     let mut gone = vec![name.to_owned()];
     let mut data = false;
     order.retain(|(manifest, _)| {
@@ -896,7 +984,10 @@ fn without(order: &mut Vec<(Manifest, ModText)>, name: &str) -> bool {
             shown(&manifest.name),
             shown(dependency)
         );
-        refuse(&manifest.name, &Error::new(codes::MOD_DEPENDENCY, why));
+        refused.push(Refused::new(
+            &manifest.name,
+            Error::new(codes::MOD_DEPENDENCY, why),
+        ));
         data |= !manifest.data.is_empty();
         gone.push(manifest.name.clone());
         false
@@ -975,7 +1066,14 @@ impl RunMods {
         for set in sets {
             let mut set = set.borrow_mut();
             set.base_types = world.component_types().len();
-            set.load_ordered(world, Vec::new(), mods.to_vec(), true);
+            set.load_given(
+                world,
+                Vec::new(),
+                mods.to_vec(),
+                true,
+                Vec::new(),
+                Vec::new(),
+            );
         }
     }
 
@@ -1132,9 +1230,24 @@ thread_local! {
 /// outside its folder, as a link out of it does. Warns `mod.bad` once of the folders past the
 /// `most`th mod, which it doesn't read.
 ///
-/// Warns `mod.held` of a mod that `record` holds, whose scripts it doesn't read.
-fn installed(dir: &Path, most: usize, left: u64, record: Option<&Record>) -> Vec<ModText> {
-    installed_within(dir, most, MOST_FOLDERS, MOST_MANIFESTS, left, record)
+/// Adds each mod it refuses to `refused`: `mod.held` for a mod that `record` holds, whose scripts it
+/// doesn't read.
+fn installed(
+    dir: &Path,
+    most: usize,
+    left: u64,
+    record: Option<&Record>,
+    refused: &mut Vec<Refused>,
+) -> Vec<ModText> {
+    installed_within(
+        dir,
+        most,
+        MOST_FOLDERS,
+        MOST_MANIFESTS,
+        left,
+        record,
+        refused,
+    )
 }
 
 fn installed_within(
@@ -1144,6 +1257,7 @@ fn installed_within(
     most_manifests: u64,
     mut left: u64,
     record: Option<&Record>,
+    refused: &mut Vec<Refused>,
 ) -> Vec<ModText> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -1152,7 +1266,11 @@ fn installed_within(
         .filter(|path| path.is_dir())
         .collect();
     folders.sort();
-    let read = |folder: &Path, manifests_left: &mut u64, left: &mut u64| -> Result<ModText> {
+    let read = |folder: &Path,
+                name: &mut Option<String>,
+                manifests_left: &mut u64,
+                left: &mut u64|
+     -> Result<ModText> {
         let unreadable = |path: &Path, error: std::io::Error| {
             let what = format!("can't read {}", path.display());
             Error::new(codes::MOD_UNREADABLE, what)
@@ -1177,6 +1295,7 @@ fn installed_within(
             let message = format!("{}: {error}", at.display());
             error.with_message(message)
         })?;
+        *name = Some(listed.name.clone());
         if record.is_some_and(|record| record.holds(&listed.name)) {
             let what = format!(
                 "mod `{}` ran as the game last ended badly, so this run starts without it",
@@ -1283,9 +1402,10 @@ fn installed_within(
             );
             break;
         }
-        match read(folder, &mut manifests_left, &mut left) {
+        let mut name = None;
+        match read(folder, &mut name, &mut manifests_left, &mut left) {
             Ok(text) => mods.push(text),
-            Err(error) => gg_core::log_warn!(error, "{error:#}; the game runs without it"),
+            Err(error) => refused.push(Refused { name, error }),
         }
     }
     mods
@@ -1341,6 +1461,16 @@ mod tests {
         let counters = (0..counters).map(|_| world.spawn(Counter { count: 0, mark: 0 }));
         let counters = counters.collect();
         (cx, counters)
+    }
+
+    /// The mods `read` gives, once each it refuses has been warned of.
+    fn warned(read: impl FnOnce(&mut Vec<Refused>) -> Vec<ModText>) -> Vec<ModText> {
+        let mut refused = Vec::new();
+        let mods = read(&mut refused);
+        for refused in &refused {
+            refused.warn("the game runs without it");
+        }
+        mods
     }
 
     /// The names of the mods that loaded.
@@ -2083,7 +2213,7 @@ mod tests {
         padded("d", 100 << 10);
         let read = || READ_BYTES.with(std::cell::Cell::get);
         let before = read();
-        let mods = installed(&dir.0, MOST_MODS, 1 << 20, None);
+        let mods = warned(|refused| installed(&dir.0, MOST_MODS, 1 << 20, None, refused));
         let manifests: u64 = mods.iter().map(|text| text.manifest.len() as u64).sum();
         let names: Vec<String> = (mods.iter())
             .map(|text| manifest(&text.manifest).expect("read").name)
@@ -2134,7 +2264,7 @@ mod tests {
             .sum();
         let read = || READ_BYTES.with(std::cell::Cell::get);
         let before = read();
-        let mods = installed(&dir.0, MOST_MODS, 1 << 20, None);
+        let mods = warned(|refused| installed(&dir.0, MOST_MODS, 1 << 20, None, refused));
         let names: Vec<String> = (mods.iter())
             .map(|text| manifest(&text.manifest).expect("read").name)
             .collect();
@@ -2343,6 +2473,140 @@ mod tests {
         codes.collect()
     }
 
+    /// A game's layer that loads its installed mods, and starts with a counter that has a `Shelf`
+    /// and a `Cart` of theirs.
+    struct Modding(Option<Mods>);
+
+    impl crate::Layer for Modding {
+        fn load(&mut self, cx: &mut Context) -> Result<()> {
+            cx.world_mut().register::<Counter>()?;
+            self.0 = Some(Mods::load(cx, Grant::all()));
+            Ok(())
+        }
+
+        fn attach(&mut self, cx: &mut Context) {
+            let world = cx.world_mut();
+            let entity = world.spawn(Counter { count: 0, mark: 0 });
+            for name in ["Shelf", "Cart"] {
+                world.add_default(entity, name).expect("added");
+            }
+        }
+    }
+
+    /// Where a mod of a restored run's snapshot fails to load, the mods load as the snapshot held
+    /// them, so the world keeps its components of their types. The next snapshot holds those mods
+    /// again, and the files load once repaired.
+    ///
+    /// A mod taken out goes, and its components with it. So does one that also fails as the
+    /// snapshot held it.
+    #[test]
+    fn a_restore_loads_the_mods_as_its_snapshot_held_them_where_one_fails() {
+        use crate::snapshot::{self, Run, Snapshot};
+
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-restore");
+        let [shelf, cart] = ["shelf", "cart"].map(|name| dir.0.join(name));
+        let data = "data.extend({ { type = \"item\", name = \"ore\", by = 3 } })";
+        let install_all = || {
+            install_staged(&dir.0, "shelf", &[], data, &counting_by("Shelf", "1"));
+            let by = "gg.data(\"item\", \"ore\").by";
+            install_staged(&dir.0, "cart", &["shelf"], "", &counting_by("Cart", by));
+        };
+        install_all();
+        let start = |snapshot: Option<&Snapshot>| {
+            let mut cx = Context::seeded(1).mods("Modded", &dir.0);
+            let mut stack = crate::layer::Stack::default();
+            stack.push_layer(Modding(None));
+            match snapshot {
+                Some(snapshot) => {
+                    (stack.restore(&mut cx, snapshot, false)).expect("restored");
+                }
+                None => stack.attach(&mut cx).expect("attached"),
+            }
+            (cx, stack)
+        };
+        let snapshot = |cx: &Context, mods: &[ModText]| {
+            let of = snapshot::Of {
+                world: cx.world(),
+                scenes: &[],
+                cached: &[],
+                open: &crate::scene_files::Open::default(),
+                scripts: &[],
+                mods,
+                seen: None,
+                took: false,
+                sent: false,
+                exposure: None,
+            };
+            let text = snapshot::write(&of, &Run::Playing, "Modded", &["Modding"], 0);
+            let snapshot = Snapshot::parse(text.expect("written"), "kept".to_owned(), "Modded");
+            snapshot.expect("read")
+        };
+        // What the one entity's `Shelf` and `Cart` count by, and the codes logged.
+        let after = |cx: &Context| {
+            let entity = cx.world().query::<(crate::Entity, &Counter)>().next();
+            let (entity, _) = entity.expect("a counter");
+            let by = ["Shelf", "Cart"].map(|name| cx.world().get_field(entity, name, "by").ok());
+            (by, codes(&logged))
+        };
+        let (cx, _stack) = start(None);
+        let held = cx.script.mods.applied();
+        let first = snapshot(&cx, &held);
+        let kept = [Some(Value::F64(1.0)), Some(Value::F64(3.0))];
+        assert_eq!(after(&cx), (kept.clone(), Vec::new()));
+
+        for (file, broken, code) in [
+            (shelf.join("data.luau"), "error(1)", "data.bad"),
+            (shelf.join("shelf.luau"), "return", "script.bad"),
+            (shelf.join("mod.ron"), "(name: \"shelf\"", "mod.bad"),
+            (cart.join("cart.luau"), "return", "script.bad"),
+        ] {
+            fs::write(&file, broken).expect("written");
+            let (cx, _stack) = start(Some(&first));
+            let (by, logged) = after(&cx);
+            assert_eq!(
+                (by, &*logged[0]),
+                (kept.clone(), code),
+                "{}",
+                file.display()
+            );
+            assert!(
+                !logged.contains(&"snapshot.changed".to_owned()),
+                "{logged:?}"
+            );
+            assert_eq!(cx.script.mods.applied(), held);
+            // A second restart, the file broken still.
+            let again = snapshot(&cx, &cx.script.mods.applied());
+            let (cx, _stack) = start(Some(&again));
+            assert_eq!(after(&cx).0, kept);
+            install_all();
+        }
+        // Repaired, the files load again.
+        let script = counting_by("Cart", "9");
+        fs::write(cart.join("cart.luau"), &script).expect("written");
+        let (cx, _stack) = start(Some(&first));
+        assert_eq!(after(&cx), (kept.clone(), Vec::new()));
+        assert!((cx.script.mods.applied().iter()).any(|text| text.files[1].1 == script));
+
+        // Broken as the snapshot held it too, a mod goes alone, and the other loads from its files.
+        fs::write(shelf.join("shelf.luau"), "return").expect("written");
+        fs::write(shelf.join("data.luau"), data).expect("written");
+        install_staged(&dir.0, "cart", &[], "", &counting_by("Cart", "9"));
+        let mut broken = held.clone();
+        broken[0].files[1].1 = "return".to_owned();
+        let (cx, _stack) = start(Some(&snapshot(&cx, &broken)));
+        let (by, logged) = after(&cx);
+        assert_eq!(by, [None, kept[1].clone()]);
+        assert_eq!(logged, ["script.bad", "snapshot.changed"]);
+        // Taken out, it goes.
+        fs::remove_dir_all(&shelf).expect("removed");
+        let (cx, _stack) = start(Some(&first));
+        assert_eq!(
+            after(&cx),
+            ([None, kept[1].clone()], vec!["snapshot.changed".to_owned()])
+        );
+    }
+
     /// Mods load after their dependencies, and otherwise in name order. A later mod's data script
     /// reads and changes what earlier ones declared; scripts read the frozen data as they load.
     ///
@@ -2476,6 +2740,8 @@ mod tests {
         install_staged(&dir.0, "bad", &[], "", &counting_by("Bad", "1"));
         install_staged(&dir.0, "on-bad", &["bad"], "", &counting_by("OnBad", "1"));
         install_staged(&dir.0, "good", &[], "", &counting_by("Good", "1"));
+        // A snapshot of a run that had these, which the restored run's refusals fall back to.
+        let kept = installed(&dir.0, MOST_MODS, MOST_LOAD, None, &mut Vec::new());
         install_staged(&dir.0, "failing", &[], "", "error(1)");
         // Were its scripts read, it would be refused as unreadable.
         fs::remove_file(dir.0.join("bad").join("data.luau")).expect("removed");
@@ -2483,6 +2749,7 @@ mod tests {
         record.hold(["bad".to_owned(), "own".to_owned()].into(), true);
         let (mut cx, _) = modded(&dir.0, 0);
         cx.script.mods.record = Some(Arc::new(record));
+        cx.script.mods.kept = kept;
         let own = [GameMod {
             manifest: "(name: \"own\", version: \"1.0.0\", game: \"Modded\", capabilities: [])",
             files: &[],
@@ -2973,7 +3240,9 @@ mod tests {
         }
         let read = || READ_BYTES.with(std::cell::Cell::get);
         let before = read();
-        let mods = installed_within(&dir.0, MOST_MODS, 16, 10 << 10, MOST_LOAD, None);
+        let mods = warned(|refused| {
+            installed_within(&dir.0, MOST_MODS, 16, 10 << 10, MOST_LOAD, None, refused)
+        });
         assert!(mods.is_empty());
         assert!(
             read() - before <= (10 << 10) + 1,
@@ -2982,7 +3251,7 @@ mod tests {
         );
         assert_eq!(
             codes(&logged),
-            ["mod.bad", "mod.bad", "mod.budget", "mod.budget"]
+            ["mod.budget", "mod.bad", "mod.bad", "mod.budget"]
         );
 
         let dir = Scratch::new("mods-folder-cap");
@@ -2991,7 +3260,17 @@ mod tests {
             fs::create_dir_all(&folder).expect("a directory");
             fs::write(folder.join("mod.ron"), "(").expect("written");
         }
-        let mods = installed_within(&dir.0, MOST_MODS, 4, MOST_MANIFESTS, MOST_LOAD, None);
+        let mods = warned(|refused| {
+            installed_within(
+                &dir.0,
+                MOST_MODS,
+                4,
+                MOST_MANIFESTS,
+                MOST_LOAD,
+                None,
+                refused,
+            )
+        });
         assert!(mods.is_empty());
         assert_eq!(codes(&logged), ["mod.bad"; 5]);
     }
@@ -3228,7 +3507,7 @@ mod tests {
                 cx.script.mods.sync_tested = true;
             } else {
                 // Simulate a replay by loading recorded mod texts.
-                let loaded = installed(&dir.0, MOST_MODS, MOST_LOAD, None);
+                let loaded = installed(&dir.0, MOST_MODS, MOST_LOAD, None, &mut Vec::new());
                 cx.script.mods.recorded = Some(loaded);
             }
             let (mut mods, clock, pool) = clocked(&mut cx, 10);

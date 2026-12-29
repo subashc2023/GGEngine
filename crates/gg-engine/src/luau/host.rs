@@ -424,6 +424,20 @@ impl Host {
         Ok(Some(component))
     }
 
+    /// Takes the module at `path` back out if its chunk returned nothing.
+    ///
+    /// Fails with `script.bad` then.
+    pub(super) fn refuse_empty(&self, path: &str) -> Result<()> {
+        let nothing = (self.shared.modules.borrow().iter())
+            .any(|module| module.path == path && module.value.is_nil());
+        if nothing {
+            self.forget(path);
+            self.shared.store.borrow().borrow_mut().remove(path);
+            return Err(no_component(path));
+        }
+        Ok(())
+    }
+
     /// Runs the module at `path`, from the store, alone to check it loads; see [`modules::check`].
     pub(super) fn check_module(
         &mut self,
