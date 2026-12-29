@@ -133,6 +133,7 @@ impl Writable for TileFields {}
 static HOOKS: Hooks = Hooks {
     name: "fields",
     saved: None,
+    tells_of: None,
     rebuild: Some(rebuild),
     cleared: None,
 };

@@ -159,6 +159,7 @@ impl Writable for Sand {}
 static HOOKS: Hooks = Hooks {
     name: "sand",
     saved: Some(saved),
+    tells_of: None,
     rebuild: None,
     cleared: None,
 };

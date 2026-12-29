@@ -150,6 +150,7 @@ fn forget_happenings(world: &mut World) {
 static HOOKS: Hooks = Hooks {
     name: "happenings",
     saved: None,
+    tells_of: None,
     rebuild: None,
     cleared: Some(forget_happenings),
 };

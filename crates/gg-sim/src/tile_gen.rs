@@ -140,6 +140,7 @@ impl Writable for TileGen {}
 pub(crate) static HOOKS: Hooks = Hooks {
     name: "tile_gen",
     saved: Some(saved),
+    tells_of: Some(tells_of),
     rebuild: Some(rebuild),
     cleared: None,
 };
@@ -696,6 +697,25 @@ fn saved(world: &World, entity: Entity, component: ComponentId, value: Value) ->
         }
         value => value,
     }
+}
+
+/// The map's tiles for `made_tiles` and a generator's `made`, which say what made them
+/// ([`Hooks::tells_of`]).
+fn tells_of(
+    world: &World,
+    component: ComponentId,
+    field: &str,
+) -> Option<(ComponentId, &'static str)> {
+    let map = world.component::<TileMap>()?;
+    let made = match field {
+        "made_tiles" => component == map,
+        "made" => {
+            Some(component) == world.component::<TileGen>()
+                || Some(component) == world.component::<TerrainGen>()
+        }
+        _ => false,
+    };
+    made.then_some((map, "tiles"))
 }
 
 /// `symbol`'s one character, else `or`.

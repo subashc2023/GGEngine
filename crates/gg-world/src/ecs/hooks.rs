@@ -32,6 +32,13 @@ pub struct Hooks {
     /// hooks run in never shows in a scene.
     #[doc(hidden)]
     pub saved: Option<SavedForm>,
+    /// The field that a field of its module's types only tells of, as a digest of a map's tiles
+    /// tells of the tiles.
+    ///
+    /// An instance's field that tells of one as its prefab gives it isn't an override, whatever its
+    /// value (`World::overrides_field`).
+    #[doc(hidden)]
+    pub tells_of: Option<TellsOf>,
     /// Makes again what the world holds beside its entities, after a load of another run's world:
     /// what nothing could check, such as physics' state. It's given the world the load replaces.
     ///
@@ -46,6 +53,10 @@ pub struct Hooks {
 
 /// [`Hooks::saved`]: a world, an entity, its component's type and value, and the value saved.
 pub(crate) type SavedForm = fn(&World, Entity, ComponentId, Value) -> Value;
+
+/// [`Hooks::tells_of`]: a world, a component's type and its field, and the type and field it tells
+/// of, if any.
+pub(crate) type TellsOf = fn(&World, ComponentId, &str) -> Option<(ComponentId, &'static str)>;
 
 /// [`Hooks::rebuild`]: the world loaded, the load's budget, and the world it replaces.
 pub type Rebuild = fn(&mut World, &Budget, Option<&World>) -> Result<()>;
@@ -103,6 +114,34 @@ impl World {
         let hooks = self.components.hooks().iter();
         let saved = hooks.filter_map(|hooks| hooks.saved);
         saved.fold(value, |value, saved| saved(self, entity, component, value))
+    }
+
+    /// Whether `field` of `entity`'s `component`, which differs from its prefab's, is an override:
+    /// not one that only tells of a field as the prefab gives it ([`Hooks::tells_of`]).
+    ///
+    /// `given` is what the prefab gives the entity of a component.
+    pub(super) fn overrides_field(
+        &self,
+        entity: Entity,
+        component: ComponentId,
+        field: &str,
+        given: impl Fn(ComponentId) -> Option<Value>,
+    ) -> bool {
+        let hooks = self.components.hooks().iter();
+        let mut told = hooks.filter_map(|hooks| hooks.tells_of?(self, component, field));
+        let Some((of, field)) = told.next() else {
+            return true;
+        };
+        let now = self.get_field(entity, self.components.name(of), "").ok();
+        let now = now.map(|now| self.saved_value(entity, of, now));
+        let part = |value: Option<Value>| match value? {
+            Value::Struct(fields) => fields.into_iter().find(|(name, _)| name == field),
+            _ => None,
+        };
+        match (part(now), part(given(of))) {
+            (Some((_, now)), Some((_, was))) => !super::diff::same(&now, self, &was, self),
+            _ => true,
+        }
     }
 
     /// Runs each hook's [`rebuild`](Hooks::rebuild), in the hooks' order, after a load of another

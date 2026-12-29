@@ -94,6 +94,7 @@ impl Writable for PathGrid {}
 static HOOKS: Hooks = Hooks {
     name: "colony",
     saved: None,
+    tells_of: None,
     rebuild: Some(rebuild),
     cleared: None,
 };

@@ -315,6 +315,7 @@ impl Writable for NavAgent {}
 static HOOKS: Hooks = Hooks {
     name: "navigation",
     saved: None,
+    tells_of: None,
     rebuild: Some(rebuild_loaded),
     cleared: None,
 };

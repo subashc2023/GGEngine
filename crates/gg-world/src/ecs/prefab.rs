@@ -446,18 +446,23 @@ impl World {
             if super::diff::same(&now, self, &was, self) {
                 continue;
             }
-            let differ = match (&now, &was) {
+            let differ: Vec<String> = match (&now, &was) {
                 (Value::Struct(now), Value::Struct(was))
                     if self.named_fields(component) && now.len() == was.len() =>
                 {
+                    let given = |of| instance.value_with(&handles, part, of);
                     let differ = now.iter().zip(was);
-                    let differ = differ
-                        .filter(|((_, now), (_, was))| !super::diff::same(now, self, was, self));
+                    let differ = differ.filter(|((field, now), (_, was))| {
+                        !super::diff::same(now, self, was, self)
+                            && self.overrides_field(entity, component, field, given)
+                    });
                     differ.map(|((field, _), _)| field.to_string()).collect()
                 }
                 _ => vec![String::new()],
             };
-            fields.push((name, differ));
+            if !differ.is_empty() {
+                fields.push((name, differ));
+            }
         }
         Ok(Some(Overrides {
             root: self.id(root).expect("alive"),

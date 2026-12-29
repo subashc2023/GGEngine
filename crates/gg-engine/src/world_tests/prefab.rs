@@ -1048,7 +1048,8 @@ fn instances_take_what_their_prefab_changes_and_keep_the_rest() {
 }
 
 /// Tiles drawn on a prefab's generated map reach the instances nobody drew on, which a save then
-/// leaves to the prefab. A dug instance keeps its own.
+/// leaves to the prefab. A dug instance keeps its own. It's the same for tiles written in the
+/// prefab's file by hand, which lacks the digests the engine writes beside tiles it made.
 #[cfg(feature = "dev")]
 #[test]
 fn a_map_drawn_on_in_its_prefab_reaches_the_undrawn_instances() {
@@ -1081,12 +1082,43 @@ fn a_map_drawn_on_in_its_prefab_reaches_the_undrawn_instances() {
     let own = draw(world, dug, 4, '?');
     let changed = world.overrides(undrawn).expect("loads").expect("a root");
     assert_eq!(changed.fields, [], "as the prefab makes it");
-    refit(world, prefab, text.into());
-    crate::tile_gen::fill(world);
-    let tiles = spawned.map(|root| world.get::<TileMap>(root).expect("a map").tiles.clone());
-    assert_eq!(tiles, [drawn, own]);
-    let text = world.save_scene(&[undrawn]).expect("saved");
-    assert!(!text.contains("TileMap"), "{text}");
+    let by_hand: String = (text.split_inclusive('\n'))
+        .filter(|line| !line.trim_start().starts_with("made"))
+        .collect();
+    assert_ne!(by_hand, text);
+    let named = |component: &str, fields: &[&str]| {
+        let fields = fields.iter().map(|&field| field.to_owned()).collect();
+        (component.to_owned(), fields)
+    };
+    // The dug one's own digests say that its tiles were dug, so its load doesn't take its generator
+    // for a new one.
+    let digests = vec![
+        named("TileMap", &["tiles", "made_tiles"]),
+        named("TileGen", &["made"]),
+    ];
+    let tiles = vec![named("TileMap", &["tiles"])];
+    let logged = crate::testing::logged();
+    for (text, digs) in [(by_hand, digests), (text, tiles)] {
+        refit(world, prefab, text.into());
+        crate::tile_gen::fill(world);
+        let tiles = spawned.map(|root| world.get::<TileMap>(root).expect("a map").tiles.clone());
+        assert_eq!(tiles, [drawn.clone(), own.clone()]);
+        let changed = world.overrides(undrawn).expect("loads").expect("a root");
+        assert_eq!(changed.fields, [], "as the prefab gives it");
+        let text = world.save_scene(&[undrawn]).expect("saved");
+        assert!(
+            !text.contains("TileMap") && !text.contains("TileGen"),
+            "{text}"
+        );
+        let changed = world.overrides(dug).expect("loads").expect("a root");
+        assert_eq!(changed.fields, digs);
+        let text = world.save_scene(&[dug]).expect("saved");
+        let mut loaded = world.emptied();
+        let root = loaded.load_scene(&text).expect("loaded")[0];
+        crate::tile_gen::fill(&mut loaded);
+        assert_eq!(loaded.get::<TileMap>(root).expect("a map").tiles, own);
+    }
+    assert!(!logged.codes.try_iter().any(|code| code == "tile_gen.kept"));
 }
 
 /// An entity whose prefab's file now puts it under an entity code moved under it stays where it is,

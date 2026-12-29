@@ -356,6 +356,7 @@ pub fn rebuild(world: &mut World, budget: &Budget, before: Option<&World>) -> Re
 static HOOKS: Hooks = Hooks {
     name: "physics",
     saved: None,
+    tells_of: None,
     rebuild: Some(rebuild),
     cleared: None,
 };

@@ -651,10 +651,21 @@ impl<'w> Writer<'w> {
                     (Value::Struct(fields), Value::Struct(was))
                         if world.named_fields(component) && fields.len() == was.len() =>
                     {
+                        let given = |of| {
+                            let (at, _, part) = instance.expect("it has a base");
+                            claims.value(at, part, of)
+                        };
                         let fields = fields.iter().zip(was);
-                        let differ =
-                            fields.filter(|((_, now), (_, was))| !same(now, world, was, world));
-                        Written::Fields(differ.map(|((name, _), _)| name.clone()).collect())
+                        let differ = fields.filter(|((name, now), (_, was))| {
+                            !same(now, world, was, world)
+                                && world.overrides_field(entity, component, name, given)
+                        });
+                        let differ: Vec<reflect::Ident> =
+                            differ.map(|((name, _), _)| name.clone()).collect();
+                        if differ.is_empty() {
+                            continue;
+                        }
+                        Written::Fields(differ)
                     }
                     _ => Written::Whole,
                 },
