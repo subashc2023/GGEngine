@@ -1066,6 +1066,47 @@ mod tests {
         assert_eq!(kept, [kept[0]; 3]);
     }
 
+    /// A prefab's text past the history's room costs no undo. The instance it made comes back
+    /// without its file's changes, and the undo says so.
+    #[test]
+    fn a_prefabs_text_past_the_historys_room_costs_no_undo() {
+        const ROOM: usize = 16 << 10;
+        let mut cx = run(1);
+        let prefab = cx.world().assets().prefab("lamp").expect("lamp");
+        let long = format!("{}//{}", lamp("bulb"), "x".repeat(ROOM));
+        cx.reload_prefab(prefab, "lamp".as_ref(), long, false);
+        let world = cx.world_mut();
+        let plain = world.spawn(Transform::IDENTITY);
+        let plain = world.id(plain).expect("alive");
+        let root = prefab.spawn(world, Transform::IDENTITY).expect("spawned");
+        let root = world.id(root).expect("alive");
+        let mut authors = Authors::default();
+        let delete = apply(Operation::Delete { entity: root });
+        for edit in [set_x("a", plain, 1.0), set_x("a", plain, 2.0), delete] {
+            authors.edit(world, edit).expect("edited");
+        }
+        cx.reload_prefab(prefab, "lamp".as_ref(), lamp("saved"), false);
+        let mut open = Open::default();
+        let saved = SavedWorld::capture(cx.world(), &authors, &open, ROOM, false);
+        let saved = saved.expect("history");
+        let mut loaded = cx.world().clone();
+        let mut authors = saved.restore(&mut loaded, Opaque::Keep, &mut open, "test");
+        for step in 0..3 {
+            let Done::Stepped(Some(stepped)) =
+                authors.edit(&mut loaded, undo("a")).expect("undone")
+            else {
+                panic!("undo {step} is gone");
+            };
+            let changed = stepped.changed.concat();
+            assert_eq!(
+                changed.contains("prefab file's changes"),
+                step == 0,
+                "{changed}"
+            );
+        }
+        assert!(loaded.entity(root).is_some());
+    }
+
     /// An undo after a restart still can't take back what another author set later on an entity
     /// that was deleted as the run restarted.
     #[test]

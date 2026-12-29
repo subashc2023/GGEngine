@@ -1178,7 +1178,8 @@ lines.
     development run.
   - A snapshot keeps each prefab's text. So instances also take the edits a local restart finds in
     their prefabs' files, in every scene it keeps. It keeps the older texts too that made instances
-    an edit took out. So one that an undo puts back takes each edit since.
+    an edit took out. So one that an undo puts back takes each edit since. A text that the history
+    has no room for costs only those edits, and the undo says so.
   - Tools can change an instance's fields and give it components and children. They can't remove
     anything its prefab gives (`ecs.prefab_entity`).
   - What a scene puts under a prefab's entity stays as the instance is given another prefab, or the

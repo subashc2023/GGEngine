@@ -4005,6 +4005,7 @@ mod model_undo_tests {
                     vacated: &HashMap::new(),
                     encode: &|_| (String::new(), None),
                     texts: std::cell::RefCell::default(),
+                    full: std::cell::Cell::default(),
                 });
                 let saved = serde_json::to_string(&saved).expect("text");
                 saved.contains("without its model's file's changes since")

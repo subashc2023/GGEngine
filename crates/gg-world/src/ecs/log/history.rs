@@ -5,7 +5,7 @@
 //! it, like any the world refuses. Leaving it out would let that undo take an older edit than the
 //! author asked for.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -221,6 +221,8 @@ impl SavedLogs {
     /// slots. `encode` writes an operation, and says why another run can't read it as it is, if it
     /// can't.
     ///
+    /// An entry with no room for its prefabs' texts ([`Saving::texts`]) goes without them.
+    ///
     /// What each log's last edit replaced is left out, because no append joins it after a restart.
     #[doc(hidden)]
     pub fn capture<'a>(
@@ -240,6 +242,7 @@ impl SavedLogs {
             vacated: &vacated,
             encode: &encode,
             texts: RefCell::default(),
+            full: Cell::new(false),
         };
         // The living entities of `named` that `living` lacks.
         let unknown = |living: &HashMap<Handle, u64>, named: &mut dyn Iterator<Item = Handle>| {
@@ -284,8 +287,10 @@ impl SavedLogs {
             let bytes = serde_json::to_string(&saved).ok()?.len();
             let mut texts = saving.texts.borrow_mut();
             let more = texts[had..].iter().map(|(_, text)| {
-                let text = serde_json::to_string(&**text);
-                NAMED_BYTES + text.map_or(0, |text| text.len())
+                // One past the room by itself isn't written to learn that.
+                let written = (text.len() <= budget).then(|| serde_json::to_string(&**text));
+                let written = written.and_then(Result::ok);
+                NAMED_BYTES + written.map_or(text.len(), |written| written.len())
             });
             let bytes = bytes + more.sum::<usize>();
             let bytes = bytes + (vacated.len() + named.len()) * NAMED_BYTES;
@@ -311,7 +316,13 @@ impl SavedLogs {
         for (stack, entry) in entries {
             let (kept, ended) = &mut stacks[stack];
             if !*ended {
-                let entry = saved(entry);
+                let entry = saved(entry).or_else(|| {
+                    // Prefabs' texts may be what it has no room for.
+                    saving.full.set(true);
+                    let entry = saved(entry);
+                    saving.full.set(false);
+                    entry
+                });
                 *ended = entry.is_none();
                 kept.extend(entry);
             }

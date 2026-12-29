@@ -4,7 +4,7 @@
 //! comes back by the rules the world does: matched to types that changed since, its assets found
 //! by name. An inverse that can't be kept says why when an undo or redo reaches it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -46,6 +46,8 @@ pub(in crate::ecs) struct Saving<'a> {
     /// What prefabs' files held as their instances were taken out, where they hold something else
     /// now. The inverses name each by its place here.
     pub(in crate::ecs) texts: RefCell<Vec<(Prefab, Arc<str>)>>,
+    /// Whether `texts` takes no more. An instance that needs another comes back as it was taken.
+    pub(in crate::ecs) full: Cell<bool>,
 }
 
 /// The handles that entities have in the world restored, by those they had in the saved one.
@@ -240,6 +242,11 @@ struct Given {
     taken: Vec<Taken>,
     instances: Vec<(EntityId, Arc<Template>)>,
     root: Option<Row>,
+}
+
+/// What an undo says of an instance that comes back without what its prefab's file changed.
+fn as_taken(id: EntityId) -> String {
+    format!("entity {id} is as it was taken, without its prefab file's changes since")
 }
 
 /// Rows out of the world, saved as [`World::save_packed`] saves a world of only them.
@@ -601,6 +608,7 @@ impl SavedTaken {
         // The next run has the prefabs' files, but not what they held as these were taken.
         let mut now = Expanding::default();
         let mut texts = Vec::new();
+        let mut changed = Vec::new();
         let links = match instances {
             [] => HashMap::new(),
             _ => taken.clone().map(|taken| taken.id).zip(&rows).collect(),
@@ -611,6 +619,10 @@ impl SavedTaken {
             let template = prefab.and_then(|prefab| now.template(world, prefab).ok());
             if template.is_none_or(|now| !was.gives_as(&now)) {
                 let mut kept = saving.texts.borrow_mut();
+                if saving.full.get() && was.texts.iter().any(|text| !kept.contains(text)) {
+                    changed.push(as_taken(*id));
+                    continue;
+                }
                 let places = was.texts.iter().map(|text| {
                     let place = kept.iter().position(|kept| kept == text);
                     place.unwrap_or_else(|| {
@@ -626,7 +638,7 @@ impl SavedTaken {
             rows: SavedRows::new(world, &rows)?,
             instances: instances.iter().map(|(id, _)| id.get()).collect(),
             texts,
-            changed: Vec::new(),
+            changed,
         };
         for taken in taken {
             saved.held(world, taken.id, taken.held.as_ref());
@@ -702,9 +714,7 @@ impl SavedTaken {
             });
             match template {
                 Some(template) => instances.push((id, template)),
-                None => changed.push(format!(
-                    "entity {id} is as it was taken, without its prefab file's changes since"
-                )),
+                None => changed.push(as_taken(id)),
             }
         }
         Some(Ok(Given {
