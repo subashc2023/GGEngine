@@ -1806,6 +1806,21 @@ mod open_scene {
         }
     }
 
+    /// Checks that `text`, which a save of `world` would write to `path`, loads.
+    ///
+    /// It wouldn't where code gave a prefab's entities another place or link, which a scene can't
+    /// say. Fails like [`World::scene_loads`], so that the file keeps what loads.
+    fn loads(world: &World, path: &Path, text: &str) -> Result<()> {
+        world.scene_loads(text).map_err(|error| {
+            let message = format!(
+                "{} isn't saved, because it wouldn't load again: {error}. Undo what the message \
+                 names, or unlink the instance",
+                path.display()
+            );
+            error.with_message(message)
+        })
+    }
+
     /// Saves every scene with unsaved edits (the tool API's `scene save`): the open scene and those
     /// kept as a copy played them ([`KeptScene`]).
     ///
@@ -1823,6 +1838,7 @@ mod open_scene {
     /// - with `scene.bad_path`, `scene.changed` or `scene.file` for a kept scene's file, as
     ///   `save_open` refuses the open scene's;
     /// - when [`World::save_entities`] fails for a kept scene.
+    /// - as `loads` does, for a kept scene.
     ///
     /// A kept scene's file that can't be written fails after the scenes before it are saved. The
     /// others keep their unsaved edits.
@@ -1855,7 +1871,9 @@ mod open_scene {
             crate::ecs::check_scene_save(&file.path)?;
             unchanged(&file.path, &file.text)?;
             let owned = owned(&kept.world, std::slice::from_ref(kept.file()), &kept.open);
-            saves.push((at, kept.world.save_entities_noting(&owned)?));
+            let saved = kept.world.save_entities_noting(&owned)?;
+            loads(&kept.world, &file.path, &saved.0)?;
+            saves.push((at, saved));
         }
         if to.is_some() || saves.is_empty() || unsaved(cx, cx.dev.sim.tick) {
             save_open(cx, to, sent)?;
@@ -1937,7 +1955,8 @@ mod open_scene {
     ///   hasn't applied yet, or refused, and the refusal keeps the edit from being lost;
     /// - with `scene.file` if the existing file can't be read;
     /// - when `cell_saves` fails;
-    /// - when [`World::save_entities`] fails.
+    /// - when [`World::save_entities`] fails;
+    /// - as `loads` does.
     ///
     /// A failed publication restores the files together ([`crate::ecs::write_scenes`]).
     ///
@@ -2003,6 +2022,7 @@ mod open_scene {
         let cells = cells.map(|(cell, save)| save.map(|file| (cell, file)));
         let cells: Vec<(Cell, SceneFile)> = cells.collect::<Result<_>>()?;
         let (text, gone) = world.save_entities_noting(&owned)?;
+        loads(world, &path, &text)?;
         let changes = cells
             .iter()
             .map(|(_, file)| (file.path.as_path(), &*file.text));

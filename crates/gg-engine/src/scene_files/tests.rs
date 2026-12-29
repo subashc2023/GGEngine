@@ -3623,6 +3623,30 @@ fn a_prefabs_file_takes_over_no_linked_entity() {
     assert!(cx.world().get::<crate::PrefabRoot>(given).is_none());
 }
 
+/// A save whose text wouldn't load again is refused, and the file keeps what it has.
+#[test]
+fn a_save_that_would_not_load_is_refused() {
+    let of_b = "\"0000000000000012\": (PrefabRoot: (\"b.prefab\"), Transform: ()),\n";
+    let scene = lamp_scene("a.prefab", of_b);
+    let (_dir, path, mut cx, mut stack) = lamps("save-that-wont-load", &scene);
+    // Code moves an entity out of the instance that gives it, and an author links it.
+    let b3 = part(0x10, 0xb3);
+    let of = |n| cx.world().entity(EntityId::new(n).expect("not zero"));
+    let (given, other) = (of(b3.get()).expect("given"), of(0x12));
+    let world = cx.world_mut();
+    world.set_parent(given, other).expect("alive");
+    let b = world.assets().prefab("b.prefab").expect("loaded");
+    let link = Operation::Add {
+        entity: b3,
+        component: "PrefabRoot".into(),
+        value: crate::PrefabRoot(b).to_value(),
+    };
+    apply(&mut cx, &mut stack, "agent", vec![link]);
+    let error = open_scene::save(&mut cx, None, false).expect_err("it wouldn't load");
+    assert!(format!("{error:#}").contains("isn't saved"), "{error:#}");
+    assert_eq!(fs::read_to_string(&path).expect("read"), scene);
+}
+
 /// A prefab's file saved without some of its entities keeps what it didn't give under them.
 ///
 /// It moves to the nearest ancestor that stays, warning `ecs.prefab_left`, and a save writes it
