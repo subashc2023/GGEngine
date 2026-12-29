@@ -1299,8 +1299,8 @@ it whole and writes the PNG at PATH, or in `captures` beside the game like a cap
                 details: "\
 To make a sound like a recording as a sound file, short text to read and edit. RECORDING and PATH
 are confined to the project's asset root, named as `spectrogram`'s SOUND is. PATH is the sound file
-to write, ending `.sound`, as `sounds/zap.sound`; a file there is replaced, and a sounds folder's
-game adds it.
+to write, ending `.sound`, as `sounds/zap.sound`; a file there is replaced, unless it changed during
+the fit, and a sounds folder's game adds it.
 - Tones are the recording's partials, at most `--tones` (16): sines whose pitch and level follow
   them as curves. Noise is what's left, in at most `--bands` (6) bands split evenly in octaves:
   white noise through a band-pass each, its level a curve. 32 together at most.
@@ -1328,7 +1328,9 @@ where a number moved, so its comments and layout stay.
 - What it prints: the `path`, `before_db`, the `numbers` it could move, how many it `changed`,
   the `tries` it took, and `compared`, as `fit-sound` prints it.
 - A try takes some 20 ms on 18 cores in a development build, so it waits for the game's answer
-  for 120 s unless given `--timeout`.
+  for 120 s unless given `--timeout`. The search goes on after that.
+- An edit of the file saved while the search runs stays: the search then fails with
+  `api.sound_file` and writes nothing.
 ",
             },
             Help {

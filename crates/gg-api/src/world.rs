@@ -805,6 +805,13 @@ pub enum Operation {
 ///   unique across them, as one counted from a random start is.
 /// - With a gesture, an apply is only sets, each of one component's field, no two of one entity.
 ///   Otherwise it's refused with `api.bad_params`.
+/// - While a copy plays, a gesture's set of a tile map's rows changes the world as edited only in
+///   the tiles it changes, because the game may have changed others.
+///   - A set of all the rows (`tiles`) is compared with the gesture's last set of them, so a stroke
+///     draws on the rows as it found them. A set of one row is compared with the row as it is.
+///   - A set that moves tiles, by fewer rows or by one row of another length, passes all it holds
+///     from its first change to its last.
+///   - A tile set, then set back as the game has it, counts as changed.
 ///
 /// `play` changes only the copy a project's game plays, like its ticks do. So a test's setup stays
 /// out of the world as edited: `stop` drops it, and a scene save leaves it out.

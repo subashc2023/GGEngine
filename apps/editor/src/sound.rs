@@ -166,6 +166,8 @@ struct Looked {
     reading: Option<Receiver<Result<DecodedSound, String>>>,
     /// Why the file written last doesn't decode, which was logged.
     unread: Option<String>,
+    /// Why the last drag of a line wasn't saved, which was logged. Shown until the next drag.
+    unsaved: Option<String>,
     /// Whether the sound decoded again since the image was drawn.
     stale: bool,
     /// When the window last looked whether the file changed, in egui's seconds.
@@ -467,6 +469,7 @@ impl Looked {
             brush: Brush::default(),
             reading: None,
             unread: None,
+            unsaved: None,
             stale: false,
             looked_at: 0.0,
         }
@@ -588,7 +591,7 @@ impl Looked {
         let space = keys && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Space));
         let flip = keys && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F));
         self.reread(ui, path);
-        if let Some(why) = &self.unread {
+        for why in self.unread.iter().chain(&self.unsaved) {
             ui.colored_label(ui.visuals().error_fg_color, why.as_str());
         }
         self.comparison(ui, path, flip, ears);
@@ -808,7 +811,7 @@ impl Looked {
                 Err(why) => {
                     let shown = path.display();
                     warn!(code = codes::EDITOR_SOUND_FILE.as_str(), path = %shown, "{why}");
-                    self.unread = Some(why);
+                    self.unsaved = Some(why);
                 }
             }
         }
@@ -847,6 +850,9 @@ impl Looked {
                 let up = scroll.y / axes.rect.height() * axes.octaves();
                 self.span = self.kept_in_pitch(self.span.hz.map(|hz| hz * powf(2.0, up)));
             }
+        }
+        if response.drag_started() {
+            self.unsaved = None;
         }
         if self.brush.handle(ui, response, axes) || self.drag_lines(ui, path, response, axes) {
             return;
@@ -1509,6 +1515,11 @@ pub(crate) mod tests {
         }
 
         fn drag(&mut self, from: Pos2, to: Pos2) {
+            self.drag_while(from, to, || {});
+        }
+
+        /// Drags from `from` to `to`, and does `meanwhile` before letting go.
+        fn drag_while(&mut self, from: Pos2, to: Pos2, meanwhile: impl FnOnce()) {
             let button = |pos, pressed| Event::PointerButton {
                 pos,
                 button: PointerButton::Primary,
@@ -1520,6 +1531,7 @@ pub(crate) mod tests {
             for part in 1..=4 {
                 self.frame(vec![Event::PointerMoved(from.lerp(to, part as f32 / 4.0))]);
             }
+            meanwhile();
             self.frame(vec![button(to, false)]);
         }
     }
@@ -1623,7 +1635,8 @@ pub(crate) mod tests {
 
     /// A sound file's tones and bands draw over it. A drag moves a point or an edge, and letting
     /// go writes only that number to the file, which decodes again. A file written by something
-    /// else reads again, and Lines hides them, so a drag selects.
+    /// else reads again, one written during a drag keeps what was written and says so, and Lines
+    /// hides them, so a drag selects.
     #[test]
     fn a_sound_files_lines_drag_and_write_it() {
         let scratch = Scratch::new("spectrogram-lines");
@@ -1695,11 +1708,22 @@ Sound(seconds: 0.1, layers: [
             lines_text(run).as_deref() == Some(rewritten.as_str())
         });
 
+        let fitted = rewritten.replace("3000", "2500");
+        let (from, to) = (pos2(x(0.05), y(8_000.0)), pos2(x(0.05), y(6_000.0)));
+        run.drag_while(from, to, || fs::write(&path, &fitted).expect("written"));
+        assert_eq!(fs::read_to_string(&path).expect("read"), fitted);
+        settle(&mut run, &|run| {
+            lines_text(run).as_deref() == Some(fitted.as_str())
+        });
+        let lost = "glide.sound changed during the drag, so the drag wasn't saved";
+        assert!(has(lost)(&run.frame(Vec::new())));
+
         let lines = find(&run.frame(Vec::new()), "Lines").center();
         run.click(lines);
         run.drag(pos2(x(0.0), y(1_000.0)), pos2(x(0.05), y(1_000.0)));
         assert!(run.looked().and_then(|looked| looked.selection).is_some());
-        assert_eq!(fs::read_to_string(&path).expect("read"), rewritten);
+        assert_eq!(fs::read_to_string(&path).expect("read"), fitted);
+        assert!(!has(lost)(&run.frame(Vec::new())), "until the next drag");
     }
 
     /// Runs frames until the brush has painted and the sound is drawn again.

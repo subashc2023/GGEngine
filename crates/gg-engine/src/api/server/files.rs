@@ -314,17 +314,13 @@ fn heard(hearing: &Hearing) -> Result<Heard> {
 /// Reads, decodes and fits `fitting`'s recording, writes the fit, and compares it with the
 /// recording.
 ///
-/// Fails with `asset.bad_sound` for a recording that can't be read, decoded or fitted, and
-/// `api.sound_file` for a sound file that can't be written.
+/// Fails with `asset.bad_sound` for a recording that can't be read, decoded or fitted, and like
+/// [`write_sound`].
 fn fitted(fitting: &Fitting) -> Result<Fitted> {
+    let was = held(&fitting.path);
     let recording = decoded(&fitting.files, &fitting.root, &fitting.sound)?;
     let fit = recording.fit(fitting.tones, fitting.bands, &fitting.source)?;
-    fs::write(&fitting.path, &fit.text).map_err(|error| {
-        let message = format!("can't write the sound file {}", fitting.path.display());
-        Error::new(codes::API_SOUND_FILE, message)
-            .with_about(crate::assets::about_file(None, &fitting.path))
-            .with_source(error)
-    })?;
+    write_sound(&fitting.path, was, &fit.text)?;
     let sound = crate::DecodedSound::decode_within(
         &fitting.path,
         fit.text.into_bytes(),
@@ -344,9 +340,11 @@ fn fitted(fitting: &Fitting) -> Result<Fitted> {
 /// Reads `refining`'s sound file and recording, refines the file, writes it, and compares it with
 /// the recording.
 ///
-/// Fails with `asset.bad_sound` for a file that can't be read, decoded or rendered, and
-/// `api.sound_file` for a sound file that can't be written.
+/// Fails with `asset.bad_sound` for a file that can't be read, decoded or rendered, and like
+/// [`write_sound`].
 fn refined(refining: &Refining) -> Result<Refined> {
+    // Before the sound file is read, so a change right after counts too.
+    let was = held(&refining.path);
     let recording = decoded(&refining.files, &refining.root, &refining.against)?;
     let most = crate::audio::MAX_MUSIC;
     let unread = |problem: &str| {
@@ -374,12 +372,7 @@ fn refined(refining: &Refining) -> Result<Refined> {
         &refining.files,
         &refining.root,
     )?;
-    fs::write(&refining.path, &refined.text).map_err(|error| {
-        let message = format!("can't write the sound file {}", refining.path.display());
-        Error::new(codes::API_SOUND_FILE, message)
-            .with_about(crate::assets::about_file(None, &refining.path))
-            .with_source(error)
-    })?;
+    write_sound(&refining.path, was, &refined.text)?;
     // As `spectrogram` compares at its size.
     let comparison = sound.compare(&recording, [512, 256], sound.shared(&recording));
     Ok(Refined {
@@ -389,6 +382,31 @@ fn refined(refining: &Refining) -> Result<Refined> {
         changed: refined.changed as u32,
         tries: refined.tries,
         compared: comparison.compared,
+    })
+}
+
+/// What the file at `path` holds, or `None` if it can't be read.
+pub(super) fn held(path: &Path) -> Option<Vec<u8>> {
+    fs::read(path).ok()
+}
+
+/// Writes `text`, which a fit or a search made, to the sound file at `path`, whole or not at all.
+///
+/// Fails with `api.sound_file` if it can't be written, or if the file no longer holds `was`, what
+/// [`held`] gave as the work began: an edit saved meanwhile stays.
+pub(super) fn write_sound(path: &Path, was: Option<Vec<u8>>, text: &str) -> Result<()> {
+    let failed = |message: String| {
+        Error::new(codes::API_SOUND_FILE, message).with_about(crate::assets::about_file(None, path))
+    };
+    if held(path) != was {
+        return Err(failed(format!(
+            "the sound file {} changed while this worked on it, so it keeps the change and takes \
+             nothing of this: ask again, or give another `path`",
+            path.display()
+        )));
+    }
+    crate::dirs::write_whole(path, text.as_bytes()).map_err(|error| {
+        failed(format!("can't write the sound file {}", path.display())).with_source(error)
     })
 }
 

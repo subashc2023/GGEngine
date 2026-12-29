@@ -9,7 +9,8 @@
 //! - Letting go writes the file with only the moved numbers rewritten, and the window decodes and
 //!   draws it again.
 //! - The file is read again when something else writes it, such as `gg fit-sound`: the window
-//!   looks every half second whether its text changed.
+//!   looks every half second whether its text changed. A drag of a file written meanwhile isn't
+//!   saved, and the window says so.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -43,7 +44,10 @@ const HELD: Color32 = Color32::WHITE;
 /// A sound file's text and the lines found in it, as the window drags them.
 pub(super) struct Lines {
     path: PathBuf,
+    /// The file's text, with what a drag moved.
     text: String,
+    /// The file's text as last read or written.
+    saved: String,
     read: SoundLines,
     pub(super) shown: bool,
     held: Option<Handle>,
@@ -72,6 +76,7 @@ impl Lines {
         Some(Self {
             path: path.to_owned(),
             read: SoundLines::read(&text),
+            saved: text.clone(),
             text,
             shown: true,
             held: None,
@@ -106,6 +111,7 @@ impl Lines {
             return false;
         }
         self.read = SoundLines::read(&text);
+        self.saved.clone_from(&text);
         self.text = text;
         true
     }
@@ -203,14 +209,24 @@ impl Lines {
     }
 
     /// Lets go of what's held, writing the file if it moved. Says whether it wrote the file, or
-    /// why it couldn't.
+    /// why it didn't: it couldn't, or something else wrote the file since it was last read. The
+    /// next [`reread`](Self::reread) then takes the file as it is, without the drag.
     pub(super) fn let_go(&mut self) -> Result<bool, String> {
         self.held = None;
         if !std::mem::take(&mut self.moved) {
             return Ok(false);
         }
+        let now = fs::read_to_string(&self.path)
+            .map_err(|error| format!("Can't read {}: {error}", self.path.display()))?;
+        if now != self.saved {
+            let name = super::name(&self.path);
+            return Err(format!(
+                "{name} changed during the drag, so the drag wasn't saved"
+            ));
+        }
         fs::write(&self.path, &self.text)
             .map_err(|error| format!("Can't write {}: {error}", self.path.display()))?;
+        self.saved.clone_from(&self.text);
         Ok(true)
     }
 

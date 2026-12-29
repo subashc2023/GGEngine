@@ -240,7 +240,7 @@
 //!     [`MOST_FIT_LAYERS`] together;
 //!   - `asset.bad_sound`: a recording that `spectrogram` couldn't read, or one longer than 30 s,
 //!     a sound file's longest;
-//!   - `api.sound_file`: a sound file it can't write.
+//!   - `api.sound_file`: a sound file it can't write, or one changed since it began, which stays.
 //! - `refine_sound`: searches a sound file's numbers for those that bring it nearest a recording,
 //!   rendering it up to `tries` times, and writes it, off the main thread. It answers how near it
 //!   comes before and after ([`Refined`]). `sound`, `against`, `path` and any `.sound` recordings
@@ -251,7 +251,7 @@
 //!   - `api.bad_params`: a `sound` or `path` that doesn't end `.sound`, or `tries` of 0 or past
 //!     [`MOST_REFINE_TRIES`];
 //!   - `asset.bad_sound`: a sound file or recording that `spectrogram` couldn't read;
-//!   - `api.sound_file`: a sound file it can't write.
+//!   - `api.sound_file`: a sound file it can't write, or one changed since it began, which stays.
 //! - `frames`: captures frames of the view in a row, none skipped. A `frames` asked while another
 //!   captures waits. So does a `capture` that shows otherwise. Fails with:
 //!   - `api.bad_params`: what `capture` and `viewport` would refuse for its `view_mode` and

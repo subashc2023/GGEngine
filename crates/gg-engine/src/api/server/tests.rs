@@ -3902,6 +3902,28 @@ fn a_client_fits_a_recording() {
     assert!(!dir.0.join("gone.sound").exists());
 }
 
+/// A sound file edited while a fit or a search ran keeps the edit, and one made meanwhile stays.
+#[test]
+fn a_sound_file_changed_during_a_search_keeps_the_change() {
+    let dir = Scratch::new("api-sound-changed");
+    fs::create_dir_all(&dir.0).expect("a directory");
+    let path = dir.0.join("zap.sound");
+    let read = || fs::read_to_string(&path).expect("the sound file");
+    let none = super::files::held(&path);
+    fs::write(&path, "edited").expect("written");
+    let error = super::files::write_sound(&path, none, "found").expect_err("made meanwhile");
+    assert_eq!(
+        (error.code().as_str(), read().as_str()),
+        ("api.sound_file", "edited")
+    );
+    let before = super::files::held(&path);
+    fs::write(&path, "edited again").expect("written");
+    super::files::write_sound(&path, before, "found").expect_err("edited meanwhile");
+    assert_eq!(read(), "edited again");
+    super::files::write_sound(&path, super::files::held(&path), "found").expect("written");
+    assert_eq!(read(), "found");
+}
+
 /// A sound file under the root refined toward a recording is written where asked, nearer it, with
 /// its comments kept. The file refined stays, and tries of 0 are refused.
 #[test]
