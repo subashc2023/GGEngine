@@ -203,7 +203,7 @@ pub struct Inspector {
     /// A seal, operation, undo or redo ends the edit. A seal queued with no edit going on would end
     /// none.
     open: Option<Gesture>,
-    /// The field the panels last set, by entity, component and path. A set of another ends their
+    /// The field whose widget the panels last set by ([`field_set`]). A set by another's ends their
     /// edit going on.
     last_set: Option<(EntityId, String, String)>,
     /// What it shares with its links.
@@ -379,6 +379,14 @@ struct Edit {
     value: Value,
 }
 
+/// The field whose widget made the set `edit` of the entity with ID `id`, by entity, component and
+/// path. That's `angle` where one of a rotation's set the whole.
+fn field_set(id: EntityId, edit: &Edit, angle: Option<&str>) -> (EntityId, String, String) {
+    let angle = angle.filter(|_| matches!(edit.value, Value::Quat(_)));
+    let path = angle.unwrap_or(&edit.path).to_owned();
+    (id, edit.component.clone(), path)
+}
+
 /// Which of the Inspector's panels and menus show: all, unless the debug overlays hold it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Showing {
@@ -405,6 +413,8 @@ impl Default for Showing {
 #[derive(Default)]
 struct Pass {
     sets: Vec<Edit>,
+    /// The path of the angle whose widget set its whole rotation in `sets`, if one did.
+    angle: Option<String>,
     /// Creates, duplicates, deletes, adds, removes, reverts and unlinks.
     operations: Vec<Command>,
     /// The entities the Entities menus chose to save as prefabs.
@@ -762,6 +772,7 @@ impl Inspector {
         // Only a remote Inspector uses saves, view windows, remote find, or remote reveal.
         let Pass {
             sets,
+            angle,
             operations,
             cues,
             chosen,
@@ -813,7 +824,7 @@ impl Inspector {
         {
             self.seal(Gesture::Link);
             for edit in sets {
-                let field = Some((id, edit.component.clone(), edit.path.clone()));
+                let field = Some(field_set(id, &edit, angle.as_deref()));
                 if self.last_set != field {
                     self.seal(Gesture::Panels);
                     self.last_set = field;
@@ -1389,6 +1400,7 @@ impl Inspector {
                             component,
                             refusals: &self.refusals,
                             edits: &mut pass.sets,
+                            angle: &mut pass.angle,
                             waiting: &pending.waiting,
                             overridden,
                             prefab,

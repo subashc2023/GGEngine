@@ -1608,10 +1608,30 @@ fn numbers_typed_with_tab_between_them_are_an_edit_each() {
     run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
     run(&mut inspector, &mut world, Vec::new());
     assert_eq!(translation(&world), Some(DVec3::new(5.0, 7.0, 0.0)));
+    // An angle's too, where X and Z turn about one axis, so each sets the whole rotation.
+    let quarter = math::from_angles([0.0, math::to_radians(90.0), 0.0]);
+    world.get_mut::<Transform>(entity).expect("alive").rotation = quarter;
+    let at = beside(&texts, find_after(&texts, &["rotation", "X"]));
+    run(&mut inspector, &mut world, click(Primary, at));
+    run(&mut inspector, &mut world, Vec::new());
+    for (typed, tabs) in [("5", 4), ("7", 0)] {
+        let typed = vec![egui::Event::Text(typed.to_owned())];
+        run(&mut inspector, &mut world, typed);
+        for _ in 0..tabs {
+            run(&mut inspector, &mut world, press(egui::Key::Tab));
+            run(&mut inspector, &mut world, Vec::new());
+        }
+    }
+    run(&mut inspector, &mut world, enter());
+    let made = math::from_angles([5.0, 90.0, 7.0].map(math::to_radians));
+    let rotation = world.get::<Transform>(entity).expect("alive").rotation;
+    let off = rotation.angle_between(made);
+    assert!(off < 1e-3, "{off} off");
+    assert_eq!(logged(&world), 4, "an edit each");
 }
 
-/// Each angle of a rotation typed makes the rotation the panel shows, whichever of its two sets of
-/// angles that shows.
+/// Each angle of a rotation typed is one edit, and makes the rotation the panel shows. That holds
+/// whichever of its angles the panel shows, and where X and Z turn about one axis.
 #[test]
 fn angles_typed_make_the_rotation_shown() {
     let mut world = World::default();
@@ -1629,6 +1649,7 @@ fn angles_typed_make_the_rotation_shown() {
         texts = run(&mut inspector, &mut world, Vec::new());
     }
     let mut angles = [0.0f32; 3];
+    let mut edits = 0;
     for (axis, typed) in [
         (1, "170"),
         (1, "-120"),
@@ -1637,6 +1658,12 @@ fn angles_typed_make_the_rotation_shown() {
         (2, "131"),
         (1, "20"),
         (0, "10"),
+        // X and Z turn about one axis there.
+        (1, "90"),
+        (0, "45"),
+        (2, "-60"),
+        (0, "20"),
+        (1, "60"),
     ] {
         let name = ["X", "Y", "Z"][axis];
         let at = beside(&texts, find_after(&texts, &["rotation", name]));
@@ -1653,6 +1680,8 @@ fn angles_typed_make_the_rotation_shown() {
         let rotation = world.get::<Transform>(entity).expect("alive").rotation;
         let off = rotation.angle_between(made);
         assert!(off < 1e-3, "{name} {typed} of {angles:?}: {off} off");
+        edits += 1;
+        assert_eq!(logged(&world), edits, "{name} {typed}: an edit");
     }
 }
 

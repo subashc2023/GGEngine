@@ -41,7 +41,8 @@ use super::{Entity, EntityId, MAX_HIERARCHY_DEPTH, Parent, World};
 use crate::codes;
 use crate::reflect::{self, Ident, Reflect, Step, Value};
 use crate::{ModelNode, ModelRoot, Prefab, PrefabRoot};
-use angle::Angle;
+#[doc(hidden)]
+pub use angle::Angle;
 use aside::{Aside, Change, Stayed};
 use unlinked::Unlike;
 

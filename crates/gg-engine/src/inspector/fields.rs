@@ -23,6 +23,8 @@ pub(super) struct Fields<'a> {
     pub(super) component: &'a str,
     pub(super) refusals: &'a [Refusal],
     pub(super) edits: &'a mut Vec<Edit>,
+    /// [`Pass::angle`](super::Pass::angle).
+    pub(super) angle: &'a mut Option<String>,
     /// The sets of the entity's fields that wait for a tick, in the order they were made.
     pub(super) waiting: &'a [Edit],
     /// The component's own fields, by name, that differ from the instance's `prefab`.
@@ -663,9 +665,11 @@ impl Fields<'_> {
     ///
     /// Each angle has a button that sets it to the default rotation's angle at `slot`. Unless set
     /// `whole`, a changed axis edits only that axis's Euler path (`path.x`, `path.y`, or `path.z`)
-    /// in radians so concurrent simulation updates on other axes stay intact. A path's angle is one
-    /// of `math::angles_of`. So where typed angles are the rotation's others, the edit sets the one
-    /// that makes the rotation shown.
+    /// in radians so concurrent simulation updates on other axes stay intact.
+    ///
+    /// Where that wouldn't make the rotation shown, the edit sets the whole rotation. A path's angle
+    /// is one of `math::angles_of`, and typed ones may be the rotation's others. At a quarter turn
+    /// of Y, a rotation doesn't hold how X and Z share its turn.
     ///
     /// The angles are kept with the rotation they made. So typed angles stay, instead of jumping
     /// to the same rotation's other angles, while the rotation stays within float noise of that
@@ -697,8 +701,6 @@ impl Fields<'_> {
                 angles
             }
         };
-        let shown = angles.map(math::to_radians);
-        let others = math::angles_near(q, shown) != math::angles_of(q);
         let mut changed_axes = [false; 3];
         ui.horizontal(|ui| {
             let width = axes_row(ui, angles.len());
@@ -719,22 +721,25 @@ impl Fields<'_> {
                 });
             }
         });
-        if !changed_axes.iter().any(|&c| c) {
-            return None;
-        }
-        let mut set = angles.map(math::to_radians);
-        let q = math::from_angles(set);
-        ui.data_mut(|data| data.insert_temp(id, (q, angles)));
+        let changed = (0..3).filter(|&axis| changed_axes[axis]);
+        let first = changed.clone().next()?;
+        let set = angles.map(math::to_radians);
+        let shown = math::from_angles(set);
+        ui.data_mut(|data| data.insert_temp(id, (shown, angles)));
         if whole {
-            return Some(Value::Quat(q));
+            return Some(Value::Quat(shown));
         }
-        if others {
-            set = math::other_angles(set);
-        }
-        for (axis, &changed) in changed_axes.iter().enumerate() {
-            if changed {
-                self.edit(&reflect::join(path, AXES[axis].0), Value::F32(set[axis]));
+        let at = |axis: usize| reflect::join(path, AXES[axis].0);
+        let made = changed
+            .clone()
+            .fold(q, |q, axis| math::with_angle(q, axis, set[axis]));
+        if apart(made, shown) < 1e-5 {
+            for axis in changed {
+                self.edit(&at(axis), Value::F32(set[axis]));
             }
+        } else {
+            *self.angle = Some(at(first));
+            self.edit(path, Value::Quat(shown));
         }
         None
     }
@@ -877,8 +882,13 @@ impl Fields<'_> {
 /// The noise is 1e-6 in each component, about a ten-thousandth of a degree, below the three
 /// decimals shown. `q` and `-q` are one rotation.
 fn same_rotation(a: Quat, b: Quat) -> bool {
-    let near = |b: Quat| (Vec4::from(a) - Vec4::from(b)).abs().max_element() < 1e-6;
-    near(b) || near(-b)
+    apart(a, b) < 1e-6
+}
+
+/// How far the rotations `a` and `b` are apart, as the most in any component.
+fn apart(a: Quat, b: Quat) -> f32 {
+    let off = |b: Quat| (Vec4::from(a) - Vec4::from(b)).abs().max_element();
+    off(b).min(off(-b))
 }
 
 /// `q`'s angles about x, y and z ([`math::angles_of`]), in degrees.
@@ -1245,6 +1255,7 @@ mod tests {
                     component: "Note",
                     refusals: &[],
                     edits: &mut edits,
+                    angle: &mut None,
                     waiting: &[],
                     overridden: &[],
                     prefab: "",

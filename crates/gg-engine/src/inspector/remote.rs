@@ -42,9 +42,9 @@ mod imp {
     use super::super::entities::{EntitiesView, FindRequest, WINDOW};
     use super::super::inspected::{Inspected, Pending, Reverting};
     use super::super::link::{Linking, Picking, Play};
-    use super::super::{Edit, Gesture, Inspector, Pass, Placement, Step, forcing};
+    use super::super::{Edit, Gesture, Inspector, Pass, Placement, Step, field_set, forcing};
     use crate::api::json::{self, Remote as Names};
-    use crate::ecs::GlobalTransform;
+    use crate::ecs::{Angle, GlobalTransform};
     use crate::reflect::{Reflect, Type, Types, Value};
     use crate::{EntityId, Name, Transform};
 
@@ -190,7 +190,7 @@ mod imp {
     /// Another author's edit during a drag must interrupt it even if a poll saw the new value.
     struct Open {
         gesture: Gesture,
-        /// The one field the panels' gesture sets, by entity, component and path. `None` for the
+        /// The one field whose widget makes the panels' gesture ([`field_set`]). `None` for the
         /// link's, which sets any.
         field: Option<(EntityId, String, String)>,
         number: u64,
@@ -359,21 +359,76 @@ mod imp {
         applied: bool,
     }
 
+    /// What a gesture's sets of a field did to it.
+    #[derive(Clone)]
+    struct Change {
+        before: Option<Value>,
+        after: Value,
+        /// The angle they set, if each set the same one of a rotation's.
+        angle: Option<Angle>,
+    }
+
+    impl Change {
+        /// This with the gesture's next set of the field, `later`, by the rules of the game's log.
+        fn joined(&self, later: Self) -> Self {
+            let Some(mut angle) = self.angle else {
+                let before = self.before.clone();
+                return Self {
+                    before,
+                    angle: None,
+                    ..later
+                };
+            };
+            // What turned it between the two sets stays.
+            let before = self.before.as_ref();
+            let before = before.map(|before| set_back(Some(angle), later.before.as_ref(), before));
+            let same = later.angle.filter(|later| later.axis == angle.axis);
+            let angle = same.map(|later| {
+                angle.join(&later);
+                angle
+            });
+            Self {
+                before,
+                angle,
+                ..later
+            }
+        }
+
+        /// This once a step has gone over it between the two values.
+        fn stepped(&self, before: Value, after: Value) -> Self {
+            let mut angle = self.angle;
+            if let (Some(angle), &Value::Quat(left)) = (&mut angle, &after) {
+                angle.left = left;
+            }
+            Self {
+                before: Some(before),
+                after,
+                angle,
+            }
+        }
+    }
+
+    /// A gesture's sets of one field.
+    #[derive(Clone)]
+    struct Sets {
+        id: EntityId,
+        component: String,
+        /// The field's. A set of one of a rotation's angles sets the rotation, as its undo may.
+        path: String,
+        change: Change,
+        /// `change` as of the last set the server accepted (`None` until it accepts one).
+        accepted: Option<Change>,
+        /// `change` as of each unanswered set, by `op_number`, in issue order.
+        pending_sets: Vec<(u64, Change)>,
+        /// `change` once the game has done the step going on. The next step puts back what this one
+        /// finds, as the game's does.
+        stepped: Option<Change>,
+    }
+
     /// One reversible effect tracked on the client shadow undo/redo stack.
     #[derive(Clone)]
     enum ShadowOp {
-        Set {
-            id: EntityId,
-            component: String,
-            path: String,
-            /// What the field held. For one of a rotation's angles, that's the whole rotation.
-            before: Option<Value>,
-            after: Value,
-            /// Last server-accepted `after` value for this op (`None` until accepted once).
-            accepted_after: Option<Value>,
-            /// Unanswered `(op_number, value)` sets for this op, in issue order.
-            pending_sets: Vec<(u64, Value)>,
-        },
+        Set(Box<Sets>),
         Add {
             id: EntityId,
             component: String,
@@ -390,6 +445,55 @@ mod imp {
             baseline: Option<Value>,
         },
         Other,
+    }
+
+    impl ShadowOp {
+        /// A set of the field at `path` that did `change`, unanswered if it has a `number`.
+        fn set(
+            id: EntityId,
+            component: &str,
+            path: String,
+            change: Change,
+            number: Option<u64>,
+        ) -> Self {
+            let pending_sets = number.map(|number| (number, change.clone()));
+            Self::Set(Box::new(Sets {
+                id,
+                component: component.to_owned(),
+                path,
+                change,
+                accepted: None,
+                pending_sets: pending_sets.into_iter().collect(),
+                stepped: None,
+            }))
+        }
+
+        /// Takes back the unanswered set `number`. `None` if it isn't of this op, else whether
+        /// another set of the op stands.
+        fn take_back(&mut self, number: u64) -> Option<bool> {
+            let Self::Set(sets) = self else {
+                return None;
+            };
+            let pending = &mut sets.pending_sets;
+            let at = pending.iter().position(|(n, _)| *n == number)?;
+            pending.remove(at);
+            sets.stepped = None;
+            let latest = pending.last().map(|(_, change)| change);
+            let Some(stands) = latest.or(sets.accepted.as_ref()) else {
+                return Some(false);
+            };
+            sets.change = stands.clone();
+            Some(true)
+        }
+
+        /// Takes in that the game did the step going on.
+        fn step(&mut self) {
+            if let Self::Set(sets) = self
+                && let Some(stepped) = sets.stepped.take()
+            {
+                sets.change = stepped;
+            }
+        }
     }
 
     /// One entry on the client shadow undo/redo stack.
@@ -1073,7 +1177,8 @@ mod imp {
                         // Keep speculative overlays applied until the next `Ask::Entity` refresh
                         // so there is zero flicker between the answer and the fresh read.
                         self.mark_applied(number);
-                        if let Some(entry) = shadow {
+                        if let Some(mut entry) = shadow {
+                            entry.ops.iter_mut().for_each(ShadowOp::step);
                             self.shadow_authoritative = true;
                             match step {
                                 Step::Undo | Step::ForceUndo => {
@@ -1252,7 +1357,8 @@ mod imp {
             }
         }
 
-        /// Drops queued sets that were coalesced/replaced before transmission from `pending_sets`.
+        /// Drops queued sets that were coalesced/replaced before transmission from `pending_sets`,
+        /// and an op that no other set is of.
         fn coalesce_shadow_sets(&mut self, gesture: u64, dropped: &[Made]) {
             let Some(entry) = self
                 .shadow_done
@@ -1263,23 +1369,9 @@ mod imp {
                 return;
             };
             for made in dropped {
-                for op in &mut entry.ops {
-                    if let ShadowOp::Set {
-                        after,
-                        accepted_after,
-                        pending_sets,
-                        ..
-                    } = op
-                        && let Some(pos) = pending_sets.iter().position(|(n, _)| *n == made.number)
-                    {
-                        pending_sets.remove(pos);
-                        if let Some((_, latest)) = pending_sets.last() {
-                            *after = latest.clone();
-                        } else if let Some(accepted) = accepted_after {
-                            *after = accepted.clone();
-                        }
-                    }
-                }
+                entry
+                    .ops
+                    .retain_mut(|op| op.take_back(made.number) != Some(false));
             }
         }
 
@@ -1288,15 +1380,11 @@ mod imp {
         fn accept_shadow_set(&mut self, gesture: u64, number: u64) {
             let apply = |entry: &mut ShadowEntry| {
                 for op in &mut entry.ops {
-                    if let ShadowOp::Set {
-                        accepted_after,
-                        pending_sets,
-                        ..
-                    } = op
-                        && let Some(pos) = pending_sets.iter().position(|(n, _)| *n == number)
+                    if let ShadowOp::Set(sets) = op
+                        && let Some(pos) = sets.pending_sets.iter().position(|(n, _)| *n == number)
                     {
-                        let (_, value) = pending_sets.remove(pos);
-                        *accepted_after = Some(value);
+                        let (_, change) = sets.pending_sets.remove(pos);
+                        sets.accepted = Some(change);
                     }
                 }
             };
@@ -1336,29 +1424,9 @@ mod imp {
             let rollback = |entry: &mut ShadowEntry| -> bool {
                 let mut touched = false;
                 entry.ops.retain_mut(|op| {
-                    let ShadowOp::Set {
-                        after,
-                        accepted_after,
-                        pending_sets,
-                        ..
-                    } = op
-                    else {
-                        return true;
-                    };
-                    let Some(pos) = pending_sets.iter().position(|(n, _)| *n == number) else {
-                        return true;
-                    };
-                    touched = true;
-                    pending_sets.remove(pos);
-                    if let Some((_, latest)) = pending_sets.last() {
-                        *after = latest.clone();
-                        true
-                    } else if let Some(accepted) = accepted_after {
-                        *after = accepted.clone();
-                        true
-                    } else {
-                        false
-                    }
+                    let kept = op.take_back(number);
+                    touched |= kept.is_some();
+                    kept != Some(false)
                 });
                 touched
             };
@@ -2202,6 +2270,7 @@ mod imp {
         pub(in super::super) fn send(&mut self, pass: Pass, inspector: &mut Inspector) {
             let Pass {
                 sets,
+                angle,
                 operations,
                 saves,
                 cues,
@@ -2260,7 +2329,8 @@ mod imp {
             }
             if let Some(id) = inspector.picked {
                 for edit in sets {
-                    self.set(id, edit, Gesture::Panels);
+                    let field = Some(field_set(id, &edit, angle.as_deref()));
+                    self.set_field(id, edit, Gesture::Panels, field);
                 }
             }
             for command in operations {
@@ -2294,45 +2364,37 @@ mod imp {
             self.made += 1;
             let number = self.made;
             let is_undo = matches!(step, Step::Undo | Step::ForceUndo);
-            let shadow = if is_undo {
+            let mut shadow = if is_undo {
                 self.shadow_done.pop_back()
             } else {
                 self.shadow_undone.pop_back()
             };
-            if let Some(entry) = &shadow {
+            if let Some(entry) = &mut shadow {
                 self.shadow_authoritative = true;
                 if is_undo {
                     // Undo reverses ops in reverse order.
-                    for op in entry.ops.iter().rev() {
+                    for op in entry.ops.iter_mut().rev() {
                         match op {
-                            ShadowOp::Set {
-                                id,
-                                component,
-                                path,
-                                before: Some(value @ Value::Quat(_)),
-                                after: Value::F32(_),
-                                ..
-                            } => {
-                                let (rotation, _) = path.rsplit_once('.').expect("an angle's");
+                            ShadowOp::Set(sets) => {
+                                let change = &sets.change;
+                                let Some(before) = &change.before else {
+                                    continue;
+                                };
+                                let now = self.current_value(sets.id, &sets.component, &sets.path);
+                                let value = set_back(change.angle, now.as_ref(), before);
+                                sets.stepped = now.map(|now| change.stepped(value.clone(), now));
                                 self.waiting.push(Waiting {
                                     number,
-                                    id: *id,
+                                    id: sets.id,
                                     edit: Edit {
-                                        component: component.clone(),
-                                        path: rotation.to_owned(),
-                                        value: value.clone(),
+                                        component: sets.component.clone(),
+                                        path: sets.path.clone(),
+                                        value,
                                     },
                                     applied: false,
                                 });
                             }
-                            ShadowOp::Set {
-                                id,
-                                component,
-                                path,
-                                before: Some(value),
-                                ..
-                            }
-                            | ShadowOp::Revert {
+                            ShadowOp::Revert {
                                 id,
                                 component,
                                 path,
@@ -2368,29 +2430,31 @@ mod imp {
                                     applied: false,
                                 });
                             }
-                            ShadowOp::Set { before: None, .. }
-                            | ShadowOp::Revert { before: None, .. }
-                            | ShadowOp::Other => {}
+                            ShadowOp::Revert { before: None, .. } | ShadowOp::Other => {}
                         }
                     }
                 } else {
                     // Redo re-applies ops in forward order.
-                    for op in &entry.ops {
+                    for op in &mut entry.ops {
                         match op {
-                            ShadowOp::Set {
-                                id,
-                                component,
-                                path,
-                                after,
-                                ..
-                            } => {
+                            ShadowOp::Set(sets) => {
+                                let change = &sets.change;
+                                let angle = match (change.angle, &change.before) {
+                                    (Some(angle), &Some(Value::Quat(before))) => {
+                                        Some(angle.reversed(before))
+                                    }
+                                    _ => None,
+                                };
+                                let now = self.current_value(sets.id, &sets.component, &sets.path);
+                                let value = set_back(angle, now.as_ref(), &change.after);
+                                sets.stepped = now.map(|now| change.stepped(now, value.clone()));
                                 self.waiting.push(Waiting {
                                     number,
-                                    id: *id,
+                                    id: sets.id,
                                     edit: Edit {
-                                        component: component.clone(),
-                                        path: path.clone(),
-                                        value: after.clone(),
+                                        component: sets.component.clone(),
+                                        path: sets.path.clone(),
+                                        value,
                                     },
                                     applied: false,
                                 });
@@ -2459,8 +2523,18 @@ mod imp {
         /// Only the latest set of a field in the gesture waits to be sent, after those made since
         /// its last.
         fn set(&mut self, id: EntityId, edit: Edit, gesture: Gesture) {
-            let field = (gesture == Gesture::Panels)
-                .then(|| (id, edit.component.clone(), edit.path.clone()));
+            let field = (gesture == Gesture::Panels).then(|| field_set(id, &edit, None));
+            self.set_field(id, edit, gesture, field);
+        }
+
+        /// [`set`](Self::set), of the panels' `field` ([`Open::field`]).
+        fn set_field(
+            &mut self,
+            id: EntityId,
+            edit: Edit,
+            gesture: Gesture,
+            field: Option<(EntityId, String, String)>,
+        ) {
             if self
                 .open
                 .as_ref()
@@ -2496,17 +2570,10 @@ mod imp {
                     .retain(|set| sets.iter().all(|made| made.number != set.number));
                 self.coalesce_shadow_sets(number, &sets);
             }
-            // The game's undo of an angle's set puts back the whole rotation. An angle set back could
-            // make another one.
-            let rotation = edit.path.rsplit_once('.').and_then(|(rotation, _)| {
-                let whole = self.current_value(id, &edit.component, rotation);
-                whole.filter(|whole| matches!(whole, Value::Quat(_)))
-            });
-            let before = rotation.or_else(|| self.current_value(id, &edit.component, &edit.path));
             self.made += 1;
             let op_number = self.made;
             if !self.play {
-                self.record_shadow_set(number, op_number, id, &edit, before);
+                self.record_shadow_set(number, op_number, id, &edit);
             }
             self.waiting.push(Waiting {
                 number: op_number,
@@ -2527,47 +2594,49 @@ mod imp {
             });
         }
 
-        fn record_shadow_set(
-            &mut self,
-            gesture: u64,
-            number: u64,
-            id: EntityId,
-            edit: &Edit,
-            before: Option<Value>,
-        ) {
+        /// The field that the set `edit` of `id` sets, and what the set does to it.
+        fn change(&self, id: EntityId, edit: &Edit) -> (String, Change) {
+            if let Value::F32(to) = edit.value
+                && let Some((rotation, axis)) = edit.path.rsplit_once('.')
+                && let Some((axis, _)) = (0..).zip(["x", "y", "z"]).find(|(_, name)| *name == axis)
+                && let Some(Value::Quat(now)) = self.current_value(id, &edit.component, rotation)
+            {
+                let angle = Angle::set(now, axis, to);
+                let change = Change {
+                    before: Some(Value::Quat(now)),
+                    after: Value::Quat(angle.left),
+                    angle: Some(angle),
+                };
+                return (rotation.to_owned(), change);
+            }
+            let change = Change {
+                before: self.current_value(id, &edit.component, &edit.path),
+                after: edit.value.clone(),
+                angle: None,
+            };
+            (edit.path.clone(), change)
+        }
+
+        fn record_shadow_set(&mut self, gesture: u64, number: u64, id: EntityId, edit: &Edit) {
+            let (field, later) = self.change(id, edit);
             if let Some(entry) = self
                 .shadow_done
                 .back_mut()
                 .filter(|entry| entry.gesture == Some(gesture))
             {
-                if let Some(ShadowOp::Set {
-                    after,
-                    pending_sets,
-                    ..
-                }) = entry.ops.iter_mut().find(|op| {
-                    matches!(
-                        op,
-                        ShadowOp::Set {
-                            id: of,
-                            component,
-                            path,
-                            ..
-                        } if *of == id && *component == edit.component && *path == edit.path
-                    )
-                }) {
-                    *after = edit.value.clone();
-                    pending_sets.push((number, edit.value.clone()));
-                } else {
-                    entry.ops.push(ShadowOp::Set {
-                        id,
-                        component: edit.component.clone(),
-                        path: edit.path.clone(),
-                        before,
-                        after: edit.value.clone(),
-                        accepted_after: None,
-                        pending_sets: vec![(number, edit.value.clone())],
-                    });
+                for op in &mut entry.ops {
+                    if let ShadowOp::Set(sets) = op
+                        && sets.id == id
+                        && sets.component == edit.component
+                        && sets.path == field
+                    {
+                        sets.change = sets.change.joined(later);
+                        sets.pending_sets.push((number, sets.change.clone()));
+                        return;
+                    }
                 }
+                let set = ShadowOp::set(id, &edit.component, field, later, Some(number));
+                entry.ops.push(set);
                 return;
             }
             self.shadow_undone.clear();
@@ -2579,15 +2648,13 @@ mod imp {
                     gesture: Some(gesture),
                     number,
                     label: format!("set `{at}` of {id}"),
-                    ops: vec![ShadowOp::Set {
+                    ops: vec![ShadowOp::set(
                         id,
-                        component: edit.component.clone(),
-                        path: edit.path.clone(),
-                        before,
-                        after: edit.value.clone(),
-                        accepted_after: None,
-                        pending_sets: vec![(number, edit.value.clone())],
-                    }],
+                        &edit.component,
+                        field,
+                        later,
+                        Some(number),
+                    )],
                 },
             );
             self.sync_shadow_labels();
@@ -2736,15 +2803,12 @@ mod imp {
                             },
                             applied: false,
                         });
-                        ops.push(ShadowOp::Set {
-                            id,
-                            component: component.clone(),
-                            path: String::new(),
+                        let change = Change {
                             before,
                             after: value.clone(),
-                            accepted_after: Some(value.clone()),
-                            pending_sets: Vec::new(),
-                        });
+                            angle: None,
+                        };
+                        ops.push(ShadowOp::set(id, component, String::new(), change, None));
                     }
                     let first = ids.first().copied();
                     Some(ShadowEntry {
@@ -2760,16 +2824,12 @@ mod imp {
                 Command::Rename(id, name) => {
                     let has_name = self.name(*id).is_some();
                     let op = if has_name {
-                        let before = self.current_value(*id, "Name", "0");
-                        ShadowOp::Set {
-                            id: *id,
-                            component: "Name".to_owned(),
-                            path: "0".to_owned(),
-                            before,
+                        let change = Change {
+                            before: self.current_value(*id, "Name", "0"),
                             after: Value::String(name.clone()),
-                            accepted_after: Some(Value::String(name.clone())),
-                            pending_sets: Vec::new(),
-                        }
+                            angle: None,
+                        };
+                        ShadowOp::set(*id, "Name", "0".to_owned(), change, None)
                     } else {
                         ShadowOp::Add {
                             id: *id,
@@ -3454,6 +3514,17 @@ mod imp {
             }
         }
         Some(cur.clone())
+    }
+
+    /// What a field that holds `now` holds once a step sets `value` back there, over a set of
+    /// `angle` if it was of one. A turn made since that set stays, as in the game.
+    fn set_back(angle: Option<Angle>, now: Option<&Value>, value: &Value) -> Value {
+        match (angle, now, value) {
+            (Some(angle), Some(&Value::Quat(now)), &Value::Quat(before)) => {
+                Value::Quat(angle.back(now, before))
+            }
+            _ => value.clone(),
+        }
     }
 
     /// Applies one waiting edit `(path, new_value)` in place onto a component `Value` so
@@ -4198,68 +4269,210 @@ mod imp {
             assert!((z - 0.4).abs() < 1e-5, "{z}");
         }
 
-        /// An undo of a turn by one angle draws ahead the whole rotation it replaced, as the game
-        /// puts that back. Past a quarter turn the same rotation has other angles, so one angle set
-        /// back would draw another rotation.
-        #[test]
-        fn an_undo_of_an_angle_draws_the_rotation_it_replaced() {
-            let mut remote = Remote::new("editor");
-            let mut inspector = Inspector::default();
-            remote.types = crate::Context::seeded(0).world().types().clone();
-            let a = id(1);
-            for (start, axis, angle) in [
-                ([0.0, 0.0, 0.0], "y", 3.0),
-                ([2.0, 0.3, 0.0], "y", 2.5),
-                ([0.4, 1.2, -0.3], "y", 1.6),
-                ([1.0, 0.5, 1.2], "x", 2.8),
-            ] {
-                let [x, y, z] = start;
-                let start = Quat::from_euler(EulerRot::ZYX, z, y, x).normalize();
-                let rotation = json!(start.to_array());
-                let transform =
-                    json!({"translation": [1, 2, 3], "rotation": rotation, "scale": [1, 1, 1]});
+        /// The editor's panels on a game with one entity, whose edits the game's log takes.
+        struct Driven {
+            inspector: Inspector,
+            remote: Remote,
+            world: crate::World,
+            log: crate::ecs::Log,
+            /// The gesture whose sets the log's last edit takes.
+            gesture: u64,
+            a: EntityId,
+            ctx: egui::Context,
+            frames: u32,
+        }
+
+        impl Driven {
+            fn new(rotation: Quat) -> Self {
+                let mut world = crate::World::default();
+                let transform = Transform {
+                    rotation,
+                    ..Transform::IDENTITY
+                };
+                let entity = world.spawn(transform);
+                let a = world.id(entity).expect("alive");
+                let mut inspector = Inspector::remote("editor");
+                let mut remote = inspector.remote.take().expect("remote");
+                remote.types = crate::Context::seeded(0).world().types().clone();
+                (remote.typed, remote.state) = (true, None);
+                remote.probed(probe_json(1, 0, 1, false));
+                inspector.pick(a);
+                remote.update(&mut inspector);
+                let mut driven = Self {
+                    inspector,
+                    remote,
+                    world,
+                    log: crate::ecs::Log::default(),
+                    gesture: 0,
+                    a,
+                    ctx: crate::egui_context(),
+                    frames: 0,
+                };
+                driven.answers(Quat::IDENTITY);
+                driven
+            }
+
+            /// Draws the panel with `events` and returns its texts.
+            fn frame(&mut self, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+                self.frames += 1;
+                let screen = egui::vec2(800.0, 2000.0);
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen)),
+                    time: Some(f64::from(self.frames) * 0.1),
+                    events,
+                    ..egui::RawInput::default()
+                };
+                let (inspector, remote) = (&mut self.inspector, &mut self.remote);
+                let mut output = self.ctx.run_ui(input, |ui| {
+                    let mut pass = Pass::default();
+                    inspector.follow(remote);
+                    let pending = remote.pending(inspector.picked);
+                    inspector.inspect(remote, ui, &mut pass, &pending, Play::Stopped);
+                    remote.send(pass, inspector);
+                });
+                output.textures_delta.clear();
+                let painted = crate::testing::painted(&output.shapes).into_iter();
+                let text = |shape: &egui::Shape| match shape {
+                    egui::Shape::Text(text) => {
+                        let bounds = text.visual_bounding_rect();
+                        Some((text.galley.text().to_owned(), bounds))
+                    }
+                    _ => None,
+                };
+                painted.filter_map(text).collect()
+            }
+
+            /// The game applies what was sent, then turns the entity by `turn` and is read.
+            fn answers(&mut self, turn: Quat) {
+                while let Some(ask) = self.remote.queued.pop_front() {
+                    match &ask {
+                        Ask::Set { sets, gesture, .. } => {
+                            if mem::replace(&mut self.gesture, *gesture) != *gesture {
+                                self.log.seal();
+                            }
+                            for Made { id, edit, .. } in sets {
+                                let set = crate::ecs::Operation::Set {
+                                    entity: *id,
+                                    component: edit.component.clone().into(),
+                                    path: edit.path.clone(),
+                                    value: edit.value.clone(),
+                                };
+                                self.log.amend(&mut self.world, set).expect("set");
+                            }
+                        }
+                        Ask::Step { step, .. } => {
+                            self.log.seal();
+                            let stepped = match step {
+                                Step::Undo => self.log.undo(&mut self.world),
+                                _ => self.log.redo(&mut self.world),
+                            };
+                            assert!(stepped.expect("stepped"), "{step:?}");
+                        }
+                        _ => {}
+                    }
+                    let answer = Ok(r#"{"ticks":0,"entities":[]}"#.to_owned());
+                    self.remote.answer(ask, answer, &mut self.inspector);
+                }
+                let turned = (turn * self.made()).normalize();
+                let entity = self.world.entity(self.a).expect("alive");
+                let transform = self.world.get_mut::<Transform>(entity);
+                transform.expect("a transform").rotation = turned;
+                let transform = json!({"translation": [0, 0, 0], "rotation": turned.to_array(),
+                    "scale": [1, 1, 1]});
                 let matrix = DMat4::IDENTITY.to_cols_array();
                 let answer = json!({"name": null, "parent": null, "children": [],
                     "components": {"Transform": transform},
                     "space": {"matrix": matrix, "rotation": [0, 0, 0, 1]}});
-                remote.entity(a, Ok(answer.to_string()), Some(a));
-                let drawn = |remote: &Remote| {
-                    let along = remote.along(&[a]).expect("placed");
-                    let Some(Value::Quat(shown)) = remote.current_value(a, "Transform", "rotation")
-                    else {
-                        panic!("a rotation");
-                    };
-                    assert!(along[0].local.rotation.angle_between(shown) < 1e-3);
-                    shown
+                (self.remote).entity(self.a, Ok(answer.to_string()), Some(self.a));
+            }
+
+            /// The game's rotation.
+            fn made(&self) -> Quat {
+                let entity = self.world.entity(self.a).expect("alive");
+                let transform = self.world.get::<Transform>(entity);
+                transform.expect("a transform").rotation
+            }
+
+            /// The rotation the panel draws, and the handles too.
+            fn drawn(&self) -> Quat {
+                let along = self.remote.along(&[self.a]).expect("placed");
+                let drawn = self.remote.current_value(self.a, "Transform", "rotation");
+                let Some(Value::Quat(drawn)) = drawn else {
+                    panic!("a rotation");
                 };
-                // A drag, as the panels send one.
-                for part in [0.5, 1.0] {
-                    let edit = Edit {
-                        component: "Transform".to_owned(),
-                        path: format!("rotation.{axis}"),
-                        value: Value::F32(angle * part),
-                    };
-                    remote.set(a, edit, Gesture::Panels);
-                }
-                let turned = drawn(&remote);
-                for step in [Step::Undo, Step::Redo].repeat(2) {
-                    let to = match step {
-                        Step::Undo => start,
-                        _ => turned,
-                    };
-                    while let Some(ask) = remote.queued.pop_front() {
-                        let answer = Ok(r#"{"ticks":0,"entities":[]}"#.to_owned());
-                        remote.answer(ask, answer, &mut inspector);
+                assert!(along[0].local.rotation.angle_between(drawn) < 1e-3);
+                drawn
+            }
+        }
+
+        /// A drag of an angle in the editor's panel makes the rotation it shows, as one edit,
+        /// however long the game takes to answer. An undo or a redo draws ahead what the game's
+        /// makes, also where something has turned the entity since or as the drag went on.
+        #[test]
+        fn a_drag_of_an_angle_steps_ahead_as_the_game_does() {
+            let button = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let moved = egui::Event::PointerMoved;
+            for (start, axis) in [
+                ([0.0, 0.0, 0.0], 1),
+                // Past a quarter turn of two, a rotation reads as its other angles.
+                ([100.0, 0.0, 0.0], 2),
+                ([0.0, 0.0, 100.0], 0),
+                ([100.0, 0.0, 0.0], 1),
+                // Through a quarter turn of Y, and there. X and Z turn about one axis.
+                ([20.0, 0.0, 30.0], 1),
+                ([0.0, 90.0, 0.0], 0),
+                ([0.0, 90.0, 40.0], 2),
+            ] {
+                // The game answers each frame or every fourth, and may spin the entity.
+                for (every, spin) in [(1, 0.0), (4, 0.0), (1, 0.05), (4, 0.05)] {
+                    let case = format!("{start:?} about {axis}, {every} frames, spin {spin}");
+                    let mut angles = start.map(math::to_radians);
+                    let from = math::from_angles(angles);
+                    let spin = Quat::from_rotation_z(spin);
+                    let mut driven = Driven::new(from);
+                    let mut texts = Vec::new();
+                    // A grid lays out unseen in its first frame.
+                    for _ in 0..3 {
+                        texts = driven.frame(Vec::new());
                     }
-                    remote.step(step);
-                    let off = drawn(&remote).angle_between(to);
-                    assert!(
-                        off < 1e-3,
-                        "{step:?} of {axis} from {x}, {y}, {z}: {off} off"
-                    );
+                    let units = texts.iter().filter(|(text, _)| text == "°");
+                    let mut at = units
+                        .map(|(_, at)| at.center())
+                        .nth(axis)
+                        .expect("an angle");
+                    driven.frame(vec![moved(at), button(at, true)]);
+                    let still = spin == Quat::IDENTITY;
+                    for frame in 1..=26 {
+                        at.x += 10.0;
+                        driven.frame(vec![moved(at)]);
+                        angles[axis] += math::to_radians(5.0);
+                        let off = driven.drawn().angle_between(math::from_angles(angles));
+                        assert!(!still || off < 1e-3, "{case}: {off} off in frame {frame}");
+                        if frame % every == 0 {
+                            driven.answers(spin);
+                        }
+                    }
+                    driven.frame(vec![button(at, false)]);
+                    driven.answers(spin);
+                    assert_eq!(driven.log.edits().len(), 1, "{case}: an edit");
+                    let off = driven.made().angle_between(math::from_angles(angles));
+                    assert!(!still || off < 1e-3, "{case}: {off} off the angles shown");
+                    for turn in [0.0, 0.0, 2.0] {
+                        for step in [Step::Undo, Step::Redo] {
+                            driven.remote.step(step);
+                            let drawn = driven.drawn();
+                            driven.answers(Quat::IDENTITY);
+                            let off = drawn.angle_between(driven.made());
+                            assert!(off < 2e-3, "{case}: {step:?} drawn {off} off");
+                            driven.answers(Quat::from_rotation_z(turn));
+                        }
+                    }
                 }
-                remote.waiting.clear();
-                remote.queued.clear();
             }
         }
 

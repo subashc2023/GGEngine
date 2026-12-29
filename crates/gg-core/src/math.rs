@@ -30,7 +30,8 @@ pub fn to_radians(degrees: f32) -> f32 {
 /// gives the other where glam's X and Z are both past a quarter turn. So any yaw (Y) reads as it was
 /// set while X and Z tilt less than a quarter turn each, and one set again turns nothing.
 ///
-/// At a quarter turn of Y, X and Z turn about one axis, and X has all of that turn.
+/// At a quarter turn of Y, X and Z turn about one axis, and Z has all of that turn. So X reads as 0
+/// there, and each set of it turns the rotation again.
 pub fn angles_of(rotation: Quat) -> [f32; 3] {
     // Angles at a quarter turn come back a little to either side of it.
     const NEAR: f32 = 1e-3;

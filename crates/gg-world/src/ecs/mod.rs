@@ -93,6 +93,8 @@ pub use measure::{ENTITY_BYTES, FIELD_BYTES, Measured, VALUE_BYTES, declaring_by
 pub use measure::{instances_loaded, makes_and_walks};
 pub use memory::{Memory, TableMemory, map_bytes};
 pub use nodes::node_id;
+#[doc(hidden)]
+pub use ops::Angle;
 pub(crate) use ops::Inverse;
 pub use ops::Operation;
 #[cfg(all(any(test, feature = "testing"), feature = "dev"))]
