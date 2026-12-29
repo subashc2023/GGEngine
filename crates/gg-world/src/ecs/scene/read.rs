@@ -615,6 +615,8 @@ fn resolve<'w>(
     } = load;
     let mut spawned: HashMap<u32, (usize, EntityId)> = HashMap::new();
     let past = (unknown != Unknown::Refuse).then_some(unknown);
+    // A component that its type can't complete, such as with a new field that has no default.
+    let drops = unknown == Unknown::Drop;
     let refuse = |item, error| Err(locate(world, text, prefab, past, item, error));
     let linked = world.component::<PrefabRoot>();
     // Each instance's root, by its index, its prefab, and the item its `PrefabRoot` is.
@@ -718,12 +720,13 @@ fn resolve<'w>(
         // Fast path for scenes without prefab instances: fill missing struct defaults in place and
         // sort each entity's component slice without allocating a new entry list.
         let types = world.types();
-        for entity in &entities {
+        for entity in &mut entities {
             let start = entity.entries_start as usize;
-            let end = start + entity.entries_len as usize;
-            for pos in start..end {
+            let mut end = start + entity.entries_len as usize;
+            let mut pos = start;
+            while pos < end {
                 let e_idx = staging.entity_entries[pos] as usize;
-                if let Err((item, error)) = fill_entry(
+                match fill_entry(
                     world,
                     types,
                     &mut comp_cache,
@@ -732,7 +735,13 @@ fn resolve<'w>(
                     None,
                     None,
                 ) {
-                    return refuse(item, error);
+                    Ok(()) => pos += 1,
+                    Err(_) if drops => {
+                        staging.entity_entries[pos..end].rotate_left(1);
+                        entity.entries_len -= 1;
+                        end -= 1;
+                    }
+                    Err((item, error)) => return refuse(item, error),
                 }
             }
             sort_entity_entries(&mut staging.entity_entries[start..end], &staging.entries);
@@ -811,6 +820,10 @@ fn resolve<'w>(
                     from,
                     handle_map,
                 ) {
+                    if drops {
+                        rebuilt.pop();
+                        continue;
+                    }
                     return refuse(item, error);
                 }
             }

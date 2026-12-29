@@ -57,7 +57,7 @@ impl World {
         let model = self.component::<ModelRoot>();
         let nodes = model.is_some_and(|model| components.contains(&model));
         let mut leaving = Leaving::default();
-        let mut expanding = Expanding::default();
+        let mut expanding = Expanding::as_made();
         let mut linked = HashSet::new();
         let mut next = vec![root];
         while let Some(up) = next.pop() {
@@ -65,7 +65,7 @@ impl World {
                 let id = self.id(child).expect("alive");
                 let is_node = self.get::<ModelNode>(child).is_some();
                 if given.contains(&id) || linked.contains(&id) || is_node && (nodes || up != root) {
-                    if let Ok(Some(gave)) = self.instance(child, &mut expanding) {
+                    if let Some(gave) = self.instance_made(child, &mut expanding) {
                         linked.extend(gave.ids);
                     }
                     leaving.ids.insert(id);
@@ -112,9 +112,9 @@ impl World {
         };
         let mut given = given.clone();
         let mut entities: HashSet<EntityId> = spawned.iter().copied().collect();
-        let now =
-            (self.prefab_of(root) == *to).then(|| self.instance(root, &mut Expanding::default()));
-        if let Some(now) = now.and_then(|now| now.ok().flatten()) {
+        let now = (self.prefab_of(root) == *to)
+            .then(|| self.instance_made(root, &mut Expanding::as_made()));
+        if let Some(now) = now.flatten() {
             entities.extend(&now.ids[1..]);
             let handles = now.handles(self);
             for component in now.components(self, 0) {

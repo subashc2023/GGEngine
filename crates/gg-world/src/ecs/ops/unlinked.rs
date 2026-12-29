@@ -92,8 +92,8 @@ impl World {
         self.can_put(entity, link.expect("an unlink's"))?;
         let root = self.living(entity).expect("checked alive");
         self.not_a_node(root).map_err(refused)?;
-        self.not_a_loaded_prefabs(root).map_err(refused)?;
-        let template = Expanding::default().template(self, prefab);
+        self.not_a_made_prefabs(root).map_err(refused)?;
+        let template = Expanding::as_made().template(self, prefab);
         let template = template.map_err(refused)?;
         let ids = template.ids(entity).map_err(refused)?;
         let now = self.unlike(&Instance { template, ids });

@@ -1673,8 +1673,8 @@ fn a_link_undone_over_another_authors_takes_out_only_what_it_gave() {
     }
 }
 
-/// A change of prefab isn't undone where another author made its root again. The entities to put
-/// back were under the root that went.
+/// A change of prefab isn't undone where another author made its root again, until that author
+/// undoes it. The entities to put back were under the root that went.
 #[test]
 fn a_change_of_prefab_undone_on_a_root_made_again_is_refused() {
     let (mut world, [lamp, post]) = prefabs();
@@ -1696,10 +1696,103 @@ fn a_change_of_prefab_undone_on_a_root_made_again_is_refused() {
     }
     let before = world.dump();
     let error = mine.undo(&mut world).expect_err("another root");
-    assert_eq!(error.code(), codes::ECS_NO_ENTITY, "{error}");
+    assert_eq!(error.code(), codes::OPS_ENTITY_OUT, "{error}");
     assert_eq!(world.dump(), before);
+    for _ in 0..2 {
+        assert!(theirs.undo(&mut world).expect("undone"));
+    }
+    assert!(mine.undo(&mut world).expect("undone"));
+    assert_eq!(world.get::<PrefabRoot>(root), Some(&PrefabRoot(lamp)));
     check_ids(&world);
     check_links(&world);
+}
+
+/// An undo or redo that puts back what its edit took out waits while another author's edit keeps
+/// out the entity that goes under, or on. Once nothing can bring that back, it's dropped.
+#[test]
+fn a_step_waits_for_the_entity_another_authors_edit_took_out() {
+    for case in 0..5 {
+        let (mut world, [lamp, post]) = prefabs();
+        let root = lamp.spawn(&mut world, Transform::IDENTITY).expect("made");
+        let part = world.children(root).expect("alive").next().expect("one");
+        let [entity, under] = [root, part].map(|entity| world.id(entity).expect("alive"));
+        let own = EntityId::new(0x777).expect("not zero");
+        let create = |parent| Operation::Create {
+            entity: Some(own),
+            parent: Some(parent),
+            components: vec![named("Name", Name("own".into()).to_value())],
+        };
+        let component = "Name".into();
+        let change = to_prefab(&world, root, post);
+        let delete = |entity| Operation::Delete { entity };
+        // The author's edit, whether it's the redo that waits, and the other author's.
+        let (edits, redoes, theirs) = match case {
+            0 => (vec![create(under), delete(own)], false, change),
+            1 => (vec![create(under)], true, change),
+            2 => (
+                vec![Operation::Remove { entity, component }],
+                false,
+                delete(entity),
+            ),
+            3 => (
+                vec![change, Operation::Unlink { entity }],
+                false,
+                delete(entity),
+            ),
+            _ => (vec![change], false, delete(entity)),
+        };
+        let (mut mine, mut other) = (Log::default(), Log::default());
+        if case == 2 {
+            // One that the prefab doesn't give, which an edit may take away.
+            mine.apply(&mut world, Operation::Unlink { entity })
+                .expect("unlinked");
+        }
+        let mut states = vec![world.dump()];
+        for edit in edits {
+            mine.apply(&mut world, edit).expect("applied");
+            states.push(world.dump());
+        }
+        let (now, then) = (
+            states[states.len() - 1].clone(),
+            states[states.len() - 2].clone(),
+        );
+        let step = |log: &mut Log, world: &mut World| match redoes {
+            true => log.redo(world),
+            false => log.undo(world),
+        };
+        if redoes {
+            assert!(mine.undo(&mut world).expect("undone"));
+        }
+        other.apply(&mut world, theirs).expect("applied");
+        let before = world.dump();
+        for forced in [false, true] {
+            let refused = match (forced, redoes) {
+                (true, true) => mine.redo_forced(&mut world),
+                (true, false) => mine.undo_forced(&mut world),
+                (false, _) => step(&mut mine, &mut world),
+            };
+            let error = refused.expect_err("it's out");
+            assert_eq!(error.code(), codes::OPS_ENTITY_OUT, "{case}: {error}");
+            assert_eq!(world.dump(), before, "{case}");
+        }
+        assert!(other.undo(&mut world).expect("back"));
+        assert!(step(&mut mine, &mut world).expect("stepped"), "{case}");
+        assert_eq!(world.dump(), if redoes { now } else { then }, "{case}");
+
+        // Out again, and for good.
+        match redoes {
+            true => mine.undo(&mut world),
+            false => mine.redo(&mut world),
+        }
+        .expect("stepped back");
+        assert!(other.redo_forced(&mut world).expect("out again"));
+        other.clear(&mut world);
+        let error = step(&mut mine, &mut world).expect_err("gone");
+        assert_eq!(error.code(), codes::ECS_NO_ENTITY, "{case}: {error}");
+        assert_eq!(crate::ecs::id::vacated(&world), mine.kept(), "{case}");
+        check_ids(&world);
+        check_links(&world);
+    }
 }
 
 /// A redo doesn't link an entity again that an instance gives since, as no edit may.
@@ -1759,45 +1852,93 @@ fn a_create_isnt_undone_of_an_entity_an_instance_gives_since() {
     world.emptied().load_scene(&text).expect("loads");
 }
 
-/// Has `prefab`'s file name a component that no type has, as after a rebuild takes one away.
-/// Returns its text before.
+/// Has `prefab`'s file name a component of its root that no type has, as after a rebuild takes one
+/// away. Returns its text before.
 #[cfg(feature = "dev")]
 fn unloadable(world: &mut World, prefab: Prefab) -> Arc<str> {
     let text = world.assets().prefab_text(prefab).cloned();
-    let gone = parts_text(&[(1, None, "Gone: ()")]);
-    world.assets_mut().set_prefab_text(prefab, gone);
-    text.expect("a prefab's text")
+    let text = text.expect("a prefab's text");
+    let gone = text.replacen(": (", ": (Gone: (), ", 1);
+    world.assets_mut().set_prefab_text(prefab, gone.into());
+    text
 }
 
-/// An undo goes ahead under an instance whose prefab doesn't load, which can't say what it gives.
-/// Refused, its edit would be lost for good.
+/// Undos and redos go ahead where an instance's prefab doesn't load, which counts as what it was
+/// made from. Refused, their edits would be lost for good.
 #[cfg(feature = "dev")]
 #[test]
-fn an_undo_goes_ahead_under_an_instance_whose_prefab_doesnt_load() {
+fn steps_go_ahead_around_an_instance_whose_prefab_doesnt_load() {
     let (mut world, [lamp, post]) = prefabs();
     let arm = prefab(&mut world, "arm", &[(1, None, ""), (7, Some(1), "")]);
     let root = lamp.spawn(&mut world, Transform::IDENTITY).expect("made");
+    let part = world.children(root).expect("alive").next().expect("one");
     let own = post.spawn(&mut world, Transform::IDENTITY).expect("made");
-    world.set_parent(own, Some(root)).expect("no cycle");
-    let create = Operation::Create {
-        entity: None,
-        parent: world.id(root),
-        components: Vec::new(),
+    let [top, under, entity] = [root, part, own].map(|entity| world.id(entity).expect("alive"));
+    let made = EntityId::new(0x777).expect("not zero");
+    let create = |entity, parent, components| Operation::Create {
+        entity,
+        parent,
+        components,
     };
-    let link = to_prefab(&world, own, arm);
-    let entity = world.id(own).expect("alive");
+    let link = vec![named("PrefabRoot", PrefabRoot(lamp).to_value())];
+    let edits = [
+        Operation::Reparent {
+            entity,
+            parent: Some(under),
+        },
+        create(None, Some(top), Vec::new()),
+        create(Some(made), Some(under), link),
+        Operation::Add {
+            entity: under,
+            component: "Name".into(),
+            value: Name("own".into()).to_value(),
+        },
+        // To the one it links.
+        to_prefab(&world, own, post),
+        to_prefab(&world, own, arm),
+        Operation::Unlink { entity },
+        Operation::Delete { entity: made },
+        Operation::Unlink { entity: top },
+    ];
     let mut log = Log::default();
-    let mut before = Vec::new();
-    for edit in [create, link, Operation::Unlink { entity }] {
-        before.push(world.dump());
+    let mut states = vec![world.dump()];
+    for edit in edits {
         log.apply(&mut world, edit).expect("applied");
+        states.push(world.dump());
     }
+    let mended = unloadable(&mut world, lamp);
+    for text in [None, Some(mended)] {
+        for before in states.iter().rev().skip(1) {
+            assert!(log.undo(&mut world).expect("undone"));
+            assert_eq!(&world.dump(), before);
+        }
+        for after in &states[1..] {
+            assert!(log.redo(&mut world).expect("redone"));
+            assert_eq!(&world.dump(), after);
+        }
+        if let Some(text) = text {
+            world.assets_mut().set_prefab_text(lamp, text);
+        }
+    }
+
+    // An author may unlink such an instance, so the undo links it again.
+    assert!(log.undo(&mut world).expect("undone"));
     unloadable(&mut world, lamp);
-    while let Some(before) = before.pop() {
-        let undone = log.undo(&mut world);
-        assert!(undone.expect("no instance is known to give it"));
-        assert_eq!(world.dump(), before);
-    }
+    let before = world.dump();
+    let unlink = Operation::Unlink { entity: top };
+    log.apply(&mut world, unlink).expect("unlinked");
+    assert!(log.undo(&mut world).expect("linked again"));
+    assert_eq!(world.dump(), before);
+
+    // One that an edit took out takes what its prefab's file changed meanwhile.
+    let delete = Operation::Delete { entity: top };
+    log.apply(&mut world, delete).expect("deleted");
+    let grown = [(1, None, ""), (2, Some(1), ""), (8, Some(1), "")];
+    refile(&mut world, lamp, parts_text(&grown));
+    assert!(log.undo(&mut world).expect("back"));
+    let given = world.given_by(top, lamp);
+    assert!(given.iter().all(|&id| world.entity(id).is_some()));
+    check_saves(&world);
 }
 
 /// Spawns an entity under another, and returns that one and a delete of the first. Once that one is
@@ -1870,6 +2011,17 @@ fn refile(world: &mut World, prefab: Prefab, text: Arc<str>) {
     let refits = world.refits(prefab, &text).expect("loads");
     world.refit_prefab(refits);
     world.assets_mut().set_prefab_text(prefab, text);
+}
+
+/// Checks that a save of the whole world loads as the world is.
+#[cfg(feature = "dev")]
+#[track_caller]
+fn check_saves(world: &World) {
+    let all: Vec<Entity> = world.query::<Entity>().collect();
+    let text = world.save_entities(&all).expect("saves");
+    let mut read = world.emptied();
+    read.load_scene(&text).expect("loads");
+    assert_eq!(read.dump(), world.dump());
 }
 
 /// Undoing a link leaves a component that code or another author gave the root, though the prefab's

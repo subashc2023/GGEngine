@@ -82,7 +82,8 @@ use unlinked::Unlike;
 ///
 /// In a development build, a file may change between an edit and its undo. The undo then also takes
 /// out what the prefab's file gave its instance since. What it puts back takes what the files of
-/// its prefabs and models hold now.
+/// its prefabs and models hold now. An undo goes ahead where a prefab no longer loads, and takes its
+/// instance as it was made.
 ///
 /// What code attached to a model's node stays as its root's [`ModelRoot`] changes or goes. It goes
 /// under the node of the same ID, or else under the root, warning `ecs.node_left`. Undo gives it
@@ -523,6 +524,13 @@ struct Taken {
     held: Option<Held>,
 }
 
+/// The refusal (`ops.entity_out`) of a step that puts back what its edit took under `what`, or on
+/// it, while a log keeps that out of the world. The log of the step keeps its edit.
+fn entity_out(what: &str) -> Error {
+    let message = format!("{what} is out of the world, by an edit that can still put it back");
+    Error::new(codes::OPS_ENTITY_OUT, message)
+}
+
 /// The models' roots among `taken`, for [`World::refit_models`].
 #[cfg(feature = "dev")]
 fn held_in(taken: &[Taken]) -> Vec<(Entity, Held)> {
@@ -779,7 +787,8 @@ impl World {
     ///   since.
     /// - Giving back what a remove or delete took: `ecs.no_entity` for an entity gone since or a
     ///   root's parent gone; `reflect.has_component` for a component the entity has since;
-    ///   `ecs.id_taken` for an ID a living entity has since (a scene load, say).
+    ///   `ecs.id_taken` for an ID a living entity has since (a scene load, say). It's
+    ///   `ops.entity_out` for an entity or a parent that another inverse keeps.
     /// - Resetting another entity's exclusive field: `ecs.no_entity` for the entity gone since;
     ///   `reflect.missing_component` for the component removed since.
     pub(crate) fn undo(&mut self, inverse: &mut Inverse) -> Result<()> {
@@ -954,7 +963,7 @@ impl World {
                 angle: Some(angle),
                 ..
             } => self.turn_back(set, angle, fit_models)?,
-            Undo::Set { set, before, .. } => match self.applied_inner(set, fit_models) {
+            Undo::Set { set, before, .. } => match self.applied_back(set, None, fit_models) {
                 Err(error) if error.code() == codes::REFLECT_OPAQUE => match before {
                     Some(before) => self.set_back_from(set, &**before, fit_models)?,
                     None => return Err(error),
@@ -974,7 +983,7 @@ impl World {
             Undo::Uncreate(made) => {
                 let root = self.can_uncreate(made)?;
                 if !exact {
-                    self.not_a_loaded_prefabs(root)?;
+                    self.not_a_made_prefabs(root)?;
                 }
                 Undo::Restore {
                     // Found before they're taken out.
@@ -1051,9 +1060,7 @@ impl World {
     /// The root's ID comes first, then its subtree's. Models' nodes and instances' entities are
     /// left out, because they go with their roots.
     fn made(&self, root: Entity) -> Vec<EntityId> {
-        let claims = self
-            .claims(&[root], &mut Expanding::default())
-            .unwrap_or_default();
+        let claims = self.claims_made(&[root]);
         let subtree = self.subtree(root).into_iter();
         let ids = subtree.map(|(entity, _)| (entity, self.id(entity).expect("alive")));
         let made = ids.filter(|&(entity, id)| {
@@ -1516,7 +1523,8 @@ impl World {
             self.not_a_node(touched).map_err(refused)?;
         }
         // Tools change an instance's prefab's entities and components, but never take them away.
-        self.prefabs_kept(operation, out_of).map_err(refused)?;
+        self.prefabs_kept(operation, back, out_of)
+            .map_err(refused)?;
         self.applied_unasked(operation, fit_models)
     }
 
@@ -1740,10 +1748,7 @@ impl World {
                         "it has no `PrefabRoot`: it's no instance's root",
                     )));
                 };
-                // A prefab that doesn't load says nothing of its entities. Then the undo needs each
-                // as the prefab gives it, once it loads.
-                let instance = self.instance(handle, &mut Expanding::default());
-                let instance = instance.ok().flatten();
+                let instance = self.instance_made(handle, &mut Expanding::as_made());
                 Undo::Link {
                     entity: *entity,
                     unlike: instance.map_or_else(Vec::new, |instance| self.unlike(&instance)),
@@ -1785,8 +1790,7 @@ impl World {
                     parent: old,
                 };
                 // No instance had it before, or the reparent would have been refused.
-                let into = self.claimer(child, &mut Expanding::default());
-                match into.ok().flatten() {
+                match self.claimer_made(child) {
                     Some((root, ..)) => Undo::TakeOut {
                         reparent,
                         root: self.id(root).expect("alive"),
@@ -1941,7 +1945,15 @@ impl World {
     /// - Adding, changing or removing a `PrefabRoot` on one. Nested instances' `PrefabRoot`s
     ///   belong to the outer prefab.
     /// - Removing a component the prefab gives an entity or the root.
-    fn prefabs_kept(&self, operation: &Operation, out_of: Option<EntityId>) -> Result<()> {
+    ///
+    /// It fails too where an instance's prefab doesn't load, unless `back`: an inverse goes by the
+    /// instance as it was made ([`instance_made`](Self::instance_made)).
+    fn prefabs_kept(
+        &self,
+        operation: &Operation,
+        back: bool,
+        out_of: Option<EntityId>,
+    ) -> Result<()> {
         let linked = self.component::<PrefabRoot>();
         let links = |name: &str| linked.is_some() && self.components.named(name) == linked;
         let (id, component) = match operation {
@@ -1964,9 +1976,17 @@ impl World {
         let Some(entity) = self.entity(id) else {
             return Ok(());
         };
-        let mut expanding = Expanding::default();
+        let mut expanding = match back {
+            true => Expanding::as_made(),
+            false => Expanding::default(),
+        };
+        let mut instance = |root| match back {
+            true => Ok(self.instance_made(root, &mut expanding)),
+            false => self.instance(root, &mut expanding),
+        };
+        let claimer = self.claimer_of(entity, &mut instance)?;
         let Some(component) = component else {
-            return match self.claimer(entity, &mut expanding)? {
+            return match claimer {
                 Some((root, ..)) if self.id(root) != out_of => {
                     Err(self.prefabs_own(entity, root, "it"))
                 }
@@ -1976,9 +1996,9 @@ impl World {
         let Some(of) = self.components.named(component) else {
             return Ok(());
         };
-        let (root, instance, part) = match self.claimer(entity, &mut expanding)? {
+        let (root, instance, part) = match claimer {
             Some(claimed) => claimed,
-            None => match self.instance(entity, &mut expanding)? {
+            None => match instance(entity)? {
                 Some(instance) => (entity, instance, 0),
                 None => return Ok(()),
             },
@@ -2095,7 +2115,7 @@ impl World {
         let Undo::Relink { entity, .. } = &*undo else {
             unreachable!("a relink's");
         };
-        let root = self.living(*entity)?;
+        let root = self.living_or_out(*entity)?;
         let (gives, leaving) = self.leaving_link(root, undo);
         let Undo::Relink {
             entity,
@@ -2115,7 +2135,7 @@ impl World {
             crate::about_too(error.with_message(message), about)
         };
         if !exact {
-            self.not_a_loaded_prefabs(root).map_err(refused)?;
+            self.not_a_made_prefabs(root).map_err(refused)?;
         }
         self.can_restore_replacing(&put.taken, &leaving.ids)
             .map_err(refused)?;
@@ -2414,7 +2434,7 @@ impl World {
     /// prefabs those have now.
     fn can_uncreate(&self, made: &[EntityId]) -> Result<Entity> {
         let root = self.living(made[0])?;
-        let claims = self.claims(&[root], &mut Expanding::default())?;
+        let claims = self.claims_made(&[root]);
         let subtree = self.subtree(root);
         let under = subtree[1..].iter().filter(|&&(entity, _)| {
             let id = self.id(entity).expect("alive");
@@ -2721,7 +2741,7 @@ impl World {
             let about = About::default().entity(entity.get()).component(name);
             crate::about_too(error.with_message(message), about)
         };
-        let handle = self.living(entity).map_err(refused)?;
+        let handle = self.living_or_out(entity).map_err(refused)?;
         let at = self.location(handle).expect("alive");
         if self.tables[at.table as usize].has(component) {
             return Err(refused(Error::new(
@@ -2778,10 +2798,17 @@ impl World {
                     .saturating_add(1),
                 Some(parent) => {
                     if !self.contains(parent) {
-                        return Err(refused(Error::new(
-                            codes::ECS_NO_ENTITY,
-                            format!("its parent {parent} isn't in the world"),
-                        )));
+                        // A slot freed has another generation. One that a log keeps doesn't.
+                        let slot = self.meta.get(parent.index as usize);
+                        return Err(refused(
+                            match slot.is_some_and(|slot| slot.generation == parent.generation) {
+                                true => entity_out("its parent"),
+                                false => Error::new(
+                                    codes::ECS_NO_ENTITY,
+                                    format!("its parent {parent} isn't in the world"),
+                                ),
+                            },
+                        ));
                     }
                     self.ancestor_depth(parent.index).saturating_add(1)
                 }
@@ -2841,6 +2868,16 @@ impl World {
         self.entity(id).ok_or_else(|| {
             let message = format!("no entity has ID {id}");
             Error::new(codes::ECS_NO_ENTITY, message).with_about(About::default().entity(id.get()))
+        })
+    }
+
+    /// [`living`](Self::living), for an inverse that puts back there what its operation took.
+    ///
+    /// Fails with `ops.entity_out` where a log keeps the entity.
+    fn living_or_out(&self, id: EntityId) -> Result<Entity> {
+        self.living(id).map_err(|error| match self.keeps_id(id) {
+            true => entity_out(&format!("entity {id}")),
+            false => error,
         })
     }
 
@@ -3047,6 +3084,26 @@ impl Inverse {
         match self.innermost() {
             Undo::Set { set, .. } => field_of(set),
             _ => field_of(operation),
+        }
+    }
+
+    /// The entities it keeps out of the world until it's applied.
+    pub(super) fn kept_out(&self) -> impl Iterator<Item = (Entity, EntityId)> + '_ {
+        self.undo.taken().map(|taken| (taken.entity, taken.id))
+    }
+
+    /// The parents that it puts entities back under.
+    pub(super) fn goes_under(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.undo.taken().filter_map(|taken| taken.parent)
+    }
+
+    /// The entity that it puts components back on.
+    pub(super) fn goes_on(&self) -> Option<EntityId> {
+        match self.innermost() {
+            Undo::Put { entity, .. } | Undo::Link { entity, .. } | Undo::Relink { entity, .. } => {
+                Some(*entity)
+            }
+            _ => None,
         }
     }
 

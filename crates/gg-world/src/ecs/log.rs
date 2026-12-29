@@ -7,9 +7,7 @@ mod history;
 pub use history::{RestoredLogs, SavedLogs};
 
 use std::cmp::Ordering;
-#[cfg(feature = "dev")]
-use std::collections::HashSet;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::{iter, mem};
 
@@ -49,7 +47,7 @@ const FIELD_MARK_BASE_BYTES: u64 = 48;
 ///
 /// - the log's next step after an edit applied after an undo (that edit replaces what was undone,
 ///   and a refused append to it gives that back);
-/// - an undo or redo the world refuses;
+/// - an undo or redo the world refuses, except those [`undo`](Self::undo) says it's kept for;
 /// - an edit applied past the last 1,000 done (drops the oldest done);
 /// - [`clear`](Self::clear).
 ///
@@ -653,16 +651,21 @@ impl Log {
     ///
     /// - an entity it changed is gone;
     /// - a created entity has children the create didn't make;
-    /// - an instance gives an entity since that it would take out, or give another link;
+    /// - an instance gives an entity since that it would take out, or give another link. One whose
+    ///   prefab doesn't load gives what it was made with;
     /// - a set field holds what a set refuses (code may have stored it).
     ///
     /// A refused undo changes nothing, and its entry is dropped with what it kept. The world has
     /// moved on, and the entry would block earlier entries. The error says why and is logged as
     /// `ops.dropped`.
     ///
-    /// It's also refused, but the entry kept, where it would change a field another author set
-    /// since (`ops.overwrites`, see [`Log`]). The same goes for an entry from before a scene
-    /// change (`ops.scene_changed`).
+    /// It's also refused, but the entry kept:
+    ///
+    /// - where it would change a field another author set since (`ops.overwrites`, see [`Log`]);
+    /// - where it puts back what its edit took out, under or on an entity that another log's entry
+    ///   keeps (`ops.entity_out`). Dropped, it would lose that for good, though the other's undo
+    ///   or redo brings the entity back;
+    /// - for an entry from before a scene change (`ops.scene_changed`).
     pub fn undo(&mut self, world: &mut World) -> Result<bool> {
         self.step(world, Step::Undo, false)
     }
@@ -736,7 +739,6 @@ impl Log {
     }
 
     /// The inverses of the last step, as [`unlinked`](Self::unlinked) takes it.
-    #[cfg(feature = "dev")]
     fn last_inverses(&self, undone: bool) -> impl Iterator<Item = &Inverse> {
         let last = match undone {
             true => self.undone.last(),
@@ -890,18 +892,17 @@ impl Log {
             Ok(()) => {}
             Err(Refusal::Theirs(field, mark)) => {
                 let error = overwrites(world, doing, &entry.operations[0], &field, mark);
-                match step {
-                    Step::Undo => {
-                        self.done_bytes = self.done_bytes.saturating_add(entry.bytes);
-                        self.done.push_back(entry);
-                    }
-                    Step::Redo => self.undone.push(entry),
-                }
+                self.keep(step, entry);
                 return Err(error);
             }
             Err(Refusal::Inverse(i, error)) => {
                 let operation = &entry.operations[entry.of[i]];
                 let message = format!("can't {doing} {operation}: {error}");
+                if error.code() == codes::OPS_ENTITY_OUT {
+                    self.keep(step, entry);
+                    let message = format!("{message}, so this one stays in the log until then");
+                    return Err(error.with_message(message));
+                }
                 warn!(
                     code = codes::OPS_DROPPED.as_str(),
                     refused = error.code().as_str(),
@@ -983,6 +984,36 @@ impl Log {
             self.done.iter().map(|e| e.bytes).sum::<u64>()
         );
         Ok(true)
+    }
+
+    /// Puts `entry`, whose `step` changed nothing, back where the next one finds it.
+    fn keep(&mut self, step: Step, entry: Entry) {
+        match step {
+            Step::Undo => {
+                self.done_bytes = self.done_bytes.saturating_add(entry.bytes);
+                self.done.push_back(entry);
+            }
+            Step::Redo => self.undone.push(entry),
+        }
+    }
+
+    /// The edit of this log that keeps out of the world what `other`'s next undo needs there, or if
+    /// `undone`, its next redo (`ops.entity_out`): its operation, and whether it's undone.
+    #[doc(hidden)]
+    pub fn keeps_for(&self, other: &Log, undone: bool) -> Option<(&Operation, bool)> {
+        let needs = || other.last_inverses(undone);
+        let under: HashSet<super::Entity> = needs().flat_map(Inverse::goes_under).collect();
+        let on: HashSet<super::EntityId> = needs().filter_map(Inverse::goes_on).collect();
+        let keeps = |inverse: &Inverse| {
+            let mut out = inverse.kept_out();
+            out.any(|(entity, id)| under.contains(&entity) || on.contains(&id))
+        };
+        let done = self.done.iter().rev().map(|entry| (entry, false));
+        let mut entries = done.chain(self.undone.iter().rev().map(|entry| (entry, true)));
+        entries.find_map(|(entry, undone)| {
+            let at = entry.inverses.iter().position(keeps)?;
+            Some((&entry.operations[entry.of[at]], undone))
+        })
     }
 
     /// Marks `fields` as set by this log at step `since`, in order, and pairs each with the mark

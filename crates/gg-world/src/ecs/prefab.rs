@@ -232,18 +232,46 @@ impl World {
         Ok(Some(Instance { template, ids }))
     }
 
+    /// [`instance`](Self::instance) as it was made, for the checks of an undo or redo, which loses
+    /// its edit for good where they refuse it. `expanding` is [`Expanding::as_made`].
+    ///
+    /// An instance whose prefab no build could load, such as one that links itself, gives nothing.
+    pub(super) fn instance_made(
+        &self,
+        root: Entity,
+        expanding: &mut Expanding,
+    ) -> Option<Instance> {
+        self.instance(root, expanding).ok().flatten()
+    }
+
     /// What instances in live `tops`' subtrees give, each entity by the outermost instance.
     ///
     /// A parent's instance comes before its children's.
     ///
     /// Fails like [`instance`](Self::instance).
     pub(super) fn claims(&self, tops: &[Entity], expanding: &mut Expanding) -> Result<Claims> {
+        self.claims_of(tops, |root| self.instance(root, expanding))
+    }
+
+    /// [`claims`](Self::claims) for an undo or redo, whose instances are as they were made
+    /// ([`instance_made`](Self::instance_made)).
+    pub(super) fn claims_made(&self, tops: &[Entity]) -> Claims {
+        let mut expanding = Expanding::as_made();
+        self.claims_of(tops, |root| Ok(self.instance_made(root, &mut expanding)))
+            .expect("nothing fails")
+    }
+
+    fn claims_of(
+        &self,
+        tops: &[Entity],
+        mut instance: impl FnMut(Entity) -> Result<Option<Instance>>,
+    ) -> Result<Claims> {
         let mut claims = Claims::default();
         let mut next: Vec<Entity> = tops.iter().rev().copied().collect();
         while let Some(entity) = next.pop() {
             let id = self.id(entity).expect("alive");
             if !claims.has(id)
-                && let Some(instance) = self.instance(entity, expanding)?
+                && let Some(instance) = instance(entity)?
             {
                 claims.claim(entity, instance, self);
             }
@@ -265,9 +293,17 @@ impl World {
         self.claimer_of(entity, |root| self.instance(root, expanding))
     }
 
+    /// [`claimer`](Self::claimer) for an undo or redo, whose instances are as they were made
+    /// ([`instance_made`](Self::instance_made)).
+    pub(super) fn claimer_made(&self, entity: Entity) -> Option<(Entity, Instance, usize)> {
+        let mut expanding = Expanding::as_made();
+        self.claimer_of(entity, |root| Ok(self.instance_made(root, &mut expanding)))
+            .expect("nothing fails")
+    }
+
     /// [`claimer`](Self::claimer) among the instances that `instance` finds at `entity`'s
     /// ancestors.
-    fn claimer_of(
+    pub(super) fn claimer_of(
         &self,
         entity: Entity,
         mut instance: impl FnMut(Entity) -> Result<Option<Instance>>,
@@ -320,18 +356,13 @@ impl World {
         Err(self.prefabs_own(entity, root, "it"))
     }
 
-    /// Fails with `ecs.prefab_entity` if an instance gives live `entity`, so that an undo can't take
-    /// it away or change its link.
-    ///
-    /// Here, an instance whose prefab doesn't load gives nothing. It can't say what it gives, and a
-    /// refused undo loses its edit for good.
-    pub(super) fn not_a_loaded_prefabs(&self, entity: Entity) -> Result<()> {
-        let mut expanding = Expanding::default();
-        let loaded = |root| Ok(self.instance(root, &mut expanding).ok().flatten());
-        let Some((root, _, _)) = self.claimer_of(entity, loaded)? else {
-            return Ok(());
-        };
-        Err(self.prefabs_own(entity, root, "it"))
+    /// Fails with `ecs.prefab_entity` if an instance gives live `entity` (per
+    /// [`claimer_made`](Self::claimer_made)), so that an undo can't take it away or change its link.
+    pub(super) fn not_a_made_prefabs(&self, entity: Entity) -> Result<()> {
+        match self.claimer_made(entity) {
+            Some((root, _, _)) => Err(self.prefabs_own(entity, root, "it")),
+            None => Ok(()),
+        }
     }
 
     /// The `ecs.prefab_entity` error: `what` of `entity` is its prefab's, given by the instance
@@ -844,16 +875,14 @@ impl World {
         ids.map_or_else(|_| Vec::new(), |ids| ids[1..].to_vec())
     }
 
-    /// The outermost instances in live `root`'s subtree (per [`claims`](Self::claims)), by root
-    /// ID with template.
+    /// The outermost instances in live `root`'s subtree (per [`claims_made`](Self::claims_made)),
+    /// by root ID with template.
     ///
     /// An operation that takes them out keeps these. Then [`refit_kept`](Self::refit_kept) can
-    /// apply the prefab's file changes once an undo or redo puts them back. An instance whose
-    /// template doesn't load gives none.
+    /// apply the prefab's file changes once an undo or redo puts them back.
     #[cfg(feature = "dev")]
     pub(super) fn kept_instances(&self, root: Entity) -> Vec<(EntityId, Arc<Template>)> {
-        let claims = self.claims(&[root], &mut Expanding::default());
-        let instances = claims.unwrap_or_default().instances.into_iter();
+        let instances = self.claims_made(&[root]).instances.into_iter();
         let kept =
             instances.map(|(root, instance)| (self.id(root).expect("alive"), instance.template));
         kept.collect()

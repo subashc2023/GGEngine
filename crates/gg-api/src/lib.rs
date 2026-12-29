@@ -461,6 +461,10 @@
 //!   (`ops.overwrites`). `force` puts its values back over the other author's. What the game's
 //!   ticks changed refuses nothing.
 //!
+//!   An edit also fails and stays where it puts back an entity or a component, and another edit
+//!   keeps out the entity that goes under or on (`ops.entity_out`). The message says whose edit to
+//!   undo or redo first. `force` doesn't change that.
+//!
 //!   A restart keeps every author's edits, deletions too. What a deletion took comes back matched
 //!   to the types as they are, like the world, and `changed` says how it differs. An edit the
 //!   restart couldn't keep fails with `ops.lost`, saying why, and is dropped.

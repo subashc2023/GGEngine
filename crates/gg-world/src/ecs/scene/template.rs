@@ -248,6 +248,8 @@ pub(crate) struct Expanding {
     texts: HashMap<Prefab, Arc<str>>,
     /// Whether an earlier build may have read the texts ([`earlier`](Self::earlier)).
     earlier: bool,
+    /// What makes the templates that this one can't, if any ([`as_made`](Self::as_made)).
+    or_earlier: Option<Box<Expanding>>,
 }
 
 impl Expanding {
@@ -268,6 +270,18 @@ impl Expanding {
     pub(crate) fn earlier() -> Self {
         Self {
             earlier: true,
+            ..Self::default()
+        }
+    }
+
+    /// Makes the templates that the world's instances were made from, for the checks of an undo or
+    /// redo: those that this build can't load, as [`earlier`](Self::earlier) does.
+    pub(crate) fn as_made() -> Self {
+        Self {
+            or_earlier: Some(Box::new(Self {
+                earlier: true,
+                ..Self::default()
+            })),
             ..Self::default()
         }
     }
@@ -328,6 +342,23 @@ impl Expanding {
     /// it links, and with `scene.too_deep` if nesting exceeds [`MAX_PREFAB_DEPTH`]. Fails if the
     /// text fails to load ([`World::load_scene`]), with the message naming the prefab's path.
     pub(crate) fn template(&mut self, world: &World, prefab: Prefab) -> Result<Arc<Template>> {
+        // Taken out, so that a prefab linked by one being made fails that one.
+        let Some(mut earlier) = self.or_earlier.take() else {
+            return self.make(world, prefab);
+        };
+        let made = match earlier.made.contains_key(&prefab) {
+            true => earlier.make(world, prefab),
+            false => self.make(world, prefab).or_else(|error| {
+                let made = earlier.make(world, prefab);
+                made.map_err(|_| error)
+            }),
+        };
+        self.or_earlier = Some(earlier);
+        made
+    }
+
+    /// [`template`](Self::template), as this one makes it alone.
+    fn make(&mut self, world: &World, prefab: Prefab) -> Result<Arc<Template>> {
         let assets = world.assets();
         let path = |prefab: Prefab| assets.prefab_path(prefab).to_owned();
         if let Some(at) = self.making.iter().position(|&making| making == prefab) {
@@ -795,6 +826,20 @@ mod tests {
         }
 
         #[derive(Clone, crate::Component)]
+        #[reflect(name = "Lamp")]
+        pub(super) struct WasLamp {
+            lit: bool,
+        }
+
+        #[derive(Clone, crate::Component)]
+        #[reflect(name = "Lamp")]
+        pub(super) struct Lamp {
+            lit: bool,
+            /// Without a default.
+            shade: crate::Prefab,
+        }
+
+        #[derive(Clone, crate::Component)]
         #[reflect(name = "Mount")]
         pub(super) enum Mount {
             Low,
@@ -813,7 +858,7 @@ mod tests {
                     mix: [Coal, Oil, Coal], slots: [Coal, Oil], caps: [Off, Open, Shut(3)], \
                     gears: 3.0, ratio: 2.5, bolts: 300, level: 8, at: (1.0, 2.0),\
                 ), \
-                Grade: High, Mount: (high: true), Pair: (3, Coal, 4), Transform: (),\
+                Grade: High, Lamp: (lit: true), Mount: (high: true), Pair: (3, Coal, 4), Transform: (),\
             )})\n"
             .into();
         let of = |register: &dyn Fn(&mut World)| {
@@ -832,6 +877,7 @@ mod tests {
             world.register::<builds::WasGrade>().expect("registered");
             world.register::<builds::WasMount>().expect("registered");
             world.register::<builds::WasPair>().expect("registered");
+            world.register::<builds::WasLamp>().expect("registered");
         });
         let root = was.spawn_prefab(prefab, crate::Transform::IDENTITY);
         let root = root.expect("spawned");
@@ -842,6 +888,7 @@ mod tests {
             world.register::<builds::Grade>().expect("registered");
             world.register::<builds::Mount>().expect("registered");
             world.register::<builds::Pair>().expect("registered");
+            world.register::<builds::Lamp>().expect("registered");
         });
         now.load_packed(&saved, true).expect("loaded");
 
@@ -850,7 +897,7 @@ mod tests {
             let name = now.components.name(*component);
             (name.to_owned(), column.value(0))
         });
-        let loaded = ["Engine", "Grade", "Mount", "Pair", "Transform"].map(|name| {
+        let loaded = ["Engine", "Grade", "Lamp", "Mount", "Pair", "Transform"].map(|name| {
             let value = now.get_field(root, name, "").ok();
             value.map(|value| (name.to_owned(), value))
         });

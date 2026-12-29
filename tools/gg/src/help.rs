@@ -1478,7 +1478,8 @@ the shell uses `gg` and each `gg mcp` session has its own name. `--author` choos
 undo. `gg edits` lists authors, including scene files by path and the game's Inspector as
 `inspector`. An undo that would change what another author set since is refused and
 kept (`ops.overwrites`), naming them: undo theirs first, or `--force` it over theirs. What the
-game's ticks changed refuses nothing.
+game's ticks changed refuses nothing. One that puts back what was under an entity that another edit
+took out is refused and kept too (`ops.entity_out`), forced or not: undo the edit it names first.
 While a copy plays, `not_kept` says that only the copy took the step, and `kept_in` names the scene
 that took it, where that isn't the open scene. Once stopped, undo a scene's edits by opening it.
 Local restarts keep each author's undo and redo, deletions too. The answer's `changed` says what

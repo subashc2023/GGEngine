@@ -76,6 +76,8 @@ gg_diag::codes! {
     OPS_BAD_COPIES = "ops.bad_copies";
     /// An undo or redo is refused, so its edit is dropped from the log.
     OPS_DROPPED = "ops.dropped";
+    /// An undo or redo needs an entity that another edit took out and can still bring back.
+    OPS_ENTITY_OUT = "ops.entity_out";
     /// An append to an edit is refused and can't be rolled back, so the edit keeps what applied.
     OPS_KEPT = "ops.kept";
     /// An append to an edit after the world moved on from it.

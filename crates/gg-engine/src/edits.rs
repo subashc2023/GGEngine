@@ -217,23 +217,27 @@ impl Authors {
                 Ok(Done::Stepped(None))
             }
             Edit::Undo { author, force } => {
-                let log = &mut self.author(author).log;
+                let log = &mut self.author(author.clone()).log;
                 let undoable = log.undoable().map(<[Operation]>::to_vec);
                 let undone = if force {
-                    log.undo_forced(world)?
+                    log.undo_forced(world)
                 } else {
-                    log.undo(world)?
+                    log.undo(world)
                 };
+                let undone = undone.map_err(|error| self.waits(error, &author, false))?;
+                let log = &self.author(author).log;
                 Ok(Done::Stepped(Step::made(undone, undoable, log)))
             }
             Edit::Redo { author, force } => {
-                let log = &mut self.author(author).log;
+                let log = &mut self.author(author.clone()).log;
                 let redoable = log.redoable().map(<[Operation]>::to_vec);
                 let redone = if force {
-                    log.redo_forced(world)?
+                    log.redo_forced(world)
                 } else {
-                    log.redo(world)?
+                    log.redo(world)
                 };
+                let redone = redone.map_err(|error| self.waits(error, &author, true))?;
+                let log = &self.author(author).log;
                 Ok(Done::Stepped(Step::made(redone, redoable, log)))
             }
         }
@@ -262,6 +266,23 @@ impl Authors {
         let mut maps = rows::maps_of(world, given);
         maps.extend(rows::maps_of(world, stepped.unwrap_or_default()));
         maps
+    }
+
+    /// `error`, which refused `author`'s undo, or redo if `undone`. Where the step waits for an
+    /// entity (`ops.entity_out`), it also says whose edit to undo or redo first.
+    fn waits(&self, error: Error, author: &str, undone: bool) -> Error {
+        if error.code() != gg_world::codes::OPS_ENTITY_OUT {
+            return error;
+        }
+        let log = self.logs.iter().find(|by| by.name == author);
+        let mut others = self.logs.iter().filter(|by| by.name != author);
+        let first = others.find_map(|by| Some((&by.name, by.log.keeps_for(&log?.log, undone)?)));
+        let Some((name, (operation, undone))) = first else {
+            return error;
+        };
+        let step = if undone { "Redo" } else { "Undo" };
+        let message = format!("{error}. {step} `{name}`'s {operation} first");
+        error.with_message(message)
     }
 
     /// Ends `author`'s gesture, like any edit of theirs except an amend does.
@@ -1110,6 +1131,60 @@ mod tests {
             panic!("a variant");
         };
         assert_eq!(fields, [("author".into(), Value::String("gg".to_owned()))]);
+    }
+
+    /// An undo that waits for an entity another author's edit took out says whose edit that is, and
+    /// whether to undo or redo it.
+    #[test]
+    fn an_undo_that_waits_names_the_edit_to_step_first() {
+        let (mut world, id) = world();
+        let mut authors = Authors::default();
+        let made = EntityId::new(0x777).expect("not zero");
+        let under = EntityId::new(0x778).expect("not zero");
+        let create = |entity, parent| Operation::Create {
+            entity: Some(entity),
+            parent: Some(parent),
+            components: Vec::new(),
+        };
+        let apply = |author: &str, operation| Edit::Apply {
+            author: author.to_owned(),
+            operations: vec![operation],
+        };
+        let step = |author: &str, undo| {
+            let (author, force) = (author.to_owned(), false);
+            match undo {
+                true => Edit::Undo { author, force },
+                false => Edit::Redo { author, force },
+            }
+        };
+        let delete = |entity| Operation::Delete { entity };
+        for edit in [
+            apply("editor", create(made, id)),
+            apply("gg", create(under, made)),
+            apply("gg", delete(under)),
+            apply("bob", delete(made)),
+        ] {
+            authors.edit(&mut world, edit).expect("applied");
+        }
+        let waits = |authors: &mut Authors, world: &mut World, first: String| {
+            let refused = authors.edit(world, step("gg", true));
+            let refused = refused.expect_err("it's out");
+            assert_eq!(refused.code(), "ops.entity_out");
+            assert!(refused.to_string().ends_with(&first), "{refused}");
+        };
+        let first = format!("Undo `bob`'s delete {made} first");
+        waits(&mut authors, &mut world, first);
+        for author in ["bob", "editor"] {
+            let undone = authors.edit(&mut world, step(author, true));
+            undone.expect("undone");
+        }
+        let first = format!("Redo `editor`'s create {made} first");
+        waits(&mut authors, &mut world, first);
+        for (author, undo) in [("editor", false), ("gg", true)] {
+            let stepped = authors.edit(&mut world, step(author, undo));
+            stepped.expect("stepped");
+        }
+        assert!(world.entity(under).is_some());
     }
 
     #[cfg(feature = "dev")]

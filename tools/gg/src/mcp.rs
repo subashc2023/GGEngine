@@ -1088,7 +1088,8 @@ const TOOLS: &[Tool] = &[
         name: "undo",
         description: "Undoes an author's last edit, yours by default, and answers it, or null. \
                       Refused where another author set the same since (`ops.overwrites`), unless \
-                      `force`.",
+                      `force`, and where another edit took out what it goes under \
+                      (`ops.entity_out`), until that one is undone.",
         properties: || json!({"author": author(), "force": force()}),
         required: &[],
     },
