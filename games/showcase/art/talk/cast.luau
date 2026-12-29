@@ -13,6 +13,11 @@ function C.pulse(t, from, to, ease)
     return up((t - from) / ease) * up((to - t) / ease)
 end
 
+-- The kit's idle has 10 poses a breath, 6 a second: enough for a breath, but too few for a shaken flask. So each is parted
+-- into so many, 24 a second or more, before `change`.
+local PARTS = 4
+local SHUT = 0.07 -- seconds, half of how long a blink's eyes stay shut
+
 -- `p`'s idle over `breaths` breaths, `change(pose, t)` adding what this person does as it stands. `t` is 0 to 1 through
 -- the whole. `blinks` are when its eyes shut.
 function C.idle(p, breaths, blinks, change)
@@ -29,12 +34,15 @@ function C.idle(p, breaths, blinks, change)
         local clip
         for n = 0, breaths - 1 do
             clip = made()
-            for _, pose in clip.poses do
-                pose[1] = (n + pose[1]) / breaths
+            local count = #clip.poses
+            for i = 0, count * PARTS - 1 do
+                local from, share = i // PARTS, i % PARTS / PARTS
+                local pose = gg.motion.mix(clip.poses[from + 1], clip.poses[(from + 1) % count + 1], share)
+                pose[1] = (n + i / (count * PARTS)) / breaths
                 if change then change(pose, pose[1]) end
                 if blinks then pose.eyes, pose.blink = { scale = 1 }, { scale = 0.01 } end
                 for _, at in blinks or {} do
-                    if math.abs(pose[1] - at) < 0.6 / (breaths * #clip.poses) then pose.eyes, pose.blink = { scale = 0.01 }, { scale = 1 } end
+                    if math.abs(pose[1] - at) < SHUT / (clip.seconds * breaths) then pose.eyes, pose.blink = { scale = 0.01 }, { scale = 1 } end
                 end
                 table.insert(all, pose)
             end

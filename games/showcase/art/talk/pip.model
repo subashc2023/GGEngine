@@ -44,7 +44,7 @@ add(ramp(gg.sphere({ 0, -0.165, 0.29 }, 0.034), "gold"), "body")
 add(ramp(gg.tube({ { 0.06, 0.17, 0.07, 0.05 }, { 0.22, 0.14, 0.06, 0.052 }, { 0.32, 0, 0.055, 0.05 }, { 0.3, -0.14, 0.05, 0.046 } }), "ginger", 0, 0.14):spot(gg.sphere({ 0.3, -0.15, 0.05 }, 0.08), "#f8ecd4", 0.01), { "tail", "tip" }, 0.03)
 
 -- 4 s: it looks about, licks the paw three times, wipes its ear twice, and blinks slowly.
-local poses, count = {}, 32
+local poses, count = {}, 120
 for i = 0, count - 1 do
     local t = i / count
     local up = C.pulse(t, 0.22, 0.74, 0.07)

@@ -110,9 +110,11 @@ After two rounds that don't help, change the shape or the look instead of detail
 - **A prop is drawn once, from its front**: in a look with several directions, as `toy`, add
   `directions: Some(1), front: Some(-90.0)`.
 - `rate: Some(12.0)` is the frames a second drawn of its clips. Several `models` share one sheet.
-- `clips: ["idle@6", "walk", "run"]` bakes those alone, in that order. `idle@6` is drawn at 6 frames a
-  second: a slow breath looks the same in a third of the cells. `walk:4` is 4 frames in all. A body has over
-  20 clips, so always name those the game plays.
+- `clips: ["idle", "walk", "run"]` bakes those alone, in that order, at `rate`. `idle@12` is drawn at 12
+  frames a second, and `walk:4` as 4 frames in all. A body has over 20 clips, so always name those the game plays.
+- **Draw what moves at 20 to 24 frames a second, idles too.** Under that, players see it step. A shaken flask, a
+  lick or a glance needs all of them. Only a plain breath or a held pose may take 12, to save cells.
+- A clip of your own needs as many poses a second as it's drawn at, or its quick parts are lost between them.
 - `still: true` bakes a cell a model, its clips left out: a character on a sheet of props.
 - `frame: Tile(1.0)` is for a ground's pieces, of `gg.ledge`, `gg.ground` and the like.
 - `frame: Strip(METRES)` is a backdrop's layer, which repeats across. Give its noise `period = METRES`, and
@@ -139,8 +141,8 @@ whatever moves it. `gg api Gait` has the names and rules.
 - A colonist's `Worker` shows its work: put a `JobClip` naming a clip, such as `dig`, on the job. With a load,
   it plays `carry` and `hold`.
 - A recipe for characters is apart from one for props: their clips and directions differ. From above, a village's has
-  `look: "toy", clips: ["idle@6", "walk"], rate: Some(20.0)`. From the side, a hero's has `look: "toy_side", front:
-  Some(-50.0), clips: ["idle@6", "walk", "run", "jump", "fall@10", "land"], rate: Some(20.0)`.
+  `look: "toy", clips: ["idle@12", "walk"], rate: Some(20.0)`. From the side, a hero's has `look: "toy_side", front:
+  Some(-50.0), clips: ["idle@12", "walk", "run", "jump", "fall", "land"], rate: Some(20.0)`.
 
 An SVG someone else made goes through VectorCraft, by a recipe's `craft`: `gg help art` has its steps.
 

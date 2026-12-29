@@ -11,7 +11,7 @@ p:trousers("coal"):boots("cocoa", 0.14):coat("sky", { hem = 0.36, sleeves = "sho
 p:apron("cream", { hem = 0.18, ties = "cream" }):neckerchief("red")
 C.idle(p, 2, { 0.4, 0.9 }, function(pose, t)
     -- He pats what he bakes, then looks up.
-    local pat = C.pulse(t, 0.05, 0.6, 0.1)
+    local pat = C.pulse(t, 0.05, 0.65, 0.16)
     local tap = math.max(0, C.wave(t * 10))
     for side, sign in { l = 1, r = -1 } do
         C.aim(pose, `upper.{side}`, { 0.55 * sign, -0.55, -0.7 }, 1)

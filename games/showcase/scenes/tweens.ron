@@ -38,11 +38,11 @@
         ),
         "12979bfcbbeb508f": (
             Flipbook: (
-                columns: 8,
-                rows: 2,
+                columns: 20,
+                rows: 8,
                 first: 0,
-                frames: 8,
-                rate: 10.0,
+                frames: 40,
+                rate: 64.0,
                 playback: PingPong,
                 delay: 0.0,
                 time: 0.0,
@@ -53,7 +53,7 @@
                 texture: Some("b9a4ded9b31ee6c8"),
                 rect: [
                     (0.0, 0.0),
-                    (0.125, 0.5),
+                    (0.05, 0.125),
                 ],
                 sampler: LinearClamp,
                 lit: false,
@@ -233,9 +233,9 @@
             ]),
         ),
         "3f372617f0baef3a": (
-            Name: ("Label: Looping, 12 a second"),
+            Name: ("Label: Looping, 64 a second"),
             Text: (
-                text: "Looping, 12 a second",
+                text: "Looping, 64 a second",
                 font: Some("6f0a51c39be2d702"),
                 size: 0.22,
                 color: (0.8632, 0.8228, 0.7084, 1.0),
@@ -252,11 +252,11 @@
         ),
         "4375d0341e4f6f2a": (
             Flipbook: (
-                columns: 8,
-                rows: 2,
-                first: 8,
-                frames: 8,
-                rate: 2.0,
+                columns: 20,
+                rows: 8,
+                first: 40,
+                frames: 111,
+                rate: 32.0,
                 playback: PingPong,
                 delay: 0.0,
                 time: 0.0,
@@ -266,8 +266,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("b9a4ded9b31ee6c8"),
                 rect: [
-                    (0.0, 0.5),
-                    (0.125, 1.0),
+                    (0.0, 0.25),
+                    (0.05, 0.375),
                 ],
                 sampler: LinearClamp,
                 lit: false,
@@ -283,9 +283,9 @@
             ),
         ),
         "4a800646417a8105": (
-            Name: ("Label: Looping, 6 a second"),
+            Name: ("Label: Looping, 32 a second"),
             Text: (
-                text: "Looping, 6 a second",
+                text: "Looping, 32 a second",
                 font: Some("6f0a51c39be2d702"),
                 size: 0.22,
                 color: (0.8632, 0.8228, 0.7084, 1.0),
@@ -378,11 +378,11 @@
         ),
         "50cef798e6c648e7": (
             Flipbook: (
-                columns: 8,
-                rows: 2,
-                first: 8,
-                frames: 8,
-                rate: 2.0,
+                columns: 20,
+                rows: 8,
+                first: 40,
+                frames: 111,
+                rate: 32.0,
                 playback: Once,
                 delay: 1.0,
                 time: 0.0,
@@ -392,8 +392,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("b9a4ded9b31ee6c8"),
                 rect: [
-                    (0.0, 0.5),
-                    (0.125, 1.0),
+                    (0.0, 0.25),
+                    (0.05, 0.375),
                 ],
                 sampler: LinearClamp,
                 lit: false,
@@ -468,11 +468,11 @@
         ),
         "5c54e05b42a9ba21": (
             Flipbook: (
-                columns: 8,
-                rows: 2,
-                first: 10,
-                frames: 4,
-                rate: 3.0,
+                columns: 20,
+                rows: 8,
+                first: 70,
+                frames: 51,
+                rate: 32.0,
                 playback: Loop,
                 delay: 0.0,
                 time: 0.0,
@@ -482,8 +482,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("b9a4ded9b31ee6c8"),
                 rect: [
-                    (0.25, 0.5),
-                    (0.375, 1.0),
+                    (0.5, 0.375),
+                    (0.55, 0.5),
                 ],
                 sampler: LinearClamp,
                 lit: false,
@@ -558,11 +558,11 @@
         ),
         "64d0b50f658c6762": (
             Flipbook: (
-                columns: 8,
-                rows: 2,
-                first: 8,
-                frames: 8,
-                rate: 2.0,
+                columns: 20,
+                rows: 8,
+                first: 40,
+                frames: 120,
+                rate: 32.0,
                 playback: Loop,
                 delay: 0.0,
                 time: 0.0,
@@ -572,8 +572,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("b9a4ded9b31ee6c8"),
                 rect: [
-                    (0.0, 0.5),
-                    (0.125, 1.0),
+                    (0.0, 0.25),
+                    (0.05, 0.375),
                 ],
                 sampler: LinearClamp,
                 lit: false,
@@ -738,11 +738,11 @@
         ),
         "77744cca4d909eb2": (
             Flipbook: (
-                columns: 8,
-                rows: 2,
+                columns: 20,
+                rows: 8,
                 first: 0,
-                frames: 8,
-                rate: 12.0,
+                frames: 40,
+                rate: 64.0,
                 playback: Loop,
                 delay: 0.0,
                 time: 0.0,
@@ -752,8 +752,8 @@
                 color: (1.0, 1.0, 1.0, 1.0),
                 texture: Some("b9a4ded9b31ee6c8"),
                 rect: [
-                    (0.125, 0.0),
-                    (0.0, 0.5),
+                    (0.05, 0.0),
+                    (0.0, 0.125),
                 ],
                 sampler: LinearClamp,
                 lit: false,
@@ -788,11 +788,11 @@
         ),
         "86f0ce2ea6ec39c1": (
             Flipbook: (
-                columns: 8,
-                rows: 2,
+                columns: 20,
+                rows: 8,
                 first: 0,
-                frames: 8,
-                rate: 12.0,
+                frames: 40,
+                rate: 64.0,
                 playback: Loop,
                 delay: 0.0,
                 time: 0.0,
@@ -803,7 +803,7 @@
                 texture: Some("b9a4ded9b31ee6c8"),
                 rect: [
                     (0.0, 0.0),
-                    (0.125, 0.5),
+                    (0.05, 0.125),
                 ],
                 sampler: LinearClamp,
                 lit: false,
@@ -4215,9 +4215,9 @@
             ),
         ),
         "a1fa7d4acde560db": (
-            Name: ("Label: Cells 2 to 5, looping"),
+            Name: ("Label: Numbers 2 to 5, looping"),
             Text: (
-                text: "Cells 2 to 5, looping",
+                text: "Numbers 2 to 5, looping",
                 font: Some("6f0a51c39be2d702"),
                 size: 0.22,
                 color: (0.8632, 0.8228, 0.7084, 1.0),
@@ -4306,11 +4306,11 @@
         ),
         "bc3199944567ceb1": (
             Flipbook: (
-                columns: 8,
-                rows: 2,
+                columns: 20,
+                rows: 8,
                 first: 0,
-                frames: 8,
-                rate: 6.0,
+                frames: 40,
+                rate: 32.0,
                 playback: Loop,
                 delay: 0.0,
                 time: 0.0,
@@ -4321,7 +4321,7 @@
                 texture: Some("b9a4ded9b31ee6c8"),
                 rect: [
                     (0.0, 0.0),
-                    (0.125, 0.5),
+                    (0.05, 0.125),
                 ],
                 sampler: LinearClamp,
                 lit: false,
@@ -4513,9 +4513,9 @@
             ),
         ),
         "e8af30f7c70b53bf": (
-            Name: ("Label: Looping, 2 a second"),
+            Name: ("Label: Looping, 32 a second"),
             Text: (
-                text: "Looping, 2 a second",
+                text: "Looping, 32 a second",
                 font: Some("6f0a51c39be2d702"),
                 size: 0.22,
                 color: (0.8632, 0.8228, 0.7084, 1.0),

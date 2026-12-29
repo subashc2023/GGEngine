@@ -9,11 +9,12 @@
             "talk/grocer.model",
             "talk/child.model",
         ],
-        clips: ["idle@8"],
+        clips: ["idle"],
         sheet: "textures/townsfolk_baked",
         look: "toy",
         directions: Some(1),
         front: Some(-90.0),
+        rate: Some(24.0),
         shadow: false,
     )),
 )

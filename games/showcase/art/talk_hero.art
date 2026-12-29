@@ -2,7 +2,7 @@
 (
     bake: Some((
         models: ["talk/hero.model"],
-        clips: ["idle@8", "walk", "run"],
+        clips: ["idle", "walk", "run"],
         sheet: "textures/talk_hero_baked",
         look: "toy",
         rate: Some(24.0),

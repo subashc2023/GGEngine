@@ -1,11 +1,11 @@
-// The flipbook view's sheet, 8 cells by 2, cut evenly.
+// The flipbook view's sheet, 20 cells by 8, cut evenly: the coin's 40, then 15 a number.
 (
     bake: Some((
         models: ["tweens/flip.model"],
         sheet: "textures/tweens_flip",
         look: "flat",
         gutter: 0,
-        columns: 8,
+        columns: 20,
         shadow: false,
     )),
 )

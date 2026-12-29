@@ -1,5 +1,6 @@
--- The flipbook view's sheet: a coin that spins, eight cells, then the numbers 0 to 7 on tiles of their
--- own colors, eight more. Every cell is framed round its middle. 70 pixels are a metre.
+-- The flipbook view's sheet: a coin that spins, 40 cells, then the numbers 0 to 7 on cards of their own
+-- colors, 15 cells each, the last 9 of them turning to the next. Every cell is framed round its middle.
+-- 70 pixels are a metre.
 local flat = gg.flat
 
 local function piece(name: string, draw)
@@ -17,32 +18,39 @@ end
 
 local all = {}
 
--- The turn, 45° a cell: how wide the coin shows, and which face.
-local turns = { { 1, "front", 0 }, { 0.72, "front", 7 }, { 0.14, "edge", 0 }, { 0.72, "back", -7 }, { 1, "back", 0 },
-    { 0.72, "back", 7 }, { 0.14, "edge", 0 }, { 0.72, "front", -7 } }
-for i, turn in turns do
-    local wide, face, side = unpack(turn)
-    table.insert(all, piece(`coin_{i}`, function(art)
-        -- The rim's thickness, seen past the face as it turns.
-        if face == "edge" then
-            art:raised(flat.rect(-8, -60, 16, 120, 8), "gold")
+-- Lays `from`'s layers on `art`, `wide` times as wide and `x` pixels right, `near` metres before the last.
+local function lay(art, from, wide: number, x: number, near: number)
+    for _, part in from.parts do
+        table.insert(art.parts, part:scaled({ wide, 1, 1 }, { 0, 0, 0 }):moved({ x / flat.tile, -near, 0 }))
+    end
+end
+
+local g = flat.art()
+letter(g, "gold_light")
+
+local TURN, THICK = 40, 14 -- cells a turn, and pixels from one face to the other
+for i = 0, TURN - 1 do
+    local angle = 2 * math.pi * i / TURN
+    local wide, front = math.abs(math.cos(angle)), math.cos(angle) > 0
+    -- How far right of the middle the rim's far side is. The face that shows is as far left.
+    local rim = THICK / 2 * math.sin(angle) * (if front then 1 else -1)
+    table.insert(all, piece(`coin_{i + 1}`, function(art)
+        local side = math.abs(rim)
+        if wide < 0.01 then
+            art:plain(flat.rect(-side, -60, 2 * side, 120, 2), "gold_shade")
             return
         end
-        if side ~= 0 then
-            art:plain(flat.oval(side, 0, 60 * wide, 60), "gold_shade")
+        if side > 0.01 then
+            local edge = flat.oval(rim, 0, 60 * wide, 60) + flat.oval(-rim, 0, 60 * wide, 60)
+            art:plain(edge + flat.rect(-side, -60, 2 * side, 120), "gold_shade")
         end
-        local coin = flat.oval(0, 0, 60 * wide, 60)
-        art:raised(coin, "gold")
-        art:sunk(flat.oval(0, 0, 46 * wide, 46), if face == "front" then "gold_hollow" else "gold_hollow")
-        if face == "front" then
-            local art_letter = flat.art()
-            letter(art_letter, "gold_light")
-            for _, part in art_letter.parts do
-                table.insert(art.parts, part:scaled({ wide, 1, 1 }, { 0, 0, 0 }):moved({ 0, -0.3, 0 }))
-            end
+        art:raised(flat.oval(-rim, 0, 60 * wide, 60), "gold")
+        art:sunk(flat.oval(-rim, 0, 46 * wide, 46), "gold_hollow")
+        if front then
+            lay(art, g, wide, -rim, 0.3)
         else
-            art:raised(flat.oval(0, 0, 24 * wide, 24), "gold")
-            art:sunk(flat.oval(0, 0, 13 * wide, 13), "gold_hollow")
+            art:raised(flat.oval(-rim, 0, 24 * wide, 24), "gold")
+            art:sunk(flat.oval(-rim, 0, 13 * wide, 13), "gold_hollow")
         end
     end))
 end
@@ -71,12 +79,23 @@ local function digit(n: number)
 end
 
 local colors = { "#e0503a", "#e86a17", "#e5ac00", "#5cb236", "#24a99a", "#1c8fd0", "#8a63b5", "#d9578c" }
+local cards = {}
 for i, color in colors do
-    table.insert(all, piece(`number_{i - 1}`, function(art)
-        art:raised(flat.rect(-60, -60, 120, 120, 17), color)
-        art:plain(flat.moved(digit(i - 1), 0, -5), gg.mix(color, "#000000", 0.3))
-        art:plain(digit(i - 1), "#fffaf0")
-    end))
+    cards[i] = flat.art():raised(flat.rect(-60, -60, 120, 120, 17), color)
+        :plain(flat.moved(digit(i - 1), 0, -5), gg.mix(color, "#000000", 0.3)):plain(digit(i - 1), "#fffaf0")
+end
+
+local EACH, HELD = 15, 6 -- cells a number, and those of them it's held for
+for n = 0, #cards - 1 do
+    for cell = 0, EACH - 1 do
+        -- Half a turn, slow at both ends. Past its middle, the card shows the next number.
+        local t = math.max(cell - HELD + 1, 0) / (EACH - HELD + 1)
+        local turned = t * t * (3 - 2 * t)
+        local card = if turned < 0.5 then n else (n + 1) % #cards
+        table.insert(all, piece(`number_{n}_{cell + 1}`, function(art)
+            lay(art, cards[card + 1], math.max(math.abs(math.cos(math.pi * turned)), 0.05), 0, 0)
+        end))
+    end
 end
 
 return gg.several(all)

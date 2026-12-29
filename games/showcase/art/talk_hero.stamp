@@ -1,8 +1,8 @@
 {
   "inputs": {
-    "art/talk/cast.luau": "cfc70d38c4a4fe035b898843aa8ab1899e5bfaf79b07468409c89639196b71aa",
+    "art/talk/cast.luau": "f2f04ddd16203a1fba0d869dc437c5e5ac15d1c79f390bc63aed467f5b957756",
     "art/talk/hero.model": "4a7f9a09b63f3dcf696c5d4dafb69161f6191e3983edc02f0553b9d67316376d",
-    "art/talk_hero.art": "89258cf4b3dab491d7e1d0d8cc9f38e08ea37b69a5f351e67aa9ea20d49b520f",
+    "art/talk_hero.art": "7c2706a1ad2e21368595be177448d7336411d21868b7232906cdda484241f9dc",
     "gg:baker": "85476e2248f2bc8057c89045ad99fee2745afba3f1467b1d111572bb68d0e036",
     "gg:biped": "e2c4004821e9332af7bba19a05cc212e4025278a5aa260cab8da7f36e9cf395d",
     "gg:kit": "9e16796685ae1d7b062698185a3a20ae4aebb3c3cbabf704b20ad8fe86216076",
@@ -11,12 +11,12 @@
     "gg:toys": "203abfe46cfb19faafdd3a484aee8113d2a1c6ff46ea4ad8aeea671c14ddd33a"
   },
   "outputs": {
-    "textures/talk_hero_baked.normal.png": "036e085e7ae43c51107065e9ed6cf3c9ea02f3732bab80c1903dfe87a5df8af4",
+    "textures/talk_hero_baked.normal.png": "6bc136bc04da0f245dab198d913b3620a74caf55d8fe21791ef39ff0d8503be9",
     "textures/talk_hero_baked.normal.png.meta": "676588f5ad1ac77a161898bb43766ee18c750c3b75c2c188d7387f252e36a748",
-    "textures/talk_hero_baked.png": "6b2d7b026237cee172332e1b9514e6ba8ee2fbb6ebdede90e67e939ddef73650",
+    "textures/talk_hero_baked.png": "1377354129185aee258dfa86ee36618f0fb2ff49d256a35285baf053c68bc7dd",
     "textures/talk_hero_baked.png.meta": "394e5b5316512ee5d10188297806c86eebfdcc033910e8f5f39e57a8e6d0e77a",
-    "textures/talk_hero_baked.sheet": "af79e3b80343e8fc6608e103d8ae766c3316517dea0ce34dfeff42e67acdb2d0",
-    "textures/talk_hero_baked.surface.png": "86a2bb079b0b53100dc712e94ca73f5a51dad721ad05eec3422b2d81c9ca99dc",
+    "textures/talk_hero_baked.sheet": "14fb275ec2e3c31d45d64ec7daead8fe90320fd1e7b7f95aca7e61ead1e1bb13",
+    "textures/talk_hero_baked.surface.png": "fbb8d4cfca0edef4eb7826b503ad71b63f1c21d6280ac7bb94f8258e47c5552f",
     "textures/talk_hero_baked.surface.png.meta": "851b047f853f52602397a93ea996e18b13f282833a7d2990df46b2b24664b0b9"
   }
 }
