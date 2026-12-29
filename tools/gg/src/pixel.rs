@@ -22,11 +22,7 @@ pub(crate) fn checked(at: [f64; 2]) -> Result<[f64; 2], Failure> {
 ///
 /// Fails like the calls do, and with `api.protocol` for an answer the API doesn't define.
 pub(crate) fn run(pick: &Pick, at: [f64; 2], own: bool) -> Result<Value, Failure> {
-    let mut client = game::connect(pick)?;
-    let call = |method: &str, params: Value| {
-        (client.call(method, params)).map_err(|failure| game::waits(pick, method, failure))
-    };
-    read(call, at, own)
+    game::pausing(pick, |call| read(call, at, own))
 }
 
 /// Does what [`run`] does, through `call`.

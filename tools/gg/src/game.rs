@@ -599,14 +599,37 @@ pub(crate) fn captures(
             let params = with_view_mode(&params, view_mode);
             call(pick, "capture", params).map(|taken| vec![taken])
         }
-        _ => {
-            let mut client = connect(pick)?;
-            let call = |method: &str, params: Value| {
-                (client.call(method, params)).map_err(|failure| waits(pick, method, failure))
-            };
-            captured_together(call, &params, view_modes)
-        }
+        _ => pausing(pick, |call| captured_together(call, &params, view_modes)),
     }
+}
+
+/// Runs `work`, which may pause the game ([`while_paused`]), with calls to the game `pick` picks on
+/// one connection.
+///
+/// An answer that doesn't come ends that connection. A `resume` after it goes on another one, so
+/// that the game doesn't stay paused.
+///
+/// Fails like [`connect`] and `work`. A late answer says what the game waits for ([`waits`]).
+pub(crate) fn pausing<T>(
+    pick: &Pick,
+    work: impl FnOnce(
+        &mut dyn FnMut(&str, Value) -> Result<Box<RawValue>, Failure>,
+    ) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let mut client = connect(pick)?;
+    let same = Pick {
+        pid: Some(client.welcome().pid),
+        ..pick.clone()
+    };
+    let mut ended = false;
+    work(&mut |method, params| {
+        if ended && method == "resume" {
+            client = connect(&same)?;
+        }
+        let answered = client.call(method, params);
+        ended = answered.as_ref().is_err_and(unanswered);
+        answered.map_err(|failure| waits(pick, method, failure))
+    })
 }
 
 fn with_view_mode(params: &Value, view_mode: &Value) -> Value {
@@ -1038,6 +1061,7 @@ pub(crate) fn log_of(dir: &Path, pid: u32) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use std::net::{SocketAddr, TcpListener};
+    use std::sync::mpsc;
     use std::thread;
 
     use gg_api::{Challenge, Request};
@@ -1548,6 +1572,101 @@ mod tests {
         );
         let (got, _) = together(true, Some("normal"));
         assert_eq!(got, ["status", r#"capture "normal""#]);
+    }
+
+    /// A capture whose answer never comes ends gg's connection. The game that gg paused for it
+    /// resumes all the same, by another one.
+    #[test]
+    fn a_game_paused_for_a_capture_that_goes_unanswered_resumes() {
+        let root = std::env::temp_dir().join(format!("gg-resumes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("a directory");
+        fs::write(root.join("Cargo.toml"), "[workspace]\n").expect("written");
+        let manifest = root.join("project.ron");
+        fs::write(&manifest, "").expect("written");
+        let (address, asked) = playing();
+        let session = Session {
+            app: "Resumes".to_owned(),
+            pid: 1,
+            address,
+            token: "t".to_owned(),
+            log: None,
+            engine: "0.1.0 debug".to_owned(),
+            aslr_reference: 0,
+            player: None,
+            project: Some(manifest.clone()),
+            protocol: Some(gg_api::PROTOCOL),
+            hot: false,
+            cold: None,
+        };
+        let target = build::target_dir(Some(&root)).expect("a target directory");
+        let sessions = Session::dir(&target.join("debug"));
+        fs::create_dir_all(&sessions).expect("a directory");
+        let file = sessions.join(Session::file_name("Resumes", std::process::id()));
+        fs::write(&file, serde_json::to_string(&session).expect("JSON")).expect("written");
+        let pick = Pick {
+            pid: None,
+            app: None,
+            timeout: Duration::from_secs(20),
+            client: "test".to_owned(),
+            grant: None,
+            project: Some(manifest),
+        };
+        let view_modes = [json!("normal"), json!("roughness")];
+        let captured = captures(&pick, json!({}), &view_modes).err();
+        let first: Vec<String> = asked.try_iter().collect();
+        let read = crate::pixel::run(&pick, [1.0, 1.0], false).err();
+        let second: Vec<String> = asked.try_iter().collect();
+        let _ = fs::remove_file(&file);
+        let _ = fs::remove_dir_all(&root);
+        for (failure, asked) in [(captured, first), (read, second)] {
+            let failure = failure.expect("no capture");
+            assert_eq!(failure.code, gg_api::codes::API_CLOSED.as_str());
+            assert_eq!(asked, ["status", "pause", "capture", "resume"]);
+        }
+    }
+
+    /// Serves a game that plays, and hangs up on a `capture` instead of answering. Sends each
+    /// method it's asked.
+    fn playing() -> (SocketAddr, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = listener.local_addr().expect("its address");
+        let (ask, asked) = mpsc::channel();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut writer = stream.try_clone().expect("a writer");
+                let mut reader = BufReader::new(stream);
+                while let Ok(Some(line)) = gg_api::read_line(&mut reader) {
+                    let request: Request = serde_json::from_str(&line).expect("a request");
+                    let answer = match request.method.as_str() {
+                        "hello" => {
+                            let nonce = request.params["nonce"].as_str().expect("a nonce");
+                            let challenge = Challenge::new("t", nonce).expect("a challenge");
+                            serde_json::to_value(&challenge).expect("JSON")
+                        }
+                        "prove" => {
+                            json!({"app": "Resumes", "pid": 1, "engine": "0.1.0", "log": null})
+                        }
+                        method => {
+                            let _ = ask.send(method.to_owned());
+                            match method {
+                                "status" => json!({
+                                    "ticks": 0, "paused": false, "stopped": false, "frames": 0,
+                                    "entities": 0, "view": null, "scene": null, "unsaved": false,
+                                }),
+                                "capture" => break,
+                                _ => json!({}),
+                            }
+                        }
+                    };
+                    let line = gg_api::answer_line(request.id, Ok(&answer.to_string()));
+                    if writer.write_all(line.as_bytes()).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        (address, asked)
     }
 
     /// `write_events` writes events to stdout and surfaces `missed > 0` as a JSON warning on

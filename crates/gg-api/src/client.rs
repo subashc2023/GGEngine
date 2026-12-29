@@ -296,9 +296,14 @@ impl Client {
 /// Runs `body` with `call` on one world.
 ///
 /// It calls `status` first, then `pause` if the game plays, neither paused nor stopped. Then it
-/// runs `body`, and calls `resume` if and only if it paused the game.
+/// runs `body`, and calls `resume` if and only if it paused the game, or may have: a `pause` that
+/// goes unanswered may yet apply.
 ///
-/// Fails as `body` does, in preference to a failed `resume`.
+/// After `api.timeout` or `api.closed`, a [`Client`]'s calls all fail, so `call` sends that
+/// `resume` by another one.
+///
+/// Fails as `body` does, in preference to a failed `resume`. The message then says that the game
+/// may still be paused.
 pub fn while_paused<T>(
     mut call: impl FnMut(&str, Value) -> Result<Box<RawValue>, Failure>,
     body: impl FnOnce(
@@ -307,18 +312,71 @@ pub fn while_paused<T>(
 ) -> Result<T, Failure> {
     let status: Status = serde_json::from_str(call("status", Value::Null)?.get())
         .map_err(|error| Failure::new(codes::API_PROTOCOL, format!("`status` answered {error}")))?;
-    let plays = !status.paused && !status.stopped;
-    if plays {
-        call("pause", Value::Null)?;
+    if status.paused || status.stopped {
+        return body(&mut call);
     }
-    let done = body(&mut call);
-    let resumed = if plays {
-        call("resume", Value::Null).map(drop)
-    } else {
-        Ok(())
+    let done = match call("pause", Value::Null) {
+        Ok(_) => body(&mut call),
+        Err(failure)
+            if [codes::API_TIMEOUT, codes::API_CLOSED]
+                .iter()
+                .any(|&code| code == *failure.code) =>
+        {
+            Err(failure)
+        }
+        Err(refused) => return Err(refused),
     };
-    // A failed body is the failure to report, over a failed resume.
-    let done = done?;
-    resumed?;
-    Ok(done)
+    match (done, call("resume", Value::Null)) {
+        (Err(mut failure), Err(resume)) => {
+            failure.message += &format!(
+                "; the game may still be paused, as `resume` failed too: {}",
+                resume.message
+            );
+            Err(failure)
+        }
+        (done, resumed) => done.and_then(|done| resumed.map(|_| done)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gg_diag::Code;
+    use serde_json::json;
+
+    use super::*;
+
+    /// A `pause` that goes unanswered may yet apply, so `resume` follows it, but no refused one.
+    /// If `resume` fails after `body`, the failure says that the game may stay paused.
+    #[test]
+    fn a_game_that_may_stay_paused_is_resumed_or_told_of() {
+        let run = |failing: &[(&str, Code)]| {
+            let mut asked = Vec::new();
+            let call = |method: &str, _: Value| {
+                asked.push(method.to_owned());
+                if let Some((_, code)) = failing.iter().find(|(failing, _)| *failing == method) {
+                    return Err(Failure::new(*code, format!("no {method}")));
+                }
+                let answer = json!({
+                    "ticks": 0, "paused": false, "stopped": false, "frames": 0,
+                    "entities": 0, "view": null, "scene": null, "unsaved": false,
+                });
+                Ok(RawValue::from_string(answer.to_string()).expect("JSON"))
+            };
+            let failure = while_paused(call, |call| call("capture", Value::Null)).err();
+            (asked, failure.expect("a failure"))
+        };
+        let (asked, failure) = run(&[("pause", codes::API_TIMEOUT)]);
+        assert_eq!(asked, ["status", "pause", "resume"]);
+        assert_eq!(failure.message, "no pause");
+        let (asked, _) = run(&[("pause", codes::API_BAD_PARAMS)]);
+        assert_eq!(asked, ["status", "pause"]);
+        let late = codes::API_TIMEOUT;
+        let (asked, failure) = run(&[("capture", late), ("resume", codes::API_CLOSED)]);
+        assert_eq!(asked, ["status", "pause", "capture", "resume"]);
+        assert_eq!(failure.code, late.as_str());
+        assert_eq!(
+            failure.message,
+            "no capture; the game may still be paused, as `resume` failed too: no resume"
+        );
+    }
 }
