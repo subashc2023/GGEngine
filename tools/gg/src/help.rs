@@ -108,8 +108,7 @@ ends when gg does, however gg ends. A second `run` of PACKAGE is refused (`gg.ru
                         `--embedded`, offscreen, the tool showing its view. When gg's stdin closes
                         (`closed`), after any build under way, gg stops the game and ends cleanly.
                         Unless the tool wrote a line `discard` first, gg keeps unsaved edits in a
-                        separate snapshot (`kept`). The next run lists each unanswered snapshot
-                        (`recoverable`), newest first. `-- --restore PATH` takes just that one
+                        separate snapshot (`kept`)
   -- <ARGS>             A headless game given `--real-time` ticks in real time, to be watched
 
 Events, a JSON line each (the game's and cargo's output go to stderr): `started`, `serving` (the
@@ -143,7 +142,10 @@ can't match safely, including those whose parameters may refer to changed textur
 `run` ends as the game comes to its own end (its window closes, `quit` asks or its frames run out),
 whatever its status; as a game that never served the API ends; and, with restarts off
 (`--snapshot 0`, or `--record`, `--replay` or `--no-api` in ARGS), as the game ends at all. While it
-waits with no game, as after a failed build, `gg quit` ends it (`quit`).
+waits with no game, as after a failed build, `gg quit` ends it (`quit`), and it keeps unsaved edits
+in a separate snapshot (`kept`). A killed run leaves its last snapshot. If its scene was edited, the
+next run keeps it in place of the one a killed run left before. A run given no `--restore` lists
+every snapshot kept (`recoverable`), newest first. `-- --restore PATH` takes just that one.
 
 On macOS, gg builds both patchable executables and patches itself; elsewhere, or with
 `GG_DX_PATCHES=1`, patches need dx (Dioxus's tool) on the PATH, of the root Cargo.toml's `subsecond`
@@ -1554,7 +1556,8 @@ A stopped script waits inside its tick, and the game with it. The commands but `
                 summary: "End it cleanly, as closing its window does, without asking",
                 details: "\
 With no game, as after a failed build, the `gg run` waiting for a change to rebuild it ends instead,
-answering `{\"run\": PID}`, its process.
+answering `{\"run\": PID}`, its process. That run keeps unsaved edits for the next one to list
+(`gg help run`).
 ",
             },
             Help {
