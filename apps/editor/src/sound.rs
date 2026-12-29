@@ -1780,7 +1780,8 @@ Sound(seconds: 0.1, layers: [
     }
 
     /// Record writes what it recorded into its folder and shows its spectrogram, beside an earlier
-    /// recording; a recording that can't start says why.
+    /// recording. One that can't start says why, and one stopped before any sound came writes
+    /// nothing and says so.
     #[test]
     fn a_recording_is_saved_and_shown() {
         let scratch = Scratch::new("spectrogram-record");
@@ -1803,6 +1804,17 @@ Sound(seconds: 0.1, layers: [
         run.ears.taped = None;
         run.spectrograms.record(scratch.0.clone(), &mut run.ears);
         run.until(has("There's no input device to record from"));
+
+        run.spectrograms.recording = None;
+        run.ears.taped = Some(Ok(square(48, 0)));
+        run.spectrograms.record(scratch.0.clone(), &mut run.ears);
+        let drawn = run.until(has("Stop and save"));
+        run.click(find(&drawn, "Stop and save").center());
+        run.until(has(
+            "Nothing was recorded: no sound came from the microphone",
+        ));
+        assert!(!scratch.0.join("recording-3.wav").exists());
+        assert_eq!(run.spectrograms.shown(), Some(saved.as_path()));
     }
 
     /// A drag selects a stretch, which Play plays; a click marks where to play from instead, and

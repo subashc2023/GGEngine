@@ -4,8 +4,9 @@
 //!   map's grid, or with no map picked, picks like Select, so a click on a map picks it.
 //! - A stroke is one edit. Each tile it changes sets the map's `tiles` through the link, and the
 //!   release seals the sets, so Undo takes a stroke back whole. The game takes a set in its next
-//!   frame, its wall collider included. While a copy plays, the scene as edited takes only the
-//!   tiles the stroke changed, not what the game did to the map.
+//!   frame, its wall collider included. It takes only the tiles the stroke changed, and so does
+//!   the scene as edited while a copy plays. So what the game digs meanwhile stays dug, and stays
+//!   out of the scene.
 //! - The map stays text. Drawing past a row's end pads the row with spaces, and drawing below the
 //!   last row adds rows. A tile above or left of the map's origin can't be drawn, because the rows
 //!   start there.

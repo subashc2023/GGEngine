@@ -17,12 +17,17 @@ use super::Context;
 use super::Keeper;
 #[cfg(doc)]
 use super::Stack;
+#[cfg(doc)]
+use crate::TileMap;
+use crate::World;
 use crate::codes;
 use crate::ecs::{Log, Operation};
-use crate::edits::{Done, Edit};
+#[cfg(doc)]
+use crate::edits::rows::redrawn;
+use crate::edits::rows::{redraw, same_field, sets_rows};
+use crate::edits::{Authors, Done, Edit};
 use crate::reflect::Value;
 use crate::scene_files;
-use crate::{TileMap, World};
 
 /// An author's edit of a playing copy, as the copy's log was before it took it.
 pub(crate) struct Through {
@@ -50,11 +55,8 @@ pub(crate) struct Through {
 struct Rows {
     /// As the copy held them.
     had: Value,
-    /// As the author's last edit in the copy set them, which the amend may join. The copy's ticks
-    /// may have changed them since.
-    ///
-    /// Only for all the rows, because a stroke goes on drawing on the rows it found. One row is
-    /// typed over the copy's as it is at each key.
+    /// As the author gave them in the gesture's last amend, which this one may join
+    /// ([`Authors::drawn`]).
     set: Option<Value>,
 }
 
@@ -114,10 +116,11 @@ impl Through {
                 _ => {}
             }
         }
-        let log = log_of(cx, edit.author());
-        let rows = match edit {
+        let author = edit.author();
+        let log = log_of(cx, author);
+        let rows = match &*edit {
             Edit::Amend { operations, .. } if !play => (operations.iter())
-                .map(|operation| Rows::before(cx.world(), log, operation))
+                .map(|operation| Rows::before(cx.world(), &cx.scene.authors, author, operation))
                 .collect(),
             _ => Vec::new(),
         };
@@ -379,9 +382,14 @@ impl Through {
 }
 
 impl Rows {
-    /// The rows that `operation` sets in `world`, a copy whose author's log is `log`, or `None` if
-    /// it sets none.
-    fn before(world: &World, log: Option<&Log>, operation: &Operation) -> Option<Self> {
+    /// The rows that `operation` of `author`'s sets in `world`, a copy with the logs of `authors`,
+    /// or `None` if it sets none.
+    fn before(
+        world: &World,
+        authors: &Authors,
+        author: &str,
+        operation: &Operation,
+    ) -> Option<Self> {
         let Operation::Set {
             entity,
             component,
@@ -395,147 +403,11 @@ impl Rows {
             return None;
         }
         let had = world.get_field(world.entity(*entity)?, component, path);
-        let last = log.and_then(Log::undoable).filter(|_| path == "tiles");
-        let last = last.unwrap_or_default();
-        let set = last.iter().find_map(|set| match set {
-            Operation::Set { value, .. } if same_field(set, operation) => Some(value.clone()),
-            _ => None,
-        });
         Some(Self {
             had: had.ok()?,
-            set,
+            set: authors.drawn(author, operation).cloned(),
         })
     }
-}
-
-/// Whether `operation` sets a tile map's rows, all or one.
-fn sets_rows(world: &World, operation: &Operation) -> bool {
-    let Operation::Set {
-        component, path, ..
-    } = operation
-    else {
-        return false;
-    };
-    let map = world.component::<TileMap>();
-    (path == "tiles" || path.starts_with("tiles["))
-        && map.is_some()
-        && world.component_named(component) == map
-}
-
-/// Whether `a` and `b` set one field of one entity.
-fn same_field(a: &Operation, b: &Operation) -> bool {
-    let field = |operation: &Operation| match operation {
-        Operation::Set {
-            entity,
-            component,
-            path,
-            ..
-        } => Some((*entity, component.clone(), path.clone())),
-        _ => None,
-    };
-    field(a).is_some_and(|a| field(b) == Some(a))
-}
-
-/// Makes `operation`, which sets a tile map's rows, set `world`'s own rows with the tiles it
-/// changes `from`. Where `world` holds `from` too, it stays as it is.
-fn redraw(operation: &mut Operation, from: &Value, world: &World) {
-    let Operation::Set {
-        entity,
-        component,
-        path,
-        value,
-    } = operation
-    else {
-        return;
-    };
-    let entity = world.entity(*entity);
-    let ours = entity.and_then(|entity| world.get_field(entity, component, path).ok());
-    if let Some(ours) = ours.filter(|ours| ours != from)
-        && let Some(redrawn) = redrawn(from, value, &ours)
-    {
-        *value = redrawn;
-    }
-}
-
-/// `ours`, a map's rows or one of them, with the tiles that `to` changes `from`.
-///
-/// Tiles keep their places, and rows that `to` adds go below. What moves is [`spliced`]: the rows
-/// where `to` has fewer, and the tiles of a row given alone where it has more or fewer.
-fn redrawn(from: &Value, to: &Value, ours: &Value) -> Option<Value> {
-    let none = Value::String(String::new());
-    match (from, to, ours) {
-        (Value::List(from), Value::List(to), Value::List(ours)) if to.len() < from.len() => {
-            Some(Value::List(spliced(from, to, ours, &none)))
-        }
-        (Value::List(from), Value::List(to), Value::List(ours)) => {
-            let mut rows = ours.clone();
-            for (at, to) in to.iter().enumerate() {
-                let from = from.get(at).unwrap_or(&none);
-                let [from, to, ours] = [from, to, ours.get(at).unwrap_or(&none)].map(symbols);
-                let row = Value::String(drawn_over(&from?, &to?, ours?).into_iter().collect());
-                if at < rows.len() {
-                    rows[at] = row;
-                } else if row != none {
-                    rows.resize(at, none.clone());
-                    rows.push(row);
-                }
-            }
-            Some(Value::List(rows))
-        }
-        _ => {
-            let [from, to, ours] = [from, to, ours].map(symbols);
-            let (from, to, ours) = (from?, to?, ours?);
-            let row = if from.len() == to.len() {
-                drawn_over(&from, &to, ours)
-            } else {
-                spliced(&from, &to, &ours, &' ')
-            };
-            Some(Value::String(row.into_iter().collect()))
-        }
-    }
-}
-
-/// A row's tiles, or `None` if `row` isn't one.
-fn symbols(row: &Value) -> Option<Vec<char>> {
-    match row {
-        Value::String(row) => Some(row.chars().collect()),
-        _ => None,
-    }
-}
-
-/// `ours`, a row, with each tile where `to` differs from `from` as `to` has it. A place past a
-/// row's end counts as a space.
-fn drawn_over(from: &[char], to: &[char], mut ours: Vec<char>) -> Vec<char> {
-    let tile = |row: &[char], column: usize| row.get(column).copied().unwrap_or(' ');
-    for column in 0..from.len().max(to.len()) {
-        let symbol = tile(to, column);
-        if symbol == tile(from, column) || symbol == tile(&ours, column) {
-            continue;
-        }
-        if column >= ours.len() {
-            ours.resize(column + 1, ' ');
-        }
-        ours[column] = symbol;
-    }
-    ours
-}
-
-/// `ours` with what lies between the first and the last difference of `from` and `to` as `to` has
-/// it, and what comes after moved along. `none` fills `ours` out to that place.
-fn spliced<T: Clone + PartialEq>(from: &[T], to: &[T], ours: &[T], none: &T) -> Vec<T> {
-    let alike = |(from, to): &(&T, &T)| from == to;
-    let head = from.iter().zip(to).take_while(alike).count();
-    let (from, to) = (&from[head..], &to[head..]);
-    let ends = from.iter().rev().zip(to.iter().rev());
-    let tail = ends.take_while(alike).count();
-    let (taken, put) = (from.len() - tail, &to[..to.len() - tail]);
-    let mut ours = ours.to_vec();
-    if !put.is_empty() && ours.len() < head {
-        ours.resize(head, none.clone());
-    }
-    let len = ours.len();
-    ours.splice(head.min(len)..(head + taken).min(len), put.iter().cloned());
-    ours
 }
 
 /// `author`'s log of the world in `cx`'s place.
@@ -591,7 +463,7 @@ fn last(cx: &Context, author: &str) -> Vec<Operation> {
 mod tests {
     use super::super::{Offered, Stack};
     use super::*;
-    use crate::{EntityId, Transform};
+    use crate::{EntityId, TileMap, Transform};
 
     fn offer_now(stack: &mut Stack, cx: &mut Context, edit: Edit, play: bool) -> Result<Done> {
         match stack.offer(cx, edit, play) {
@@ -705,8 +577,9 @@ mod tests {
     }
 
     /// A gesture on a tile map's rows, such as a stroke of the editor's Paint, changes the scene
-    /// as edited in the tiles it changed alone. What the copy's ticks did to the map stays the
-    /// copy's, before the gesture and during it. Undo and redo step the gesture in both.
+    /// as edited and the copy in the tiles it changed alone. What the copy's ticks did to the map
+    /// stays, and stays the copy's, before the gesture and during it. Undo and redo step the
+    /// gesture in both.
     #[test]
     fn a_stroke_on_a_map_the_game_changed_passes_only_its_own_tiles() {
         let mut stack = Stack::default();
@@ -758,8 +631,14 @@ mod tests {
         assert_eq!(held(&cx), ["###o", "####"]);
         // Dug as the stroke goes on, which draws on the rows as it found them, and below them.
         dig(&mut cx, 0, 1);
-        let stroke = ["# #o", "###o", "", "  o"];
-        paint(&mut stack, &mut cx, "tiles", rows(&stroke));
+        let stroke = ["# #o", " ##o", "", "  o"];
+        paint(
+            &mut stack,
+            &mut cx,
+            "tiles",
+            rows(&["# #o", "###o", "", "  o"]),
+        );
+        assert_eq!(tiles(cx.world()), stroke, "dug still");
         assert_eq!(held(&cx), ["###o", "###o", "", "  o"]);
 
         offer_now(&mut stack, &mut cx, undo(false), false).expect("undone");

@@ -586,7 +586,8 @@ port the OS picks. Clients can:
     applies them.
   - A gesture on a tile map's rows, such as a stroke of the editor's Paint or a row typed in the
     Inspector, passes only the tiles it changed. So craters dug in play stay the copy's.
-    [`Apply`](crates/gg-api/src/world.rs) says how they are compared.
+    [`Apply`](crates/gg-api/src/world.rs) says how they are compared. A stroke changes only its own
+    tiles in the copy too, so craters dug as it goes on stay.
   - A reparent in place keeps the entity's place in each world by that world's own transforms. So
     what the copy's ticks moved stays out of the scene.
   - The copy plays with copies of the authors' logs. So its undo steps on into edits made before

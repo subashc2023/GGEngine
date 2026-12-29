@@ -23,7 +23,7 @@ gg_diag::codes! {
     EDITOR_SOUND_FILE = "editor.sound_file";
     /// Painting strokes onto a sound panicked.
     EDITOR_NO_PAINT = "editor.no_paint";
-    /// A recording can't start, or its microphone failed.
+    /// A recording can't start, or its microphone failed or gave no sound.
     EDITOR_NO_MICROPHONE = "editor.no_microphone";
     /// How old the game's frames were as the editor showed them, and how long their copies took.
     EDITOR_VIEW = "editor.view";

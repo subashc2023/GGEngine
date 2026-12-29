@@ -2,8 +2,9 @@
 //!
 //! A window shows the seconds recorded and the level. Stop and save writes the recording as
 //! `recording.wav` in the folder, or `recording-2.wav` and on if taken, and shows its
-//! spectrogram. Cancel or closing the window drops it. A recording stops and saves itself at a
-//! sound's most frames, some 6 minutes at 48 kHz.
+//! spectrogram. If no sound had come yet, it writes nothing and says so. Cancel or closing the
+//! window drops it. A recording stops and saves itself at a sound's most frames, some 6 minutes at
+//! 48 kHz.
 
 use std::path::PathBuf;
 
@@ -159,6 +160,12 @@ impl Recording {
             return Done::Not;
         };
         let sound = recorder.stop();
+        if sound.seconds() == 0.0 {
+            let why = "Nothing was recorded: no sound came from the microphone".to_owned();
+            warn!(code = codes::EDITOR_NO_MICROPHONE.as_str(), "{why}");
+            self.state = State::Failed(why);
+            return Done::Not;
+        }
         let path = unused(&self.folder, "recording");
         match std::fs::write(&path, sound.wav()) {
             Ok(()) => Done::Saved(path),

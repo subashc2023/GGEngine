@@ -810,6 +810,8 @@ pub enum Operation {
 ///   the tiles it changes, because the game may have changed others.
 ///   - A set of all the rows (`tiles`) is compared with the gesture's last set of them, so a stroke
 ///     draws on the rows as it found them. A set of one row is compared with the row as it is.
+///   - The game's own world, copy or not, takes each set of all the rows after the gesture's first
+///     so too. What the game changed as the gesture went on stays, such as craters.
 ///   - A set that moves tiles, by fewer rows or by one row of another length, passes all it holds
 ///     from its first change to its last.
 ///   - A tile set, then set back as the game has it, counts as changed.

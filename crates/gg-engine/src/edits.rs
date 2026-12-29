@@ -12,6 +12,8 @@ use crate::ecs::{Log, Operation};
 use crate::reflect::{self, Ident, Value};
 use crate::{EntityId, World};
 
+pub(crate) mod rows;
+
 /// An edit, as an author asks for it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Edit {
@@ -32,6 +34,9 @@ pub(crate) enum Edit {
     ///
     /// The operations join the author's last edit if the same gesture made that, whatever fields
     /// and entities it sets. So the gesture undoes whole.
+    ///
+    /// A set of all a tile map's rows after the gesture's first changes only the tiles in which it
+    /// differs from the gesture's last. What the game did to others since, such as craters, stays.
     Amend {
         author: String,
         gesture: u64,
@@ -105,6 +110,26 @@ struct Author {
     name: String,
     log: Log,
     gesture: Option<u64>,
+    /// The gesture's last sets of all a tile map's rows, as given. The world may hold other tiles,
+    /// because the game changes them meanwhile.
+    drawn: Vec<Operation>,
+}
+
+impl Author {
+    /// Ends its gesture.
+    fn seal(&mut self) {
+        self.log.seal();
+        self.gesture = None;
+        self.drawn.clear();
+    }
+
+    /// The rows its gesture's last amend gave, if `operation` sets the same map's.
+    fn drawn(&self, operation: &Operation) -> Option<&Value> {
+        self.drawn.iter().find_map(|set| match set {
+            Operation::Set { value, .. } if rows::same_field(set, operation) => Some(value),
+            _ => None,
+        })
+    }
 }
 
 impl Authors {
@@ -129,8 +154,7 @@ impl Authors {
         if !matches!(edit, Edit::Amend { .. })
             && let Some(author) = self.logs.iter_mut().find(|a| a.name == edit.author())
         {
-            author.log.seal();
-            author.gesture = None;
+            author.seal();
         }
         match edit {
             Edit::Script { .. } => unreachable!("a context reloads scripts itself"),
@@ -139,14 +163,24 @@ impl Authors {
             Edit::Amend {
                 author,
                 gesture,
-                operations,
+                mut operations,
             } => {
                 let author = self.author(author);
                 if author.gesture != Some(gesture) {
-                    author.log.seal();
+                    author.seal();
                     author.gesture = Some(gesture);
                 }
+                let drawn: Vec<Operation> = (operations.iter())
+                    .filter(|operation| rows::sets_all(world, operation))
+                    .cloned()
+                    .collect();
+                for operation in &mut operations {
+                    if let Some(from) = author.drawn(operation) {
+                        rows::redraw(operation, from, world);
+                    }
+                }
                 author.log.amend_all(world, operations)?;
+                author.drawn = drawn;
                 Ok(Done::Applied(Vec::new()))
             }
             // Nothing to log, nor any author to list.
@@ -193,9 +227,16 @@ impl Authors {
     #[cfg(feature = "dev")]
     pub(crate) fn seal(&mut self, author: &str) {
         if let Some(author) = self.logs.iter_mut().find(|a| a.name == author) {
-            author.log.seal();
-            author.gesture = None;
+            author.seal();
         }
+    }
+
+    /// The rows `author` gave in its gesture's last amend, if `operation` sets the same map's
+    /// ([`rows`]).
+    #[cfg(feature = "dev")]
+    pub(crate) fn drawn(&self, author: &str, operation: &Operation) -> Option<&Value> {
+        let author = self.logs.iter().find(|logged| logged.name == author)?;
+        author.drawn(operation)
     }
 
     #[cfg(feature = "dev")]
@@ -238,6 +279,7 @@ impl Authors {
                 name: author.name.clone(),
                 log,
                 gesture: None,
+                drawn: Vec::new(),
             }
         });
         Authors {
@@ -253,6 +295,7 @@ impl Authors {
             name,
             log,
             gesture: None,
+            drawn: Vec::new(),
         });
         Self {
             logs: logs.collect(),
@@ -272,6 +315,7 @@ impl Authors {
                     log: Log::named(&format!("`{author}`")),
                     name: author,
                     gesture: None,
+                    drawn: Vec::new(),
                 });
                 self.logs.len() - 1
             }
