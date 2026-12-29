@@ -239,6 +239,31 @@ impl Authors {
         }
     }
 
+    /// The entities of `world` whose maps `edit` needs made before it applies there
+    /// ([`rows::maps_of`]).
+    #[cfg(feature = "dev")]
+    pub(crate) fn maps_of(&self, world: &World, edit: &Edit) -> Vec<EntityId> {
+        let log = |author: &str| {
+            let mut logs = self.logs(world);
+            logs.find(|(name, _)| *name == author).map(|(_, log)| log)
+        };
+        let (given, stepped) = match edit {
+            Edit::Apply { operations, .. } | Edit::Amend { operations, .. } => {
+                (&operations[..], None)
+            }
+            // A refused append undoes the edit it adds to.
+            Edit::Append { author, operations } => {
+                (&operations[..], log(author).and_then(Log::undoable))
+            }
+            Edit::Undo { author, .. } => (&[][..], log(author).and_then(Log::undoable)),
+            Edit::Redo { author, .. } => (&[][..], log(author).and_then(Log::redoable)),
+            Edit::Script { .. } | Edit::Scene { .. } | Edit::Renew => return Vec::new(),
+        };
+        let mut maps = rows::maps_of(world, given);
+        maps.extend(rows::maps_of(world, stepped.unwrap_or_default()));
+        maps
+    }
+
     /// Ends `author`'s gesture, like any edit of theirs except an amend does.
     #[cfg(feature = "dev")]
     pub(crate) fn seal(&mut self, author: &str) {

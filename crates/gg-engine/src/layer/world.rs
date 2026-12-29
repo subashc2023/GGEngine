@@ -23,6 +23,8 @@ use crate::cells::WorldCellsInternal;
 use crate::codes;
 #[cfg(doc)]
 use crate::edits::Authors;
+#[cfg(feature = "dev")]
+use crate::edits::rows;
 use crate::edits::{Done, Edit};
 use crate::package::{self, Files};
 use crate::perf;
@@ -741,6 +743,30 @@ impl Context {
     /// `scene.bad_path` for a scene's kept text whose author isn't a scene name
     /// ([`scene_files::scene_name`]).
     pub(crate) fn apply_edit(&mut self, edit: Edit) -> Result<Done> {
+        // A sand grid's cells follow from the shapes it had, and a map keeps what is drawn on it as
+        // its generator changes. So a replay, which draws no frame, makes them as the run did.
+        self.apply_making(edit, |world| {
+            crate::tile_gen::fill(world);
+            crate::sand::show(world);
+        })
+    }
+
+    /// Like [`apply_edit`](Self::apply_edit), for the world in the context's place that keeps edits
+    /// while a copy plays, or a scene edited in play ([`Keeper`](super::Keeper)).
+    ///
+    /// No tick or frame makes that world's generated maps and sand grids, so this makes those the
+    /// edit needs and no others ([`Authors::maps_of`]).
+    #[cfg(feature = "dev")]
+    pub(crate) fn keep_edit(&mut self, edit: Edit) -> Result<Done> {
+        let maps = self.scene.authors.maps_of(&self.world, &edit);
+        rows::make_maps(&mut self.world, &maps);
+        let done = self.apply_making(edit, |_| {});
+        rows::settle_maps(&mut self.world);
+        done
+    }
+
+    /// Applies `edit`, with `make` before and after an author's.
+    fn apply_making(&mut self, edit: Edit, make: fn(&mut World)) -> Result<Done> {
         debug_assert!(!self.run.lent, "an edit applies between batches of ticks");
         #[cfg(feature = "dev")]
         self.scene.scenes.changed();
@@ -815,13 +841,6 @@ impl Context {
                 // The open scene lets go of the entities gone for good as the logs let go of
                 // their IDs. A refused step may drop its edit too.
                 let kept = self.scene.scenes.open.kept_gone(&self.world);
-                // A sand grid's cells follow from the shapes it had, and a map keeps what is drawn
-                // on it as its generator changes. So a replay, which draws no frame, makes them as
-                // the run did.
-                let make = |world: &mut World| {
-                    crate::tile_gen::fill(world);
-                    crate::sand::show(world);
-                };
                 make(&mut self.world);
                 let done = self.scene.authors.edit(&mut self.world, edit);
                 make(&mut self.world);

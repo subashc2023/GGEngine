@@ -46,7 +46,8 @@ pub(super) fn field(
     // Names and slots can differ between the two worlds. Even an entity-valued field must
     // resolve its target's ID in the world we read it from.
     let playing = cx.dev.edited.is_some();
-    let edited = cx.keeper_made().map(|keeper| cx.kept_world(keeper));
+    let edited = (cx.keeper_made()).map(|keeper| cx.kept_made(keeper, id, &component, &path));
+    let edited = edited.as_deref();
     let authored = match edited {
         None => (!playing).then(|| live.clone()),
         Some(world) => world.entity(id).and_then(|entity| {

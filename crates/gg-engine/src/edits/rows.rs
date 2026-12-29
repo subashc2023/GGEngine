@@ -4,6 +4,8 @@
 
 use crate::ecs::Operation;
 use crate::reflect::Value;
+#[cfg(feature = "dev")]
+use crate::{Entity, EntityId, PrefabRoot, Sand, TerrainGen, TileGen};
 use crate::{TileMap, World};
 
 /// Whether `operation` sets a tile map's rows, all or one.
@@ -24,6 +26,103 @@ pub(crate) fn sets_rows(world: &World, operation: &Operation) -> bool {
 /// A row typed in the Inspector is set alone.
 pub(super) fn all(operation: &Operation) -> bool {
     matches!(operation, Operation::Set { path, .. } if path == "tiles")
+}
+
+/// The entities whose maps `operations`, or their undo, need made: a generated map's tiles are
+/// there only once a tick, a frame or [`make_maps`] fills it. So are a sand grid's cells, and a grid
+/// counts as a map here.
+#[cfg(feature = "dev")]
+pub(crate) fn maps_of(world: &World, operations: &[Operation]) -> Vec<EntityId> {
+    let maps = operations.iter().filter_map(|it| map_of(world, it));
+    let mut maps: Vec<EntityId> = maps.collect();
+    // One that isn't there yet may be a copy the operations make, of any map among what they copy.
+    if maps.iter().any(|id| world.entity(*id).is_none()) {
+        let copied = operations.iter().filter_map(|it| match it {
+            Operation::Duplicate { entity, .. } => world.entity(*entity),
+            _ => None,
+        });
+        let copied: Vec<Entity> = copied.collect();
+        let among = |&map: &Entity| {
+            let mut up = std::iter::successors(Some(map), |&at| world.parent(at).expect("alive"));
+            up.any(|at| copied.contains(&at))
+        };
+        let all = world.query::<(Entity, &TileMap)>().map(|(map, _)| map);
+        let grids = world.query::<(Entity, &Sand)>().map(|(grid, _)| grid);
+        let sources = all.chain(grids).filter(among);
+        maps.extend(sources.map(|it| world.id(it).expect("alive")));
+    }
+    maps
+}
+
+/// Fills the maps of the entities `maps` ([`tile_gen::fill`](crate::tile_gen::fill)), and shows
+/// their grids ([`sand::show`](crate::sand::show)).
+///
+/// It's for a world that neither ticks nor draws, such as the scene as edited while a copy plays.
+/// Its other maps stay unmade, because making one can take seconds.
+#[cfg(feature = "dev")]
+pub(crate) fn make_maps(world: &mut World, maps: &[EntityId]) {
+    for &map in maps {
+        if let Some(entity) = world.entity(map) {
+            crate::tile_gen::fill_one(world, entity);
+            crate::sand::show_one(world, entity);
+        }
+    }
+}
+
+/// Has the maps and grids that such a world has made take up what an edit or a prefab's file
+/// changed, as a frame has a copy's. It makes no others.
+#[cfg(feature = "dev")]
+pub(crate) fn settle_maps(world: &mut World) {
+    crate::tile_gen::settle(world);
+    crate::sand::settle(world);
+}
+
+/// The entity whose map `operation` or its undo needs made, if any.
+#[cfg(feature = "dev")]
+fn map_of(world: &World, operation: &Operation) -> Option<EntityId> {
+    let (entity, component, path) = match operation {
+        Operation::Set {
+            entity,
+            component,
+            path,
+            ..
+        }
+        | Operation::Revert {
+            entity,
+            component,
+            path,
+        } => (entity, component, Some(&**path)),
+        Operation::Add {
+            entity, component, ..
+        }
+        | Operation::Remove { entity, component } => (entity, component, None),
+        _ => return None,
+    };
+    // Another prefab may give or take away a generator.
+    let links = Some(world.component_named(component)?) == world.component::<PrefabRoot>();
+    (links || needs_map(world, component, path)).then_some(*entity)
+}
+
+/// Whether an edit of an entity needs its map made: of `component`'s field at `path`, or without a
+/// path, one that adds or removes `component`.
+///
+/// It's one of the map's tiles, of anything of a grid, whose cells follow from the shapes it had,
+/// or one that gives or takes away the map or its generator. Nothing makes a map once its generator
+/// has gone.
+#[cfg(feature = "dev")]
+pub(crate) fn needs_map(world: &World, component: &str, path: Option<&str>) -> bool {
+    let Some(component) = world.component_named(component).map(Some) else {
+        return false;
+    };
+    let grid = component == world.component::<Sand>();
+    let map = component == world.component::<TileMap>();
+    grid || match path {
+        Some(path) => map && (path.is_empty() || path.starts_with("tiles") || path == "made_tiles"),
+        None => {
+            map || component == world.component::<TileGen>()
+                || component == world.component::<TerrainGen>()
+        }
+    }
 }
 
 /// Whether `a` and `b` set one field of one entity.

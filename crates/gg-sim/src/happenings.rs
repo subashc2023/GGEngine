@@ -152,6 +152,7 @@ static HOOKS: Hooks = Hooks {
     saved: None,
     tells_of: None,
     rebuild: None,
+    refits: None,
     cleared: Some(forget_happenings),
 };
 

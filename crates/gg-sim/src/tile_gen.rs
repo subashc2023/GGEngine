@@ -136,13 +136,15 @@ impl Component for TileGen {
 impl Writable for TileGen {}
 
 /// What maps' generators do beside the ECS, which [`TileGen`] and [`TerrainGen`] bring: a scene
-/// saves a map as its generator made it without its tiles ([`saved`]), and a load from another run
-/// checks site examples ([`rebuild`]).
+/// saves a map as its generator made it without its tiles ([`saved`]), a load from another run
+/// checks site examples ([`rebuild`]), and a map is made before a prefab takes its generator away
+/// ([`refits`]).
 pub(crate) static HOOKS: Hooks = Hooks {
     name: "tile_gen",
     saved: Some(saved),
     tells_of: Some(tells_of),
     rebuild: Some(rebuild),
+    refits: Some(refits),
     cleared: None,
 };
 
@@ -609,11 +611,60 @@ pub fn mark_making(mark: fn(&mut dyn FnMut())) {
 /// It allocates nothing while no map needs filling. It writes only the maps it fills, so the
 /// others, whose tiles the hash reads whole, aren't marked changed.
 pub fn fill(world: &mut World) {
-    MAKING.get()(&mut || fill_maps(world));
+    MAKING.get()(&mut || fill_maps(world, None));
 }
 
-/// [`fill`]'s work.
-fn fill_maps(world: &mut World) {
+/// Like [`fill`], for `entity`'s map alone.
+pub fn fill_one(world: &mut World, entity: Entity) {
+    MAKING.get()(&mut || fill_maps(world, Some(entity)));
+}
+
+/// Has the maps of a world that neither ticks nor draws, such as the scene as edited while a copy
+/// plays, take up their generators' changes without making any.
+///
+/// A map drawn on or dug since keeps its tiles, as [`fill`] has it. One as made empties, digests
+/// too, and its generator makes it again at the next [`fill`] or [`fill_one`].
+pub fn settle(world: &mut World) {
+    for entity in stale(world) {
+        let map = world.get::<TileMap>(entity).expect("found with one");
+        if map.tiles.is_empty() && map.made_tiles == 0 {
+            continue;
+        }
+        if !as_made(map) {
+            fill_one(world, entity);
+            continue;
+        }
+        let map = world.get_mut::<TileMap>(entity).expect("found with one");
+        (map.tiles, map.made_tiles) = (Vec::new(), 0);
+        note(world, entity, 0);
+    }
+}
+
+/// Makes `entity`'s map before its prefab takes its last generator away ([`Hooks::refits`]), because
+/// removing a generator keeps the tiles, and nothing makes them after.
+fn refits(world: &mut World, entity: Entity, changed: &[ComponentId], gone: &[ComponentId]) {
+    let map = world.component::<TileMap>();
+    let goes = |component: Option<ComponentId>| component.is_some_and(|it| gone.contains(&it));
+    let stays = |component: Option<ComponentId>, has: bool| {
+        component.is_some_and(|it| changed.contains(&it) || (has && !gone.contains(&it)))
+    };
+    let (side, terrain) = (
+        world.component::<TileGen>(),
+        world.component::<TerrainGen>(),
+    );
+    if goes(map)
+        || stays(side, world.get::<TileGen>(entity).is_some())
+        || stays(terrain, world.get::<TerrainGen>(entity).is_some())
+    {
+        return;
+    }
+    if (world.get::<TileMap>(entity)).is_some_and(|map| map.tiles.is_empty()) {
+        fill_one(world, entity);
+    }
+}
+
+/// The maps that [`fill`] fills.
+fn stale(world: &World) -> Vec<Entity> {
     let mut stale: Vec<Entity> = Vec::new();
     if world.component::<TileGen>().is_some() {
         let maps = world.query::<(Entity, &TileGen, &TileMap)>();
@@ -628,6 +679,13 @@ fn fill_maps(world: &mut World) {
         });
         stale.extend(maps.map(|(entity, ..)| entity));
     }
+    stale
+}
+
+/// The work of [`fill`], or for `only` that of [`fill_one`].
+fn fill_maps(world: &mut World, only: Option<Entity>) {
+    let mut stale = stale(world);
+    stale.retain(|&entity| only.is_none_or(|only| only == entity));
     for entity in stale {
         let generator = Generator::of(world, entity).expect("found with one");
         let map = world.get::<TileMap>(entity).expect("found with one");
@@ -658,12 +716,16 @@ fn fill_maps(world: &mut World) {
             }
             map.made_tiles
         };
-        let made = digest ^ made_tiles;
-        if let Some(generator) = world.get_mut::<TileGen>(entity) {
-            generator.made = made;
-        } else if let Some(generator) = world.get_mut::<TerrainGen>(entity) {
-            generator.made = made;
-        }
+        note(world, entity, digest ^ made_tiles);
+    }
+}
+
+/// Sets the `made` of `entity`'s generator.
+fn note(world: &mut World, entity: Entity, made: u64) {
+    if let Some(generator) = world.get_mut::<TileGen>(entity) {
+        generator.made = made;
+    } else if let Some(generator) = world.get_mut::<TerrainGen>(entity) {
+        generator.made = made;
     }
 }
 

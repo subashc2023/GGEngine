@@ -1,11 +1,12 @@
 //! Revision checks, previews and receipts for local edits.
 
 use gg_api::{Applied, Change, EditTarget, Failure, FieldWrite};
+use tracing::dispatcher::with_default;
 
 use super::{Api, Stamp, failure};
 use crate::codes;
 use crate::ecs::{Log, Operation};
-use crate::edits::{Authors, Done, Edit};
+use crate::edits::{Authors, Done, Edit, rows};
 use crate::layer::Stack;
 use crate::{Context, World, scene_files};
 
@@ -55,6 +56,13 @@ impl Api {
     ) -> Result<Applied, Failure> {
         let _zone = gg_core::zone!();
         let mut live = cx.world().clone();
+        // The edit makes the generated maps it needs first, and logs what that finds.
+        let quiet = tracing::Dispatch::none();
+        let make_maps = |world: &mut World, operations: &[Operation]| {
+            let maps = rows::maps_of(world, operations);
+            with_default(&quiet, || rows::make_maps(world, &maps));
+        };
+        make_maps(&mut live, &operations);
         let mut authors = Authors::default();
         let edit = Edit::Apply {
             author: author.to_owned(),
@@ -70,6 +78,7 @@ impl Api {
                 Ok(keeper) => {
                     let operations = log.undoable().expect("a nonempty edit").to_vec();
                     let mut authored = cx.kept_world(keeper).clone();
+                    make_maps(&mut authored, &operations);
                     Log::default().apply_all(&mut authored, operations).err()?
                 }
                 Err(error) => error,

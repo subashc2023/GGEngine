@@ -1136,7 +1136,7 @@ mod watch {
         };
         let held = cx
             .in_edited(|cx| {
-                let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
+                let edit = &mut |cx: &mut Context, edit| cx.keep_edit(edit);
                 tracing::dispatcher::with_default(&log, || {
                     apply_file(cx, edit, author, text, holds)
                 })
@@ -1165,7 +1165,7 @@ mod watch {
     ) -> Result<Done> {
         let author = cx.dev.kept[at].name().to_owned();
         let apply = |cx: &mut Context| {
-            let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
+            let edit = &mut |cx: &mut Context, edit| cx.keep_edit(edit);
             apply_file(cx, edit, &author, text, holds)
         };
         let Some(took) = shown else {

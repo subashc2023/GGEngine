@@ -158,12 +158,13 @@ impl Component for Sand {
 impl Writable for Sand {}
 
 /// What sand does beside the ECS: a scene saves a grid as its shapes make it without its cells
-/// ([`saved`]).
+/// ([`saved`]), and a grid shows its cells before a prefab changes its shapes ([`refits`]).
 static HOOKS: Hooks = Hooks {
     name: "sand",
     saved: Some(saved),
     tells_of: None,
     rebuild: None,
+    refits: Some(refits),
     cleared: None,
 };
 
@@ -951,6 +952,29 @@ pub fn fill(world: &mut World) {
 /// It allocates nothing while every grid shows what its size and shapes call for.
 pub fn show(world: &mut World) {
     each(world, Sand::unshown, Sand::show);
+}
+
+/// Like [`show`], for `entity`'s grid alone, if it has one.
+pub fn show_one(world: &mut World, entity: Entity) {
+    if world.get::<Sand>(entity).is_some_and(Sand::unshown) {
+        world.get_mut::<Sand>(entity).expect("found").show();
+    }
+}
+
+/// Like [`show`], for the grids that hold cells. It's for a world that neither ticks nor draws, such
+/// as the scene as edited while a copy plays: a grid that its shapes haven't made yet stays so.
+pub fn settle(world: &mut World) {
+    let stale = |sand: &Sand| !sand.cells.is_empty() && sand.unshown();
+    each(world, stale, Sand::show);
+}
+
+/// Shows `entity`'s grid before its prefab changes it ([`Hooks::refits`]). One not shown yet would
+/// lose the cells drawn on it to a shape that its prefab gains.
+fn refits(world: &mut World, entity: Entity, changed: &[ComponentId], _gone: &[ComponentId]) {
+    let sand = world.component::<Sand>();
+    if sand.is_some_and(|sand| changed.contains(&sand)) {
+        show_one(world, entity);
+    }
 }
 
 /// Has `make` write each grid that is `stale`.

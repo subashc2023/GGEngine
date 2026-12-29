@@ -9,7 +9,7 @@ use crate::cells::CellState;
 use crate::cells::tests::{id_of, look_at, scene as cells_scene, xs};
 use crate::dirs::tests::Scratch;
 use crate::ecs::Operation;
-use crate::edits::Edit;
+use crate::edits::{Authors, Edit};
 use crate::hot_reload::HotReload;
 use crate::layer::{Offered, Stack};
 use crate::net::{DELAY, Lockstep};
@@ -3130,6 +3130,158 @@ fn a_prefab_loaded_for_the_world_as_edited_alone_loads_in_the_copy_next() {
     check_holds(&cx, &scene);
     stack.stop(&mut cx);
     check_holds(&cx, &scene);
+}
+
+/// A scene file saved with a new instance of what a generator and a grid's shapes make adds the
+/// instance alone, in the copy and in the scene as edited. No edit holds what they made.
+#[test]
+fn a_saved_instance_of_a_generated_map_sets_none_of_its_tiles() {
+    let made = "(entities: {\"00000000000000a1\": (Transform: (), TileMap: (), \
+                TileGen: (width: 12, height: 8, surface: 3), Sand: (width: 4, height: 2, \
+                materials: [(name: \"air\"), (name: \"wood\", motion: Static)], shapes: \
+                [(material: \"wood\", form: Rect(x: 0, y: 1, width: 4, height: 1))]))})\n";
+    let scene = lamp_scene("b.prefab", "");
+    let (dir, path, mut cx, mut stack) = lamps("saved-generated-instance", &scene);
+    save(&dir.0.join("ground.prefab"), made, 0);
+    stack.play(&mut cx, 0);
+    let ground_text = "\"0000000000000030\": (PrefabRoot: (\"ground.prefab\"), Transform: ()),\n";
+    save(&path, &lamp_scene("b.prefab", ground_text), 2);
+    look_now(&mut cx, &mut stack);
+    let logged = |authors: &Authors, world: &World| {
+        let logs = authors.logs(world).flat_map(|(_, log)| log.edits());
+        let operations = logs.flat_map(|edit| edit.iter().map(ToString::to_string));
+        operations.collect::<Vec<_>>()
+    };
+    let adds = [
+        "create 0000000000000030",
+        "add `Transform` to 0000000000000030",
+    ];
+    assert_eq!(logged(&cx.scene.authors, cx.world()), adds);
+    let edited = cx.dev.edited.as_ref().expect("a copy plays");
+    assert_eq!(logged(&edited.authors, &edited.world), adds);
+
+    stack.stop(&mut cx);
+    let world = cx.world_mut();
+    crate::tile_gen::fill(world);
+    let ground = EntityId::new(0x30).and_then(|id| world.entity(id));
+    let ground = ground.expect("alive");
+    let generator = world.get::<crate::TileGen>(ground).expect("one");
+    let map = world.get::<crate::TileMap>(ground).expect("a map");
+    assert_eq!(map.tiles, generator.generate());
+
+    // Nor does the file put back as it was before a row that an undo has taken out since.
+    let row = Operation::Set {
+        entity: EntityId::new(0x30).expect("not zero"),
+        component: "TileMap".into(),
+        path: "tiles[1]".to_owned(),
+        value: Value::String("oooooooooooo".into()),
+    };
+    apply(&mut cx, &mut stack, "gg", vec![row]);
+    open_scene::save(&mut cx, None, false).expect("saved");
+    look_now(&mut cx, &mut stack);
+    client(&mut cx, &mut stack, step("gg", true));
+    save(&path, &lamp_scene("b.prefab", ground_text), 4);
+    look_now(&mut cx, &mut stack);
+    assert_eq!(logged(&cx.scene.authors, cx.world()), adds);
+}
+
+/// What a prefab's generator and shapes made stays in its instances once its file drops those, or
+/// an instance links another prefab. So it does in the scene as edited while a copy plays, which
+/// hadn't made it, and in an instance deleted before the change and put back after.
+#[test]
+fn what_a_prefab_made_in_play_outlasts_its_generator() {
+    let id = |n| EntityId::new(n).expect("not zero");
+    let ground = |generator: &str, shape: &str| {
+        format!(
+            "(entities: {{\"00000000000000a1\": (Transform: (), TileMap: (), {generator} \
+             Sand: (width: 4, height: 2, materials: [(name: \"air\"), \
+             (name: \"wood\", motion: Static)], shapes: [{shape}]))}})\n"
+        )
+    };
+    let sides = |seed: u32| {
+        format!(
+            "(entities: {{\"00000000000000a1\": (Transform: (), \
+             TileGen: (seed: {seed}, width: 12, height: 8, surface: 3))}})\n"
+        )
+    };
+    let generator = "TileGen: (width: 12, height: 8),";
+    let floor = "(material: \"wood\", form: Rect(x: 0, y: 1, width: 4, height: 1))";
+    let step_up = "(material: \"wood\", form: Rect(x: 0, y: 0, width: 2, height: 1))";
+    let instances = [
+        (0x20, "ground", ""),
+        (0x30, "ground", ""),
+        (0x40, "sides", "TileMap: ()"),
+        (0x50, "sides", "TileMap: ()"),
+    ];
+    let instances = instances.map(|(n, prefab, map)| {
+        format!("\"{n:016x}\": (PrefabRoot: (\"{prefab}.prefab\"), Transform: (), {map}),\n")
+    });
+    let (dir, path, _, _) = lamps("prefab-drops-generator", &lamp_scene("b.prefab", ""));
+    save(&dir.0.join("ground.prefab"), &ground(generator, floor), 0);
+    save(&dir.0.join("sides.prefab"), &sides(3), 0);
+    save(&path, &lamp_scene("b.prefab", &instances.concat()), 0);
+    let (mut cx, mut stack) = (started(&dir.0), Stack::default());
+    look_now(&mut cx, &mut stack);
+    stack.play(&mut cx, 0);
+    let frame = |world: &mut World| {
+        crate::tile_gen::fill(world);
+        crate::sand::show(world);
+    };
+    let reload = |cx: &mut Context, name: &str, text: String| {
+        let prefab = cx.world().assets().prefab(name).expect("loaded");
+        cx.reload_prefab(prefab, &dir.0.join(name), text, false);
+        frame(cx.world_mut());
+    };
+    // An instance's tiles and cells.
+    let of = |world: &World, n| {
+        let entity = world.entity(id(n)).expect("alive");
+        let map = world.get::<crate::TileMap>(entity).expect("a map");
+        let sand = world.get::<crate::Sand>(entity);
+        let cells = sand.map(|sand| [0, 1].map(|y| sand.cells.material(0, y)));
+        (map.tiles.clone(), cells)
+    };
+    let made = |cx: &Context| [0x20, 0x30, 0x40].map(|n| of(cx.world(), n));
+    reload(&mut cx, "ground.prefab", ground(generator, step_up));
+    let shown = made(&cx);
+    assert!(shown.iter().all(|(tiles, _)| tiles.len() == 8));
+
+    let delete = Operation::Delete { entity: id(0x30) };
+    apply(&mut cx, &mut stack, "gg", vec![delete]);
+    reload(&mut cx, "ground.prefab", ground("", ""));
+    client(&mut cx, &mut stack, step("gg", true));
+    let lamp = cx.world().entity(id(0x10)).expect("alive");
+    let set = |n, component: &'static str, path: &str, value| Operation::Set {
+        entity: id(n),
+        component: component.into(),
+        path: path.to_owned(),
+        value,
+    };
+    let link = cx.world().get_field(lamp, "PrefabRoot", "");
+    let link = set(0x40, "PrefabRoot", "", link.expect("linked"));
+    apply(&mut cx, &mut stack, "gg", vec![link]);
+    assert_eq!(made(&cx), shown);
+
+    // What a save in play writes loads as shown. Its drawn map notes the seed that its prefab's
+    // file gave since, so no load warns of it.
+    let row = Value::String("oooooooooooo".into());
+    let row = set(0x50, "TileMap", "tiles[1]", row);
+    apply(&mut cx, &mut stack, "gg", vec![row]);
+    reload(&mut cx, "sides.prefab", sides(4));
+    let edited = held(&cx);
+    let roots = [0x20, 0x50].map(|n| edited.entity(id(n)).expect("alive"));
+    let text = edited.save_scene(&roots).expect("saved");
+    let mut loaded = edited.emptied();
+    let logged = crate::testing::logged();
+    loaded.load_scene(&text).expect("loads");
+    frame(&mut loaded);
+    assert_eq!(logged.codes.try_iter().collect::<Vec<_>>(), [""; 0]);
+    for n in [0x20, 0x50] {
+        assert_eq!(of(&loaded, n), of(cx.world(), n));
+    }
+
+    stack.stop(&mut cx);
+    frame(cx.world_mut());
+    assert_eq!(made(&cx), shown);
 }
 
 /// Files saved with an asset that the database doesn't know yet, as a pull brings them, apply once

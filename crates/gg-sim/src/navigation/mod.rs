@@ -317,6 +317,7 @@ static HOOKS: Hooks = Hooks {
     saved: None,
     tells_of: None,
     rebuild: Some(rebuild_loaded),
+    refits: None,
     cleared: None,
 };
 

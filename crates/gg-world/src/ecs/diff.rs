@@ -4,6 +4,8 @@
 //! - A world written a field a line, so two machines' dumps diff to the field where they part.
 
 #[cfg(feature = "dev")]
+use std::cell::LazyCell;
+#[cfg(feature = "dev")]
 use std::collections::{HashMap, HashSet};
 
 #[cfg(feature = "dev")]
@@ -123,7 +125,8 @@ impl World {
     ///
     /// What the world holds already (a game's own change) is left out. So is an entity the file
     /// held that the world has since deleted, which [`scene_left_out`](Self::scene_left_out)
-    /// lists. The world keeps what the file doesn't change.
+    /// lists. The world keeps what the file doesn't change. What the world made of its own data,
+    /// such as a generated map's tiles, counts as a scene saves it: as not made.
     ///
     /// New entities come first, alone, as [`SceneEdit::Creates`], so the rest may hold them once
     /// made. The caller applies them and asks again until it gets the rest, as
@@ -402,9 +405,9 @@ impl World {
             };
             let b = after.entity(id).expect("alive");
             // What the file held of the entity; without `old`, the world's.
-            let (held, a) = match old {
-                Some(_) if !relinked.contains(&id) => (&before, before.entity(id)),
-                _ => (self, Some(entity)),
+            let (held, a, ours) = match old {
+                Some(_) if !relinked.contains(&id) => (&before, before.entity(id), false),
+                _ => (self, Some(entity), true),
             };
             let mut names: Vec<&str> = components(&after, b).collect();
             if old.is_some() {
@@ -419,6 +422,11 @@ impl World {
                 let whole = cut_whole(id, name);
                 let was = a.filter(|_| !whole);
                 let was = was.and_then(|a| held.get_field(a, name, "").ok());
+                let saved = |value| match self.component_named(name) {
+                    Some(component) => self.saved_value(entity, component, value),
+                    None => value,
+                };
+                let was = if ours { was.map(saved) } else { was };
                 let is = after.get_field(b, name, "").ok();
                 let now = self.get_field(entity, name, "").ok();
                 let component = || reflect::Ident::from(name.to_owned());
@@ -449,7 +457,10 @@ impl World {
                             value: rehome(&is, &after, self),
                         });
                     }
-                    (None, Some(is), Some(now)) if !same(&now, self, &is, &after) => {
+                    (None, Some(is), Some(now))
+                        if !same(&now, self, &is, &after)
+                            && !same(&saved(now.clone()), self, &is, &after) =>
+                    {
                         operations.push(Operation::Set {
                             entity: id,
                             component: component(),
@@ -473,9 +484,17 @@ impl World {
                             lost.retain(|(path, _)| changed.iter().all(|(at, _)| at != path));
                             changed.append(&mut lost);
                         }
+                        // What the world made is as a scene saves it, which leaves out whole fields.
+                        let saved = LazyCell::new(|| match saved(now.clone()) {
+                            Value::Struct(fields) => fields,
+                            _ => Vec::new(),
+                        });
                         for (path, value) in changed {
+                            let holds = |held: &Value| same(held, self, &value, &after);
                             let now = self.get_field(entity, name, &path).ok();
-                            if now.is_some_and(|now| same(&now, self, &value, &after)) {
+                            if now.is_some_and(|now| holds(&now))
+                                || (saved.iter()).any(|(field, it)| **field == *path && holds(it))
+                            {
                                 continue;
                             }
                             operations.push(Operation::Set {

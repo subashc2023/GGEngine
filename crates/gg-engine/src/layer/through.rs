@@ -25,7 +25,7 @@ use crate::ecs::{Log, Operation};
 use crate::edits::Authors;
 #[cfg(doc)]
 use crate::edits::rows::redrawn;
-use crate::edits::rows::{redraw, same_field, sets_rows};
+use crate::edits::rows::{make_maps, maps_of, redraw, same_field, sets_rows};
 use crate::edits::{Done, Edit};
 use crate::reflect::Value;
 use crate::scene_files;
@@ -302,7 +302,8 @@ impl Through {
                 // The copy's frames and ticks made its generated maps. That world has neither, and
                 // a tile drawn on a map it hasn't made would stand for the whole.
                 if self.rows.iter().any(Option::is_some) {
-                    crate::tile_gen::fill(cx.kept_world_mut(keeper));
+                    let maps = maps_of(cx.kept_world(keeper), &operations);
+                    cx.in_keeper(keeper, |cx| make_maps(&mut cx.world, &maps));
                 }
                 for (operation, rows) in operations.iter_mut().zip(self.rows) {
                     if let Some(from) = rows {
@@ -359,7 +360,7 @@ impl Through {
             }
         }
         let author = edit.author().to_owned();
-        let applied = |cx: &mut Context, edit| cx.apply_edit(edit);
+        let applied = |cx: &mut Context, edit| cx.keep_edit(edit);
         let refused = cx.in_keeper(keeper, |cx| {
             let before = cx.world().author_steps();
             let done = scene_files::edit_open(cx, edit, applied);
@@ -454,8 +455,10 @@ fn drop_refused(cx: &mut Context, keeper: Keeper, author: String, undo: bool, fo
         let mut world = cx.world().clone();
         let (from, to) = (cx.world().serial(), world.serial());
         let mut authors = cx.scene.authors.copied(from, to);
+        let maps = authors.maps_of(&world, &step);
+        make_maps(&mut world, &maps);
         if authors.edit(&mut world, step.clone()).is_err() {
-            let refused = cx.apply_edit(step);
+            let refused = cx.keep_edit(step);
             debug_assert!(refused.is_err(), "refused in a copy: {refused:?}");
         }
     });
@@ -769,6 +772,125 @@ mod tests {
             crate::tile_gen::fill(&mut cx.world);
             assert_eq!(tiles_of(cx.world(), id), rows, "{seeded}");
         }
+    }
+
+    /// An edit in play makes a generated map or sand grid of the scene as edited only where it needs
+    /// its tiles or cells, and no other. What that scene then holds is what shows in the copy.
+    #[test]
+    fn an_edit_in_play_makes_only_the_maps_it_needs() {
+        let mut stack = Stack::default();
+        let (mut cx, drawn) = generated();
+        let [bare, copied, left] = [1, 2, 3].map(|seed| {
+            let generator = crate::TileGen {
+                seed,
+                width: 6,
+                height: 4,
+                surface: 1,
+                ..crate::TileGen::default()
+            };
+            let map = (Transform::IDENTITY, TileMap::default(), generator);
+            let map = cx.world_mut().spawn(map);
+            cx.world().id(map).expect("alive")
+        });
+        let wood = crate::SandMaterial {
+            name: "wood".into(),
+            motion: crate::SandMotion::Static,
+            ..crate::SandMaterial::default()
+        };
+        let floor = crate::SandShape {
+            material: "wood".into(),
+            form: crate::SandForm::Rect {
+                x: 0,
+                y: 1,
+                width: 4,
+                height: 1,
+            },
+            ..crate::SandShape::default()
+        };
+        let grid = cx.world_mut().spawn(crate::Sand {
+            width: 4,
+            height: 2,
+            materials: vec![crate::SandMaterial::default(), wood],
+            shapes: vec![floor],
+            ..crate::Sand::default()
+        });
+        let grid = cx.world().id(grid).expect("alive");
+        let cells = |world: &World| {
+            let sand = world
+                .entity(grid)
+                .and_then(|it| world.get::<crate::Sand>(it));
+            let cells = &sand.expect("a grid").cells;
+            [0, 1].map(|y| cells.material(0, y))
+        };
+        stack.attach(&mut cx).expect("attached");
+        stack.play(&mut cx, 0);
+        crate::tile_gen::fill(&mut cx.world);
+        let copy = EntityId::new(7).expect("an ID");
+        let maps = [drawn, bare, copied, left, copy];
+        let mut edit = |cx: &mut Context, edit| {
+            offer_now(&mut stack, cx, edit, false).expect("applied");
+            assert!(stack.take_not_kept().is_none());
+            let world = &cx.dev.edited.as_ref().expect("held").world;
+            let made = |id: &EntityId| {
+                let map = world.entity(*id).and_then(|it| world.get::<TileMap>(it));
+                map.is_some_and(|map| !map.tiles.is_empty())
+            };
+            maps.into_iter().filter(made).collect::<Vec<_>>()
+        };
+        let seed = |id, seed| setting(id, "TileGen", "seed", Value::UInt(seed));
+        let row = |id| setting(id, "TileMap", "tiles[1]", Value::String("oooooo".into()));
+        let remove = |component: &'static str| Operation::Remove {
+            entity: bare,
+            component: component.into(),
+        };
+        let columns = setting(left, "TileMap", "columns", Value::UInt(9));
+        for set in [set_x(left, 1.0), seed(left, 9), columns] {
+            assert_eq!(edit(&mut cx, apply("a", set)), []);
+        }
+        assert_eq!(edit(&mut cx, undo(false)), []);
+        assert_eq!(edit(&mut cx, apply("a", row(drawn))), [drawn]);
+        // A map given back once its generator has gone.
+        assert_eq!(edit(&mut cx, apply("a", remove("TileMap"))), [drawn]);
+        assert_eq!(edit(&mut cx, apply("b", remove("TileGen"))), [drawn]);
+        assert_eq!(edit(&mut cx, undo(false)), [drawn, bare]);
+        // A row of a map that the same edit copies.
+        let duplicate = Operation::Duplicate {
+            entity: copied,
+            copies: vec![copy],
+        };
+        let both = |operations| Edit::Apply {
+            author: "a".into(),
+            operations,
+        };
+        edit(&mut cx, both(vec![duplicate, row(copy)]));
+        // A seed that a drawn map has had, and its tiles haven't.
+        edit(&mut cx, both(vec![row(copied), seed(copied, 9)]));
+        edit(&mut cx, undo(false));
+        edit(&mut cx, apply("a", seed(copied, 9)));
+        // A drawn map notes another seed, so what a save in play writes warns at no load.
+        edit(&mut cx, apply("a", seed(drawn, 9)));
+        let edited = &cx.dev.edited.as_ref().expect("held").world;
+        let root = edited.entity(drawn).expect("alive");
+        let text = edited.save_scene(&[root]).expect("saved");
+        let logged = crate::testing::logged();
+        let mut loaded = edited.emptied();
+        loaded.load_scene(&text).expect("loaded");
+        crate::tile_gen::fill(&mut loaded);
+        assert_eq!(logged.codes.try_iter().collect::<Vec<_>>(), [""; 0]);
+        assert_eq!(tiles_of(&loaded, drawn), tiles_of(cx.world(), drawn));
+        // No edit needed the grid's cells until its shapes go, which leave what they painted.
+        assert_eq!(cells(edited), [None; 2]);
+        let none = setting(grid, "Sand", "shapes", Value::List(Vec::new()));
+        edit(&mut cx, apply("a", none));
+        assert_eq!(cells(cx.world()), [Some(0), Some(1)]);
+
+        let shown = maps.map(|id| tiles_of(cx.world(), id));
+        assert_eq!(shown[4][1], "oooooo");
+        stack.stop(&mut cx);
+        crate::tile_gen::fill(&mut cx.world);
+        crate::sand::show(&mut cx.world);
+        assert_eq!(maps.map(|id| tiles_of(cx.world(), id)), shown);
+        assert_eq!(cells(cx.world()), [Some(0), Some(1)]);
     }
 
     /// Edits of a generated map between two ticks leave it alike whether a frame drew between them,

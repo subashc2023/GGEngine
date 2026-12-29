@@ -17,6 +17,8 @@ use crate::World;
 use crate::assets;
 use crate::audio::{Music, Sound};
 use crate::codes;
+#[cfg(feature = "dev")]
+use crate::edits::rows::settle_maps;
 use crate::font::{self, Font};
 use crate::hot_reload::{Asset as HotAsset, HotReload, ReadTexture, Reloaded, Source};
 use crate::image::Image;
@@ -477,15 +479,6 @@ impl Context {
             )]
             let _ = self.load_scene_assets(text);
         }
-        // Each grid takes up its cells first, as before an edit. One that no frame has shown yet
-        // would lose those drawn on it to a shape that its prefab gains.
-        crate::sand::show(&mut self.world);
-        if let Some(edited) = &mut self.dev.edited {
-            crate::sand::show(&mut edited.world);
-        }
-        for kept in &mut self.dev.kept {
-            crate::sand::show(&mut kept.world);
-        }
         // Find each world's refits before any takes them.
         let refits = self.world.refits_all(texts)?;
         let edited_refits = self.dev.edited.as_ref();
@@ -500,9 +493,11 @@ impl Context {
         self.world.refit_prefab(refits);
         if let (Some(edited), Some(refits)) = (&mut self.dev.edited, edited_refits) {
             edited.world.refit_prefab(refits);
+            settle_maps(&mut edited.world);
         }
         for (kept, refits) in self.dev.kept.iter_mut().zip(kept_refits) {
             kept.world.refit_prefab(refits);
+            settle_maps(&mut kept.world);
         }
         // What the scenes hold may differ from their files now, and a file may name what's gone.
         self.scene.scenes.changed_under();

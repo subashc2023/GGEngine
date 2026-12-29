@@ -9083,12 +9083,36 @@ fn a_revision_guards_both_worlds_and_a_preview_leaves_no_edit() {
         .world_mut()
         .spawn((Transform::IDENTITY, Name("Hero".into())));
     let id = cx.world().id(entity).expect("alive").to_string();
+    let generator = crate::TileGen {
+        width: 12,
+        height: 8,
+        ..crate::TileGen::default()
+    };
+    let map = (crate::TileMap::default(), generator);
+    let map = cx.world_mut().spawn(map);
+    let map = cx.world().id(map).expect("alive").to_string();
     let mut stack = Stack::default();
     stack.play(&mut cx, 0);
+    // The copy's first frame makes its map, and none makes that of the scene as edited.
+    crate::tile_gen::fill(cx.world_mut());
     let mut stepper = Stepper::default();
     stepper.pause();
     let client = move |mut editor: Client| {
         let mut agent = Client::connect(&other, "second", DEADLINE).expect("another editor");
+        let mut row = json!({"preview":true, "operations":[
+            {"set":{"id":map, "component":"TileMap.tiles[1]", "value":"oooo"}}
+        ]});
+        let preview: Applied = agent.call_as("apply", &row).expect("preview");
+        assert!(preview.not_kept.is_none(), "{:?}", preview.not_kept);
+        let planned = preview.change.expect("plan");
+        assert_eq!(planned.target, gg_api::EditTarget::Both);
+        let at = json!({"id":row["operations"][0]["set"]["id"], "component":"TileMap.tiles[1]"});
+        let shown: Value = agent.call_as("get", &at).expect("the row");
+        let explained: gg_api::Explanation = agent.call_as("explain", &at).expect("explained");
+        assert_eq!(explained.authored.as_ref(), Some(&shown));
+        row["expect"] = json!({"value":shown});
+        let guarded: Applied = agent.call_as("apply", &row).expect("a guarded preview");
+        assert!(guarded.not_kept.is_none(), "{:?}", guarded.not_kept);
         let field = json!({"id":id, "component":"Transform.translation.x"});
         let read = |client: &mut Client| {
             let mut request = field.clone();
@@ -9140,6 +9164,9 @@ fn a_revision_guards_both_worlds_and_a_preview_leaves_no_edit() {
         assert!(current.observation.authored > initial.observation.authored);
         let x: f64 = agent.call_as("get", &field).expect("a legacy scalar");
         assert_eq!(x, 5.0);
+        row["preview"] = json!(false);
+        let applied: Applied = agent.call_as("apply", &row).expect("commit");
+        assert!(applied.not_kept.is_none(), "as its preview said");
         let stopped: Status = agent.call_as("stop", ()).expect("stopped");
         let stopped = stopped.observation.expect("context");
         assert_eq!(

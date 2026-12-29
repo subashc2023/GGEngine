@@ -1,5 +1,6 @@
 //! Clients' edits: their operations, read by the world's types, and their answers.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -15,7 +16,7 @@ use crate::api::json;
 use crate::assets::Asset;
 use crate::codes;
 use crate::ecs::Operation;
-use crate::edits::Done;
+use crate::edits::{Done, rows};
 use crate::layer::{Offered, Stack};
 use crate::reflect::{self, Ident};
 use crate::{Context, Entity, EntityId, Font, Model, Prefab, Texture, World};
@@ -258,8 +259,16 @@ pub(super) fn check_expected(
     if cx.dev.edited.is_some() {
         if !asked.play {
             let keeper = cx.keeper().map_err(|error| stale(format!("{error:#}")))?;
+            // A preview leaves that scene's map unmade, as it is. The edit makes it next anyway.
+            if !asked.preview && rows::needs_map(cx.kept_world(keeper), component, Some(path)) {
+                cx.in_keeper(keeper, |cx| rows::make_maps(cx.world_mut(), &[target]));
+            }
+            let world = match asked.preview {
+                true => cx.kept_made(keeper, target, component, path),
+                false => Cow::Borrowed(cx.kept_world(keeper)),
+            };
             let value = expect.authored.as_ref().unwrap_or(&expect.value);
-            check(cx.kept_world(keeper), "the scene as edited", value)?;
+            check(&world, "the scene as edited", value)?;
         }
     } else if asked.play || expect.authored.is_some() {
         return Err(stale("this edit requires a playing copy".to_owned()));

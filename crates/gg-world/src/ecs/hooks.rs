@@ -1,6 +1,7 @@
 //! What the simulation's modules add to the ECS, which their types bring as they register:
 //!
-//! - [`Hooks`], what a module does as a world saves a scene, loads another run's world or clears;
+//! - [`Hooks`], what a module does as a world saves a scene, loads another run's world, refits a
+//!   prefab's instance or clears;
 //! - [`Spawns`], what a component spawns, which the world's measure counts by its prefab;
 //! - [`ReadOnly`], why the engine keeps a component type's values.
 //!
@@ -15,7 +16,7 @@ use crate::Prefab;
 use crate::reflect::Value;
 
 /// What a module of the simulation does beside the ECS as a world saves a scene, loads another
-/// run's world, or clears.
+/// run's world, refits a prefab's instance, or clears.
 ///
 /// - Its component types bring it as they register ([`Component::hooks`]), and so do its saved
 ///   resources ([`Saved::hooks`]). A world's copies and the worlds it loads keep it.
@@ -45,6 +46,11 @@ pub struct Hooks {
     /// Fails with `snapshot.too_large` past the load's budget, and the load fails.
     #[doc(hidden)]
     pub rebuild: Option<Rebuild>,
+    /// Makes what the module's types make of an entity's components, before the entity's prefab,
+    /// whose file changed, sets or takes away what it's made of. A world that neither ticks nor
+    /// draws, such as the scene as edited while a copy plays, may not have made it yet.
+    #[doc(hidden)]
+    pub refits: Option<Refitted>,
     /// Forgets what the module keeps of the world's entities beside them, as a clear despawns them
     /// all ([`World::clear`]).
     #[doc(hidden)]
@@ -57,6 +63,9 @@ pub(crate) type SavedForm = fn(&World, Entity, ComponentId, Value) -> Value;
 /// [`Hooks::tells_of`]: a world, a component's type and its field, and the type and field it tells
 /// of, if any.
 pub(crate) type TellsOf = fn(&World, ComponentId, &str) -> Option<(ComponentId, &'static str)>;
+
+/// [`Hooks::refits`]: a world, an entity, and the types of its components that change and that go.
+pub(crate) type Refitted = fn(&mut World, Entity, &[ComponentId], &[ComponentId]);
 
 /// [`Hooks::rebuild`]: the world loaded, the load's budget, and the world it replaces.
 pub type Rebuild = fn(&mut World, &Budget, Option<&World>) -> Result<()>;
@@ -158,6 +167,22 @@ impl World {
             }
         }
         Ok(())
+    }
+
+    /// Runs each hook's [`refits`](Hooks::refits), in the hooks' order, before `entity`'s components
+    /// of the types `changed` and `gone` do so with its prefab.
+    #[cfg(feature = "dev")]
+    pub(super) fn make_before_refit(
+        &mut self,
+        entity: Entity,
+        changed: &[ComponentId],
+        gone: &[ComponentId],
+    ) {
+        for at in 0..self.components.hooks().len() {
+            if let Some(refits) = self.components.hooks()[at].refits {
+                refits(self, entity, changed, gone);
+            }
+        }
     }
 
     /// Runs each hook's [`cleared`](Hooks::cleared), in the hooks' order, as a clear despawns

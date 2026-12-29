@@ -1028,6 +1028,12 @@ impl World {
             let Some(entity) = self.entity(new.ids[part]) else {
                 continue;
             };
+            let types = |go: bool| {
+                let goes = |action: &RefitAction| matches!(action, RefitAction::Remove);
+                let types = actions.iter().filter(|(_, action)| goes(action) == go);
+                types.map(|&(component, _)| component).collect::<Vec<_>>()
+            };
+            self.make_before_refit(entity, &types(false), &types(true));
             let model = self.get::<ModelRoot>(entity).copied();
             for (component, action) in actions {
                 let given = || new.column_with(&new_handles, part, component);

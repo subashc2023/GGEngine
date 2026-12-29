@@ -6,6 +6,8 @@
 //! ([`Through`](super::through::Through)). It never ticks. `stop` leaves it, a scene save writes
 //! it, a scene change of the copy puts it in as edited, and opening the scene ends it.
 
+use std::borrow::Cow;
+
 use tracing::{Dispatch, dispatcher};
 
 use gg_core::{Error, Result};
@@ -13,7 +15,7 @@ use gg_core::{Error, Result};
 use super::Context;
 use crate::codes;
 use crate::ecs::Opaque;
-use crate::edits::Authors;
+use crate::edits::{Authors, rows};
 use crate::scene_files::{self, Open, OpenTracker, SceneFile};
 use crate::snapshot::SavedWorld;
 use crate::{EntityId, World};
@@ -198,12 +200,22 @@ impl Context {
         }
     }
 
-    /// Like [`kept_world`](Self::kept_world), to change it.
-    pub(crate) fn kept_world_mut(&mut self, keeper: Keeper) -> &mut World {
-        match keeper {
-            Keeper::Edited => &mut self.dev.edited.as_mut().expect("a copy plays").world,
-            Keeper::Kept(at) => &mut self.dev.kept[at].world,
+    /// Like [`kept_world`](Self::kept_world), as an edit of the field at `path` of `entity`'s
+    /// `component` finds it: a copy with the entity's map made, if the edit makes it first
+    /// ([`rows::needs_map`]).
+    pub(crate) fn kept_made(
+        &self,
+        keeper: Keeper,
+        entity: EntityId,
+        component: &str,
+        path: &str,
+    ) -> Cow<'_, World> {
+        let mut world = Cow::Borrowed(self.kept_world(keeper));
+        if rows::needs_map(&world, component, Some(path)) {
+            let quiet = Dispatch::none();
+            dispatcher::with_default(&quiet, || rows::make_maps(world.to_mut(), &[entity]));
         }
+        world
     }
 
     /// The path of the scene that keeps edits of the playing copy, where it isn't the open scene.
