@@ -3357,9 +3357,24 @@ fn runs_alone_host_and_join_by_the_code(rollback: bool) {
     assert_eq!(joiner.next, next + 1);
     until_phase(&mut host, |phase| phase == Some(SessionPhase::Waiting));
     joiner.cx.join(&code).expect("the code");
+    joiner.turn();
+    // A scene file's save waits for the host's world again, whose files then replace its own.
+    #[cfg(feature = "dev")]
+    let saves = |peer: &mut Peer| {
+        crate::scene_files::sync_watch(&mut peer.cx, &mut peer.stack);
+        peer.cx.scene.scenes.dev.reloaded.len()
+    };
+    #[cfg(feature = "dev")]
+    {
+        let save = ("scenes/main.ron".to_owned(), Ok("(entities: {})".into()));
+        joiner.cx.scene.scenes.dev.reloaded.push(save);
+        assert_eq!(saves(&mut joiner), 1);
+    }
     until(&mut host, &mut joiner, |_, joiner| {
         joiner.phase() == Some(SessionPhase::Playing)
     });
+    #[cfg(feature = "dev")]
+    assert_eq!(saves(&mut joiner), 0);
     host.cx.leave();
     host.turn();
     assert!(host.phase().is_none() && !host.cx.networked());

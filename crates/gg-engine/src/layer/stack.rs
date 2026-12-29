@@ -73,6 +73,9 @@ pub(crate) struct Stack {
     /// restart in place's context takes it too ([`tell_session`](Self::tell_session)). A
     /// snapshot's `took` line carries it to a run restored from the snapshot.
     took_world: bool,
+    /// Whether the world of the session's own host or server has come.
+    #[cfg(feature = "dev")]
+    world_came: bool,
     /// A lockstep peer's restart in place due before the next tick. The tick waits for it
     /// ([`take_due_restart`](Self::take_due_restart)).
     #[cfg(feature = "dev")]
@@ -497,6 +500,10 @@ impl Stack {
                 let player = session.player();
                 info!(player, "Started the session the game asked for");
                 self.ticking.net = Some(*session);
+                #[cfg(feature = "dev")]
+                {
+                    self.world_came = false;
+                }
             }
             Asked::Leave => {
                 if let Some(net) = self.ticking.net.take() {
@@ -711,6 +718,10 @@ impl Stack {
                     // joiner's host's scripts, which play on once the player leaves.
                     self.took_world = true;
                     cx.session.took_world = true;
+                    #[cfg(feature = "dev")]
+                    {
+                        self.world_came = true;
+                    }
                     // Its textures go by the host's names, even if this run's disk holds ID files.
                     #[cfg(feature = "dev")]
                     cx.name_as(
@@ -829,6 +840,13 @@ impl Stack {
     #[cfg(feature = "dev")]
     pub(crate) fn watches_files(&self) -> bool {
         !self.joins()
+    }
+
+    /// Whether the world of the host or server that the run follows has come, so that run's files
+    /// stand for its own.
+    #[cfg(feature = "dev")]
+    pub(crate) fn world_came(&self) -> bool {
+        self.world_came
     }
 
     /// Whether the run joins a lockstep session or connects to a server.

@@ -2798,6 +2798,95 @@ fn files_refused_for_a_prefab_they_link_apply_once_its_file_is_fixed() {
     }
 }
 
+/// A scene's save stands as it's read with the fix of a prefab that the save before was refused
+/// for.
+///
+/// The refused text applies where the file still holds it, though the watch read that again.
+#[test]
+fn a_scene_s_last_save_applies_as_the_prefab_it_links_is_fixed() {
+    let lamp = prefab(&[(0xa1, None), (0xb2, Some(0xa1))]);
+    let refused = lamp_scene("c.prefab", "");
+    let newer = lamp_scene("c.prefab", "\"0000000000000030\": (Transform: ()),\n");
+    for (name, last) in [("prefab-newer", &newer), ("prefab-again", &refused)] {
+        let (dir, path, mut cx, mut stack) = lamps(name, &lamp_scene("b.prefab", ""));
+        let file = dir.0.join("c.prefab");
+        save(&file, &lamp.replace("Transform", "Lantern"), 0);
+        save(&path, &refused, 2);
+        look_now(&mut cx, &mut stack);
+        assert!(cx.dev.reload.as_ref().expect("a refusal").error.is_some());
+
+        // One look reads both files, the scene's first.
+        let read = ("scenes/main.ron".to_owned(), Ok(last.as_str().into()));
+        cx.scene.scenes.dev.reloaded.push(read);
+        let c = cx.world().assets().prefab("c.prefab").expect("loaded");
+        cx.reload_prefab(c, &file, lamp.clone(), false);
+        sync_watch(&mut cx, &mut stack);
+        assert_eq!(cx.dev.reload.as_ref().expect("applied").error, None);
+        check_holds(&cx, last);
+        assert_eq!(&*cx.scene.scenes.files[0].text, last);
+    }
+}
+
+/// A scene's file saved with assets not loaded yet and a component to come applies once that is
+/// registered.
+///
+/// While a model it names isn't there or doesn't load, no other change tries the text again. It
+/// applies once the model's file does load.
+#[test]
+fn a_file_naming_a_component_to_come_and_assets_applies_once_all_load() {
+    #[derive(Clone, Debug, Default, crate::Component)]
+    struct Lantern;
+    #[derive(Clone, Debug, Default, crate::Component)]
+    struct Another;
+
+    let model = crate::gltf::tests::model();
+    let more = "\"0000000000000030\": (Lantern: (), ModelRoot: (\"gg:cube\"), Transform: ()),\n\
+                \"0000000000000031\": (Sprite: (texture: Some(\"m.glb#0\"))),\n";
+    let scene = lamp_scene("c.prefab", more);
+    for (name, file) in [
+        ("component-to-come", Some(&model[..])),
+        ("component-model-cut", Some(&model[..model.len() / 2])),
+        ("component-no-model", None),
+    ] {
+        let (dir, path, mut cx, mut stack) = lamps(name, &lamp_scene("b.prefab", ""));
+        let frame = |cx: &mut Context, stack: &mut Stack| {
+            cx.take_reloaded(false);
+            sync_watch(cx, stack);
+            cx.dev
+                .reload
+                .as_ref()
+                .is_some_and(|reload| reload.error.is_some())
+        };
+        frame(&mut cx, &mut stack);
+        let lamp = prefab(&[(0xa1, None), (0xb2, Some(0xa1))]);
+        save(&dir.0.join("c.prefab"), &lamp, 0);
+        if let Some(bytes) = file {
+            fs::write(dir.0.join("m.glb"), bytes).expect("written");
+        }
+        cx.scan_assets(true);
+        save(&path, &scene, 2);
+        look_now(&mut cx, &mut stack);
+        assert!(frame(&mut cx, &mut stack), "{name}");
+
+        cx.world_mut().register::<Lantern>().expect("registered");
+        let refused = frame(&mut cx, &mut stack);
+        assert_eq!(refused, file != Some(&model[..]), "{name}");
+        let tried = cx.dev.counts.reloads;
+        cx.world_mut().register::<Another>().expect("registered");
+        frame(&mut cx, &mut stack);
+        assert_eq!(cx.dev.counts.reloads, tried, "{name}");
+
+        fs::write(dir.0.join("m.glb"), &model).expect("written");
+        cx.scan_assets(true);
+        let start = std::time::Instant::now();
+        while frame(&mut cx, &mut stack) {
+            assert!(start.elapsed() < Duration::from_secs(10), "{name}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        check_holds(&cx, &scene);
+    }
+}
+
 /// A prefab without an instance keeps the text that loads as its file is saved with one that
 /// doesn't, and takes that once the component it names is registered.
 #[test]

@@ -126,8 +126,8 @@ impl Context {
                     }
                     (Err(error), _) => {
                         #[cfg(feature = "dev")]
-                        if let (Some(path), Some(root)) = (&path, &self.project.root) {
-                            self.dev.unread.failed(name, root.join(&**path));
+                        if let Some(file) = self.file_named(name) {
+                            self.dev.unread.failed(name, file);
                         }
                         failed.push((name, error));
                     }
@@ -513,6 +513,34 @@ impl Context {
             return Err(Error::new(codes::ASSET_OUTSIDE_ROOT, message).with_about(about));
         }
         Ok(name.into())
+    }
+
+    /// The file that text's asset name `name` leads to, its model's for a model's image.
+    ///
+    /// `None` where [`asset_path`](Self::asset_path) fails. It may not be there, as for a shape's.
+    #[cfg(feature = "dev")]
+    fn file_named(&self, name: &str) -> Option<PathBuf> {
+        let image = |image: &str| !image.is_empty() && image.bytes().all(|b| b.is_ascii_digit());
+        let file = match name.rsplit_once('#') {
+            Some((model, at)) if image(at) => model,
+            _ => name,
+        };
+        let path = self.asset_path(file, "asset", false).ok()?;
+        Some(self.project.root.as_deref()?.join(&*path))
+    }
+
+    /// Whether the unloaded asset that text names `name` may load.
+    ///
+    /// That's a shape, or one whose file is there and didn't fail to load as it is.
+    #[cfg(feature = "dev")]
+    pub(crate) fn may_load(&self, name: &str) -> bool {
+        match Shape::named(name) {
+            Some(shape) => shape.is_ok(),
+            None => {
+                let file = self.file_named(name);
+                file.is_some_and(|file| file.exists()) && !self.dev.unread.holds(name)
+            }
+        }
     }
 
     /// The path, from the project's directory, of the file that the fetch list gives asset ID `id`.

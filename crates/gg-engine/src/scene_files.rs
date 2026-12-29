@@ -647,6 +647,7 @@ mod watch {
     use gg_core::{Error, Result};
 
     use super::{SceneFile, SceneFiles};
+    use crate::assets::Asset;
     use crate::cells::WorldCellsInternal;
     use crate::codes;
     use crate::ecs::SceneEdit;
@@ -693,27 +694,41 @@ mod watch {
         /// A pull brings files with the assets they name, and the watch may read them before a scan
         /// finds the assets. No later look offers a text again.
         pub(crate) fn offer_refused_again(&mut self, came: impl Fn(&str) -> bool) {
-            self.offer_again(|world, text| {
-                let names = world.scene_assets(text);
+            self.offer_again(|cx, text| {
+                let names = cx.world().scene_assets(text);
                 names.is_ok_and(|names| names.iter().any(|asset| came(asset.name())))
             });
         }
 
-        /// Like [`offer_refused_again`](Self::offer_refused_again), for each text refused that
-        /// loads now, as once a prefab it links or a component type it names changed.
+        /// Like [`offer_refused_again`](Self::offer_refused_again), for each text refused that may
+        /// load now, as once a prefab it links or a component type it names changed.
+        ///
+        /// It may lack only assets that its load then loads: a text refused for its components
+        /// loaded none.
         pub(crate) fn offer_loadable_again(&mut self) {
-            self.offer_again(|world, text| world.scene_loads(text).is_ok());
+            self.offer_again(|cx, text| {
+                let world = cx.world();
+                let may_load = |lacks: Vec<Asset<String>>| {
+                    !lacks.is_empty() && lacks.iter().all(|asset| cx.may_load(asset.name()))
+                };
+                world.scene_loads(text).is_ok() || world.scene_assets(text).is_ok_and(may_load)
+            });
         }
 
-        fn offer_again(&mut self, due: impl Fn(&World, &str) -> bool) {
-            let world = self.world();
-            let waits = |text: &str| due(world, text);
+        fn offer_again(&mut self, due: impl Fn(&Self, &str) -> bool) {
+            let waits = |text: &str| due(self, text);
+            // A read that waits is newer than the text refused, unless the watch read that again.
+            let newer = |author: &str, text: &Arc<str>| {
+                let mut reads = self.scene.scenes.dev.reloaded.iter();
+                reads.any(|(by, read)| by == author && read.as_ref() != Ok(text))
+            };
             let kept = self.dev.kept.iter().map(|kept| kept.file());
             let files = watched(&self.scene.scenes, self.dev.edited.as_ref()).chain(kept);
             let mut again: Vec<(String, Arc<str>)> = Vec::new();
             for file in files {
                 if let Some(text) = &file.dev.read
                     && !again.iter().any(|(author, _)| *author == file.author)
+                    && !newer(&file.author, text)
                     && waits(text)
                 {
                     again.push((file.author.clone(), Arc::clone(text)));
@@ -763,7 +778,7 @@ mod watch {
     pub(crate) fn sync_watch(cx: &mut Context, stack: &mut Stack) {
         // A joiner's files are its host's once the host's world comes. Until then its own saves
         // wait, for the run may leave without that world.
-        if !stack.watches_files() && !cx.session.took_world {
+        if !stack.watches_files() && !stack.world_came() {
             return;
         }
         let reloaded = mem::take(&mut cx.scene.scenes.dev.reloaded);

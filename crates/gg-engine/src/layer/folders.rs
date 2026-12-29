@@ -586,6 +586,11 @@ impl Unread {
         }
     }
 
+    /// Whether the file named `name` didn't load, and no look has found it changed since.
+    pub(super) fn holds(&self, name: &str) -> bool {
+        self.files.iter().any(|(failed, ..)| failed == name)
+    }
+
     /// The names of the files that changed since they failed, if 200 ms have passed since the last
     /// look. They're watched no longer.
     pub(super) fn changed(&mut self) -> Vec<String> {
