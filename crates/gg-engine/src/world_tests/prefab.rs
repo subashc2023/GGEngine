@@ -1193,6 +1193,33 @@ fn a_scene_edit_unlinks_an_instance_and_links_it_again() {
     check_ids(world);
 }
 
+/// A saved file puts an entity under a part of a prefab that goes with an entity the file drops,
+/// because the game moved the part there. The entity goes to the nearest above that stays.
+#[cfg(feature = "dev")]
+#[test]
+fn what_a_file_puts_under_a_part_that_goes_stays() {
+    let (mut cx, [lamp]) = with([("lamp.prefab", LAMP)]);
+    let world = cx.world_mut();
+    let root = lamp.spawn(world, Transform::IDENTITY).expect("spawned");
+    let bulb = of(world, root, 0xb2);
+    let [shade, dropped] = [(); 2].map(|()| world.spawn(Transform::IDENTITY));
+    let old = world.save_scene(&[root, shade, dropped]).expect("saved");
+    let mut file = world.clone();
+    file.set_parent(shade, Some(bulb)).expect("no cycle");
+    let new = file.save_scene(&[root]).expect("saved");
+    world.set_parent(bulb, Some(dropped)).expect("no cycle");
+    let before = world.hash().content;
+    let SceneEdit::Changes(changes) = world.scene_edit(Some(&old), &new).expect("an edit") else {
+        panic!("nothing to make");
+    };
+    let mut log = Log::default();
+    log.apply_all(world, changes).expect("applied");
+    assert!(!world.contains(dropped) && !world.contains(bulb));
+    assert_eq!(world.parent(shade).expect("the file holds it"), Some(root));
+    assert!(log.undo(world).expect("undone"));
+    assert_eq!(world.hash().content, before);
+}
+
 /// Amended sets of an instance's link are each an edit.
 ///
 /// Each undo restores the prior prefab, with its entities under their handles.

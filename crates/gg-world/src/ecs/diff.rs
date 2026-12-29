@@ -279,21 +279,20 @@ impl World {
             .filter(|id| !given_now.contains(id))
             .collect();
         gone.sort_unstable();
-        // Whether the game moved `entity`, which the file holds, under one of them. It goes back
-        // to the file's parent, so the delete doesn't take it.
-        let goes = |entity: Entity| {
-            let mut at = entity;
-            while let Some(up) = self.parent(at).expect("alive") {
-                let id = self.id(up).expect("alive");
-                if gone.binary_search(&id).is_ok() {
-                    return true;
-                }
-                if after.entity(id).is_some() && !given_now.contains(&id) {
-                    return false;
-                }
-                at = up;
+        // Whether `at` goes as they're deleted: it's one of them or under one, with no entity of
+        // the file's own between. What the file holds goes under none that does.
+        let goes = |mut at: Entity| loop {
+            let id = self.id(at).expect("alive");
+            if gone.binary_search(&id).is_ok() {
+                break true;
             }
-            false
+            if after.entity(id).is_some() && !given_now.contains(&id) {
+                break false;
+            }
+            match self.parent(at).expect("alive") {
+                Some(up) => at = up,
+                None => break false,
+            }
         };
         let mut operations = Vec::new();
         for &id in &order {
@@ -367,14 +366,15 @@ impl World {
                 parent.is_none_or(|parent| self.entity(parent).is_some())
             };
             let mut moved = a.is_none_or(|a| parent_id(held, a) != parent);
-            if !given_now.contains(&id) && goes(entity) {
+            let then = match parent.filter(|_| moved && there(parent)) {
+                Some(parent) => self.entity(parent),
+                None if moved && parent.is_none() => None,
+                None => self.parent(entity).expect("alive"),
+            };
+            if !given_now.contains(&id) && then.is_some_and(goes) {
                 moved = true;
                 // The nearest that stays, where the world deleted the file's parent, or it goes too.
-                let leaves = |parent: EntityId| match self.entity(parent) {
-                    Some(up) => given_now.contains(&parent) && goes(up),
-                    None => true,
-                };
-                while parent.is_some_and(leaves) {
+                while parent.is_some_and(|parent| self.entity(parent).is_none_or(goes)) {
                     let up = parent.and_then(|parent| after.entity(parent));
                     parent = parent_id(&after, up.expect("a parent is alive"));
                 }
