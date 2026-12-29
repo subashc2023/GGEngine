@@ -387,8 +387,8 @@ pub struct Snapshotted {
     pub entities: usize,
     pub bytes: u64,
     /// With `quit` or `prepare`, whether the scenes had unsaved edits at the instant of the snapshot.
-    /// What only ticks changed isn't one. Older games omit it. Keep that snapshot for recovery when
-    /// in doubt.
+    /// What only ticks changed isn't one, but a scene whose file no longer loads counts. Older games
+    /// omit it. Keep that snapshot for recovery when in doubt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unsaved: Option<bool>,
 }

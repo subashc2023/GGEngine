@@ -5,9 +5,9 @@
 //!
 //! - the app, the engine and build, and the layers from the bottom up;
 //! - the ticks run, and the world's hash;
-//! - `unsaved` and whether its scenes hold edits that their files lack, for `gg run`, which keeps
-//!   such a file for recovery. A restore doesn't read it. The world a host or a server sends has
-//!   no such line;
+//! - `unsaved` and whether its scenes hold edits that their files lack, or one whose file no
+//!   longer loads, for `gg run`, which keeps such a file for recovery. A restore doesn't read it.
+//!   The world a host or a server sends has no such line;
 //! - each named type's shape: a digest of its fields' and variants' names and types, in order. The
 //!   hash digests values by these shapes. A restore checks the hash only where all the shapes
 //!   match. So a reordered enum's variants, which come back by name, don't warn;

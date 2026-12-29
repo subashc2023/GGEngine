@@ -746,6 +746,8 @@ impl Context {
         self.scene.scenes.changed();
         match edit {
             Edit::Script { path, text } => {
+                #[cfg(feature = "dev")]
+                let types = self.world.types_revision();
                 self.script.hosts.reload(&mut self.world, &path, text)?;
                 // The world as edited takes the script's fields too. A snapshot then holds them,
                 // and a restart in place doesn't warn that it added them.
@@ -756,6 +758,9 @@ impl Context {
                     }
                     for kept in &mut self.dev.kept {
                         self.script.hosts.migrate(&mut kept.world);
+                    }
+                    if self.world.types_revision() != types {
+                        self.scene.scenes.changed_under();
                     }
                     self.dev.counts.scripts += 1;
                     self.dev.advance_edit(true);

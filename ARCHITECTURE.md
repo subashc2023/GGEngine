@@ -718,8 +718,9 @@ port the OS picks. Clients can:
       made while the prompt was open. Discard removes only the selected snapshot.
     - A selected snapshot stays until the restored game serves and its run ends cleanly.
     - `gg quit` on a run that waits without a game keeps unsaved edits the same way.
-    - A killed run leaves its last snapshot, which says whether it holds unsaved edits. The next
-      run offers it too if it does, in place of the one that a killed run left before.
+    - A killed run leaves its last snapshot, which says whether it holds unsaved edits, or a scene
+      whose file no longer loads, as after a prefab's file changed. The next run offers it too if
+      it does, in place of the one that a killed run left before.
   - It holds a restart in place while the game's window is minimized, because the game restarts
     only between frames. A rebuild would reopen the window.
   - `--supervised` ends each game when gg ends, however gg ends. A game that doesn't end cleanly

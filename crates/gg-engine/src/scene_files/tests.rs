@@ -1281,6 +1281,92 @@ fn edits_that_a_save_from_outside_lacks_stay_unsaved() {
     assert!(!unsaved_edits(&mut cx, 0));
 }
 
+/// A scene whose file no longer loads holds what only a save keeps, though nobody edited it. So does
+/// a cell, and the world that a restart brings back.
+///
+/// - It's so once a prefab's file drops the part that something in the scene is under, or another
+///   prefab is saved in its place, or a script drops the field that something sets.
+/// - A copy that changes back to the scene plays it as edited. Where only a cell's file no longer
+///   loads, it plays the scene's own, as a shipped game does.
+/// - Until then a snapshot compares nothing, because that takes long in a large scene.
+#[test]
+fn a_scene_whose_file_no_longer_loads_counts_as_unsaved_edits() {
+    let less = prefab(&[(0xa1, None), (0xb4, Some(0xa1))]);
+    let drop_part = |cx: &mut Context, dir: &Scratch, name: &str| {
+        assert!(!unsaved_edits(cx, 0) && cx.scene.scenes.dev.unsaved.is_none());
+        let file = dir.0.join(name);
+        let lamp = cx.world().assets().prefab(name).expect("loaded");
+        save(&file, &less, 2);
+        cx.reload_prefab(lamp, &file, less.clone(), false);
+        assert!(unsaved_edits(cx, 0) && unsaved_edits(cx, 1));
+    };
+    let saved = |cx: &mut Context| {
+        open_scene::save(cx, None, false).expect("saved");
+        assert!(!unsaved_edits(cx, 0));
+    };
+    let (dir, _, mut cx, mut stack) = lamps("dropped-part", &lamp_scene("a.prefab", ""));
+    stack.play(&mut cx, 0);
+    drop_part(&mut cx, &dir, "a.prefab");
+    change(&mut cx, "scenes/main.ron");
+    let under = EntityId::new(0x11).expect("an ID");
+    assert!(cx.world().entity(under).is_some());
+    let file = Snapshot::parse(snapshot_file(&cx), "kept".to_owned(), "Tested").expect("read");
+    let mut again = Context::seeded(6).project(&dir.0).expect("the project");
+    let restored = Stack::default().restore(&mut again, &file, true);
+    restored.expect("restored");
+    assert!(unsaved_edits(&mut again, 0));
+    saved(&mut cx);
+    started(&dir.0);
+
+    let (_dir, _, mut cx, _) = lamps("dropped-prefab", &lamp_scene("a.prefab", ""));
+    cx.add_saved_prefab("a.prefab", "a.prefab", less.clone());
+    assert!(unsaved_edits(&mut cx, 0));
+
+    let dir = Scratch::new("dropped-part-cell");
+    let cell = world_project(&dir.0).join("cells/2_0_0.ron");
+    let lamp = prefab(&[(0xa1, None), (0xb2, Some(0xa1))]);
+    save(&dir.0.join("lamp.prefab"), &lamp, 0);
+    let at = "Transform: (translation: (25.0, 0.0, 0.0))";
+    let under = part(0x30, 0xb2);
+    let more = format!(
+        "\"0000000000000030\": (PrefabRoot: (\"lamp.prefab\"), {at}),\n\
+         \"0000000000000031\": (Parent: (\"{under}\"), {at}),\n}},\n)"
+    );
+    let text = cells_scene(&[(id_of(2).get(), 25.0)]);
+    save(&cell, &text.replace("    },\n)", &more), 0);
+    let mut cx = started(&dir.0);
+    bring_cells_in(&mut cx);
+    // As a layer's attach changes the scene, which is no edit.
+    let own = EntityId::new(OWN).expect("an ID");
+    let placed = cx.world().entity(own).expect("alive");
+    let placed = cx.world_mut().get_mut::<Transform>(placed);
+    placed.expect("placed").translation.x = 7.0;
+    Stack::default().play(&mut cx, 0);
+    drop_part(&mut cx, &dir, "lamp.prefab");
+    change(&mut cx, "scenes/main.ron");
+    assert_eq!(x(cx.world(), own), 100.0);
+    saved(&mut cx);
+
+    let dir = Scratch::new("dropped-field");
+    project(&dir.0, 0);
+    let declares = |field: &str| format!("return gg.declare(\"Spin\", {{ {field} = 1 }})\n");
+    save(&dir.0.join("spin.luau"), &declares("speed"), 0);
+    let scene = "(entities: {\"0000000000000010\": (Spin: (speed: 2.0))})\n";
+    save(&dir.0.join("scenes/main.ron"), scene, 0);
+    let mut cx = Context::seeded(2).project(&dir.0).expect("the project");
+    let mut scripts = crate::Scripts::new().expect("a VM");
+    scripts.load(&mut cx, "spin.luau").expect("declared");
+    cx.load_start_scene().expect("loaded");
+    assert!(!unsaved_edits(&mut cx, 0));
+    let script = Edit::Script {
+        path: "spin.luau".to_owned(),
+        text: declares("turn"),
+    };
+    cx.apply_edit(script).expect("reloaded");
+    assert!(unsaved_edits(&mut cx, 0));
+    saved(&mut cx);
+}
+
 /// A restart from a snapshot keeps the scenes edited in play, unsaved, and undoes their edits in
 /// both worlds.
 #[test]

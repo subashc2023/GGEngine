@@ -170,6 +170,11 @@ pub(crate) struct ScenesDev {
     unsaved: Option<(u64, bool)>,
     /// The cells whose files a save would write, as last found with `unsaved`.
     unsaved_cells: Vec<Cell>,
+    /// Whether the open scene's file, and any cell's, no longer loads, as `no_longer_load` last
+    /// found.
+    dont_load: [bool; 2],
+    /// Whether `no_longer_load` reads the files again when it's next asked.
+    reread: bool,
     /// Incremental dirty-scene tracker for the open scene's own file.
     open_tracker: OpenTracker,
     /// Incremental dirty-cell tracker and canonical baseline cache for cellular worlds.
@@ -319,8 +324,19 @@ impl SceneFiles {
     #[cfg(feature = "dev")]
     pub(crate) fn changed(&mut self) {
         self.dev.unsaved = None;
+        // A save mends a file that didn't load.
+        self.dev.reread |= self.dev.dont_load != [false; 2];
         self.dev.changes += 1;
         self.dev.watch_gen += 1;
+    }
+
+    /// [`changed`](Self::changed), and the files may no longer load though their texts are the same.
+    ///
+    /// Called when what texts load by changed: a prefab's text, a component's fields or the build.
+    #[cfg(feature = "dev")]
+    pub(crate) fn changed_under(&mut self) {
+        self.changed();
+        self.dev.reread = true;
     }
 }
 
@@ -1667,17 +1683,26 @@ mod open_scene {
     fn cells_ids(
         world: &World,
         folder: &str,
-        (cached, made): (&[SceneFile], Option<&MadeCells>),
+        cached: (&[SceneFile], Option<&MadeCells>),
     ) -> Vec<EntityId> {
-        let Some(state) = world.resource::<CellState>() else {
-            return Vec::new();
-        };
-        let cells = state.cells_in.iter();
-        let cells = cells.filter(|cell| state.files.contains_key(cell));
-        let texts = cells.filter_map(|&cell| applied(folder, cell, cached, made));
         // A text as last applied loaded then, so it reads as a scene's RON.
-        let ids = texts.map(|text| World::scene_ids(&text).unwrap_or_default());
+        let ids = cells_texts(world, folder, cached)
+            .map(|text| World::scene_ids(&text).unwrap_or_default());
         ids.flatten().collect()
+    }
+
+    /// The files' texts, as last applied, of `world`'s cells in, whose folder is `folder`.
+    fn cells_texts<'a>(
+        world: &'a World,
+        folder: &'a str,
+        (cached, made): (&'a [SceneFile], Option<&'a MadeCells>),
+    ) -> impl Iterator<Item = Cow<'a, str>> {
+        let state = world.resource::<CellState>().into_iter();
+        let cells = state.flat_map(|state| {
+            let cells = state.cells_in.iter();
+            cells.filter(|cell| state.files.contains_key(cell))
+        });
+        cells.filter_map(move |&cell| applied(folder, cell, cached, made))
     }
 
     /// The IDs that `cx`'s open scene and its world's cells hold, as [`held`] finds them, with those
@@ -2501,11 +2526,38 @@ mod open_scene {
         unsaved.collect()
     }
 
-    /// Whether a scene holds edits of its authors' that its file lacks, the open scene or a kept one.
+    /// Whether a scene holds what its file lacks and only a save keeps, the open scene or a kept
+    /// one: its authors' edits, or a scene whose file or a cell's [`no_longer_load`]s.
     ///
     /// Ticks and the layers' attach leave a scene [`unsaved`] too, but make no edits.
     pub(crate) fn unsaved_edits(cx: &mut Context, ticks: u64) -> bool {
-        (authored(cx) && unsaved(cx, ticks)) || !kept_unsaved(cx).is_empty()
+        let edited = authored(cx) && unsaved(cx, ticks);
+        edited || no_longer_load(cx) != [false; 2] || !kept_unsaved(cx).is_empty()
+    }
+
+    /// Whether the edited world's open scene's file, as last applied, no longer loads, and whether
+    /// that of any of its cells in doesn't. So the next run can't load it.
+    ///
+    /// It's so once a prefab's file drops an entity that the scene has something under, or names.
+    /// It's so in a build without a component that the scene has.
+    ///
+    /// The files are read only once something may have done that ([`SceneFiles::changed_under`]),
+    /// because each snapshot asks between frames, and a large scene takes long to read.
+    ///
+    /// [`SceneFiles::changed_under`]: super::SceneFiles::changed_under
+    fn no_longer_load(cx: &mut Context) -> [bool; 2] {
+        if cx.project.start.is_some() && mem::take(&mut cx.scene.scenes.dev.reread) {
+            let _zone = gg_core::zone!();
+            let (world, files, open) = as_edited(cx);
+            let fails = |text: &str| world.scene_loads(text).is_err();
+            let scene = file_of(files, open).is_some_and(|file| fails(&file.text));
+            let cached = (cached_as_edited(cx), made_for(cx, world));
+            let cell = streaming(world).is_some_and(|(folder, _)| {
+                cells_texts(world, folder, cached).any(|text| fails(&text))
+            });
+            cx.scene.scenes.dev.dont_load = [scene, cell];
+        }
+        cx.scene.scenes.dev.dont_load
     }
 
     /// Whether authors edited the open scene, in the world as edited, saved since or not.
@@ -2535,7 +2587,8 @@ mod open_scene {
         let edited = cx.dev.edited.as_ref()?;
         let text = if edited.open.author.as_deref() == Some(scene) {
             // What the layers' attach changed isn't an edit, and goes as it does in a shipped game.
-            if !authored(cx) {
+            // A scene whose own file no longer loads plays as the world as edited holds it.
+            if !authored(cx) && !no_longer_load(cx)[0] {
                 return None;
             }
             let (world, files, open) = as_edited(cx);

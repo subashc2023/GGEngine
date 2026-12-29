@@ -1613,8 +1613,9 @@ impl Api {
         // snapshot leaves the run going, like an untaken one does.
         // The editor may have gone while another client was editing. A separate status request
         // would miss an edit between it and the snapshot that ends the game.
-        // Where ticks run in the open scene itself, as in a networked game, only authors' edits
-        // count. Elsewhere, whatever a save would write does.
+        // Where ticks run in the open scene itself, as in a networked game, only what
+        // `unsaved_edits` says counts: authors' edits, and files that no longer load. Elsewhere,
+        // whatever a save would write does.
         let ticked = cx.dev.edited.is_none() && !stepper.stopped();
         let unsaved = !ticked && scene_files::unsaved(cx, stepper.ticks);
         taken.unsaved = Some(unsaved || taken.unsaved_edits);

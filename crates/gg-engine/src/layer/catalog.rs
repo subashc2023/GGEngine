@@ -255,6 +255,8 @@ impl Context {
         let (path, name): (Arc<str>, Arc<str>) = (path.into(), name.into());
         let (held, named) = (Arc::clone(&text), name.clone());
         let prefab = self.add_assets(|assets| assets.add_saved_prefab(path.clone(), named, held));
+        // A scene's file that names `path` loads by this text now.
+        self.scene.scenes.changed_under();
         self.watch_prefab(prefab, &path, &file, read_at, &name);
         if let Some(resolved) = self.project.files.file_of(&file) {
             self.project.loaded.prefabs.insert(resolved, prefab);

@@ -144,7 +144,8 @@ whatever its status; as a game that never served the API ends; and, with restart
 (`--snapshot 0`, or `--record`, `--replay` or `--no-api` in ARGS), as the game ends at all. While it
 waits with no game, as after a failed build, `gg quit` ends it (`quit`), and it keeps unsaved edits
 in a separate snapshot (`kept`). A killed run leaves its last snapshot. If that holds unsaved
-edits, the next run keeps it in place of the one a killed run left before. A run given no
+edits, or a scene whose file no longer loads, as after a prefab's file changed, the next run keeps
+it in place of the one a killed run left before. A run given no
 `--restore` lists every snapshot kept (`recoverable`), newest first. `-- --restore PATH` takes just
 that one.
 

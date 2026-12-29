@@ -1634,7 +1634,7 @@ impl Stack {
             scene_files::opened(cx.project.start.as_deref(), &cx.scene.scenes.files)
         });
         #[cfg(feature = "dev")]
-        cx.scene.scenes.changed();
+        cx.scene.scenes.changed_under();
         cx.script.hosts.migrate(&mut cx.world);
         // The layers see none of the snapshot's actions held.
         cx.let_go_of_actions();
