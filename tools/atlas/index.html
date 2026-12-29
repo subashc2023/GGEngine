@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GGEngine Atlas</title>
+<style>{{atlas.css}}</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg width="32" height="34" viewBox="0 0 32 34" aria-hidden="true">
+      <path d="M16 1 31 9 16 17 1 9z" fill="#c3aeff"/>
+      <path d="M1 12.5 16 20.5 31 12.5v5.4l-15 8-15-8z" fill="#9b80ff"/>
+      <path d="M1 21 16 29 31 21v4.5l-15 8-15-8z" fill="#7962dd"/>
+    </svg>
+    <h1>GGEngine <span>Atlas</span></h1>
+  </div>
+  <nav aria-label="Views"></nav>
+  <div class="end">
+    <button class="search" data-action="find" aria-label="Search packages, files, functions and commits"><i data-i="search"></i><span>Search</span><kbd>⌘ K</kbd></button>
+    <button class="plain" data-action="about" title="About this atlas" aria-label="About this atlas"><i data-i="info"></i></button>
+  </div>
+</header>
+<main>
+  <section id="stage" aria-label="Visualization">
+    <div id="bar"></div>
+    <div id="view"></div>
+    <div id="below"></div>
+  </section>
+  <aside aria-label="Details" id="detail"></aside>
+</main>
+<footer>
+  <div class="transport">
+    <button id="play" data-action="play" aria-label="Play history"></button>
+    <div class="when">
+      <div class="row">
+        <button class="plain" data-action="prev" title="Previous commit" aria-label="Previous commit"><i data-i="left"></i></button>
+        <strong id="date"></strong>
+        <button class="plain" data-action="next" title="Next commit" aria-label="Next commit"><i data-i="right"></i></button>
+      </div>
+      <button id="hash" data-action="history"></button>
+    </div>
+  </div>
+  <div id="track">
+    <div class="row summary"><b>Source lines</b><strong id="size"></strong><span id="count"></span><button id="latest" data-action="latest"></button></div>
+    <div id="chart">
+      <svg aria-hidden="true"></svg>
+      <input type="range" step="1" min="0" aria-label="Revision">
+    </div>
+  </div>
+</footer>
+<dialog aria-label="Atlas tools"><section id="modal"></section></dialog>
+<div id="tip" role="tooltip" hidden></div>
+<div id="notice" role="status" aria-live="polite"></div>
+<script type="application/json" id="data">{{data}}</script>
+<script type="application/json" id="guide">{{guide.json}}</script>
+<script>
+"use strict";
+{{icons.js}}
+const data = JSON.parse(document.querySelector('#data').textContent);
+{{graph.js}}
+{{zoom.js}}
+{{atlas.js}}
+</script>
+</body>
+</html>

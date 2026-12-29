@@ -1,0 +1,158 @@
+{
+  "places": {
+    "crates": "Reusable libraries. Games enter through gg-engine. Lower layers own simulation, data, rendering and the GPU.",
+    "apps": "Executables for editing, playing, benchmarking and relaying network traffic.",
+    "games": "Demo projects built on the same public API as standalone games. Switch to file count to see how much of the tree belongs to showcase assets.",
+    "tools": "The command-line client, asset pipeline, rendering measurements and supporting scripts.",
+    "tools/blender": "Blender scripts generate Cycles reference images for GPU tests and render lab comparisons. They run separately from the engine.",
+    "docs": "The roadmap, known defects and Luau API reference.",
+    "plans": "Focused plans for engine changes. The project roadmap lives in docs/PLAN.md.",
+    ".agents": "Shared skills and subagent definitions for working on the engine and its games.",
+    ".github": "Continuous integration, advisory checks and shipping workflows.",
+    ".cargo": "Workspace build profiles, compiler settings and the cargo gg alias.",
+    "ARCHITECTURE.md": "Design decisions and constraints, including the reasons for each crate boundary.",
+    "AGENTS.md": "Development conventions, checks and a directory of engine tools.",
+    "crates/gg-engine/vendor": "Patched Luau source built outside the Cargo workspace. Vendor files count toward the file total only.",
+    "crates/gg-gpu/vendor": "Vulkan headers and the Vulkan Memory Allocator. Vendor files count toward the file total only.",
+    "crates/gg-renderer/shaders": "Slang programs compiled to SPIR-V. The renderer schedules them and the GPU layer manages their resource lifetimes.",
+    "crates/gg-renderer/tests": "Offscreen rendering checks and reference images for comparing the engine’s output."
+  },
+  "gameFolders": {
+    "art": "Source artwork and recipes for the game’s assets.",
+    "scenes": "Scene files describe the game’s worlds and their initial state."
+  },
+  "roles": {
+    "gg-engine": "The entry point for games. It owns the main loop, runs scripts and layers, and sends each frame to the renderer. Games reach the world and simulations through its public API.",
+    "gg-sim": "Steps physics, animation, navigation and tile worlds. It writes components in gg-world. Window handling, scripts and drawing stay in gg-engine.",
+    "gg-world": "Stores entities, their components and resources. Reflection gives editors a way to inspect values. Snapshots, undo and world hashes all live here.",
+    "gg-renderer": "Turns plain frame data into passes for sprites, meshes, lighting, post-processing and path tracing. It never reads the live game world.",
+    "gg-bvh": "Builds bounding volume hierarchies on the CPU. The path tracer walks them on GPUs without hardware ray queries.",
+    "gg-gpu": "Owns the Vulkan boundary. Its render graph turns each pass’s declared resource use into image transitions, synchronization and temporary storage.",
+    "gg-core": "Supplies shared math, handles, logging, profiling and errors. It has no window system or GPU dependency.",
+    "gg-diag": "Defines diagnostic codes and the data that identifies what went wrong. The tools and the engine can agree on an error without sharing a runtime.",
+    "gg-macros": "Generates Rust implementations for derives such as reflection. Games use these macros through gg-engine.",
+    "gg-ui": "Parses UI files and themes, lays out nodes, and handles focus and motion. The engine supplies measurements and draws the result.",
+    "gg-bidi": "Resolves direction and script for multilingual text before shaping. This keeps mixed left-to-right and right-to-left text in reading order.",
+    "gg-type": "Builds and spaces glyphs from .font files for use in the engine and in the art tools.",
+    "gg-msdf": "Bakes glyph outlines into distance fields so letters stay sharp at different display sizes.",
+    "gg-model": "Meshes shapes and terrain from .model files. The engine hosts Luau and hands the resulting geometry instructions to this library.",
+    "gg-api": "Defines the development protocol, client, manifests and asset IDs. The CLI can talk to a game without linking the engine. The game hosts the server.",
+    "gg-sha256": "Supplies SHA-256 and HMAC for downloads, tools and protocol users. A separate crate lets debug builds optimize these operations independently.",
+    "gg-relay": "Implements both ends of the relay protocol. Peers unable to find a direct route can exchange packets through a public server.",
+    "relay": "Runs the relay service without graphics, sound or game code. The relay implementation lives in gg-relay.",
+    "gg": "Runs and supervises games, delivers code patches, and exposes engine tools to agents over MCP. It talks to the engine through a protocol and launches the cooker separately.",
+    "gg-lab": "Measures the difference between real-time views and traced references. Produces scores and the render lab’s comparison page.",
+    "gg-art": "Checks art recipes, draws pixel art and prepares previews. The CLI delegates engine-dependent baking to a separate process.",
+    "cook": "Builds the offline .ggpk package from a project. It reuses the engine’s asset code so the player receives the same models, textures and shaders.",
+    "editor": "Starts a project’s game in a separate process and displays its view. Like an agent, the editor inspects and changes that game through the tool API.",
+    "player": "Runs scenes and scripts from a cooked package without any game-specific Rust code.",
+    "sandbox": "Exercises sprite rendering, window handling and performance with a large swarm and a scene file.",
+    "shards": "A networked 2D demo that exercises determinism, peer sessions, rollback and live edits across running peers.",
+    "showcase": "A collection of playable scenes that exercise individual features. It holds scripts, models, art recipes and reference assets alongside the demo.",
+    "cards": "A small card game demonstrating the engine’s game-facing API in a single Rust entry point.",
+    "fps": "A first-person shooter demo. The game’s main file shows how a compact 3D game uses the runtime.",
+    "tps": "A third-person shooter demo with its gameplay in a single Rust entry point.",
+    "rts": "A compact real-time strategy demo built on the game-facing API.",
+    "platformer": "A side-scrolling game that combines shared input, moving platforms, character physics and a following camera.",
+    "topdown": "A top-down game example with a compact gameplay loop built directly on gg-engine.",
+    "foxball": "A former 3D demo that combined character animation with a networked ball game. Its package was later removed.",
+    "delve": "A former dungeon crawler driven by Luau scripts. Its package was later removed."
+  },
+  "milestones": [
+    ["94d1de1","Six packages","Four libraries and two apps establish the workspace in 20 files."],
+    ["55713c1","Sprites become entities","Archetype tables and queries bring the sandbox into a shared world."],
+    ["eafe0b3","Replay without a GPU","Recorded runs can verify each tick against a hash of the world."],
+    ["f6ef24c","A live tool API","The new gg client can inspect, step and capture a running game."],
+    ["374fdc6","Two peers, one edit","Shards demonstrates patches and restarts across two lockstep peers."],
+    ["79105ce","Scripts join the simulation","Luau scripts can define components alongside Rust data and run on ticks."],
+    ["6990704","Games in a package","The cooker writes a project’s assets to a .ggpk file, ready to open away from the source tree."],
+    ["b865583","A graph for each frame","Passes declare how they use images so the GPU layer can synchronize them."],
+    ["492a82d","A relay for online play","When direct routes fail, a host and joiner can still connect through a relay."],
+    ["008f0b8","Standalone games","A game created by gg new can point a separate workspace at the engine."],
+    ["2d72c2b","A reference for lighting","The path tracer gives real-time rendering a reference for how light should look."],
+    ["13df520","Six genre demos","Small examples put the same game API to work in six genres."],
+    ["49dfe4f","Restart in place","Changes to game types can restore a snapshot inside the same process."],
+    ["f932601","Factory simulation","Belts track gaps between items. Pipes and power move through networks."],
+    ["dac8a44","UI as files","A dedicated crate reads interfaces and themes independently of the game window."],
+    ["c6841f8","The world moves out","Entity storage, reflection and snapshots move into gg-world. Watch the line count in gg-engine fall."],
+    ["ba76138","One crate becomes three","After gg-world, the simulations move to gg-sim. Games still reach both through gg-engine. Across the split, gg-engine loses 102,699 Rust lines while the repository gains 563."],
+    ["05f8fe0","Ticks get a thread","Windowed frames can draw a copy of the world while scripts and simulations advance."],
+    ["680c3da","Models from text","Luau shapes, skeletons and clips replace Blender in the game art pipeline. Blender still renders test references."],
+    ["617e1e2","Render lab","A dedicated library scores real-time views against path-traced references."],
+    ["44cc2d5","Edits across rollback","Scene edits, saves and player input stay consistent when the simulation replays recent ticks."]
+  ],
+  "revision": "44cc2d5",
+  "tours": [
+    {
+      "title": "From world to pixels",
+      "steps": [
+        ["gg-world","Copy changed state","When drawing overlaps simulation, the world copies changed rows and resources for drawing. Short tick batches can wait instead.","src/ecs/snapshot.rs",447,"World::copy_to_draw"],
+        ["gg-engine","Gather the scene","The main thread gathers the view’s camera, lights and draw requests from the game world.","src/layer/frame.rs",1136,"Context::extract"],
+        ["gg-engine","Hand off the frame","The render thread takes the filled frame and renderer. The main thread can begin its next frame.","src/render_thread.rs",814,"RenderThread::hand"],
+        ["gg-renderer","Cross the boundary","The renderer receives plain data. It needs neither game code nor access to the entity store.","src/data.rs",228,"RenderData"],
+        ["gg-renderer","Plan the passes","For each view, the planner decides which passes run and records the resources they need.","src/frame/plan.rs",177,"Planner::plan_view"],
+        ["gg-gpu","Synchronize the work","The render graph tracks reads, writes and lifetimes. Images with disjoint lifetimes can share memory.","src/frame/graph.rs",55,"Graph"],
+        ["gg-gpu","Present the image","The frame checks that every pass was recorded, submits Vulkan commands and presents window images. Headless output stays offscreen.","src/frame.rs",2460,"Frame::submit"]
+      ]
+    },
+    {
+      "title": "Edit a running game",
+      "steps": [
+        ["gg","Receive an agent edit","The MCP server routes a request to apply changes through the same client used by the command line.","src/mcp.rs",1826,"mcp::run"],
+        ["gg-api","Send a request","A keyed JSON request goes over an authenticated local connection. The client can retry it.","src/client.rs",175,"Client::call_keyed"],
+        ["gg-engine","Check access","The development server checks permissions and queues the edit for the main loop.","src/api/server/connection.rs",528,"Peer::handle"],
+        ["gg-engine","Check the revision","Before a tick, the engine checks values and the requested revision. A preview can stop here.","src/api/server.rs",1847,"Api::answer_edit"],
+        ["gg-engine","Find the active world","The layer stack offers changes to the active world. Lockstep peers schedule edits for a shared tick.","src/layer/stack.rs",859,"Stack::offer"],
+        ["gg-world","Apply one undoable batch","The world commits all edits together or rolls the batch back.","src/ecs/log.rs",225,"Log::apply_all"],
+        ["gg-engine","Keep eligible changes","The engine mirrors eligible edits into the authored world by ID. Play-only edits stay in the copy. Saving to disk is a separate operation.","src/layer/through.rs",125,"Through::pass"]
+      ]
+    },
+    {
+      "title": "Jump in the platformer",
+      "steps": [
+        ["platformer","Press Space","The game forwards the input event. Space and the south gamepad button both bind to Jump.","src/main.rs",197,"Game::event"],
+        ["gg-engine","Queue a shared action","The player’s action change enters the queue for the next tick. Recordings can replay actions independently of keyboard bindings.","src/actions.rs",540,"Actions::event_shared"],
+        ["gg-engine","Start a tick","The layer stack applies queued input before tickers run and clears transient input afterwards.","src/layer/stack.rs",1880,"Stack::run"],
+        ["gg-sim","Separate events from state","This tick’s changes are distinct from held values that persist in the Acting resource.","src/player_input.rs",673,"World::take_player_input"],
+        ["platformer","Run the game rules","At 64 ticks per second, the game moves platforms, steps physics and follows the player. Drawing has its own pace.","src/main.rs",208,"Play::tick"],
+        ["gg-sim","Request a jump","The motor reads Jump and sets the character controller’s desired motion before handling collisions.","src/physics/dim2/motor.rs",495,"motor::step"],
+        ["gg-sim","Resolve contacts","The physics step moves characters, advances Rapier and writes positions and contact state back to world components.","src/physics/dim2.rs",960,"Physics2D::step"]
+      ]
+    },
+    {
+      "title": "Correct late input",
+      "steps": [
+        ["gg-engine","Save a starting point","A peer saves the start of the tick before predicting. If it runs out of prediction budget, it waits.","src/net/lockstep.rs",1925,"Lockstep::keep"],
+        ["gg-engine","Predict remote input","The peer assumes no new remote commands. Held directions persist. Confirmed inputs merge host first.","src/net/lockstep.rs",1821,"Lockstep::inputs"],
+        ["gg-engine","Find the mismatch","The engine accepts correct guesses and flags the earliest tick with missing commands or a due patch.","src/net/lockstep.rs",1961,"Lockstep::settle"],
+        ["gg-world","Rewind the world","Restore that tick’s starting state, preserve identity for undo and mark changed rows for drawing.","src/ecs/snapshot.rs",477,"World::rewind"],
+        ["gg-engine","Replay to the present","Reapply ticks and restore newly queued input. Layers receive no second round of events.","src/layer/stack.rs",2123,"Stack::roll_back"],
+        ["gg-engine","Check agreement","Compare hashes for matching confirmed ticks. A remaining mismatch calls for resynchronization with the host.","src/net/desync.rs",130,"Lockstep::compare"]
+      ]
+    },
+    {
+      "title": "Restart after a type edit",
+      "steps": [
+        ["gg","Watch the game","The supervisor watches a running game that supports in-place restarts.","src/run.rs",718,"Supervisor::supervise"],
+        ["gg","Classify the change","Body edits can patch directly. A changed game type may need an in-place restart. Changes outside the game crate usually require a rebuild.","src/patch.rs",885,"Patches::look"],
+        ["gg","Prepare the restart","The supervisor builds a jump table and sends it with a snapshot path.","src/patch.rs",1112,"Patches::patch"],
+        ["gg-engine","Snapshot the world","The game saves the old world before it switches to the new code.","src/api/server.rs",1667,"Api::restart"],
+        ["gg-engine","Drop the old layers","Between frames, the engine tears down layers and their context.","src/restart.rs",75,"Restart::tear_down"],
+        ["gg-engine","Build new layers","Install the patch and call the app function again. Layer fields start fresh.","src/restart.rs",93,"Restart::build"],
+        ["gg-engine","Resume play","The new layers start on the saved world. The process, window and connections survive.","src/restart.rs",144,"Restored::resume"]
+      ]
+    },
+    {
+      "title": "Ship a sprite",
+      "steps": [
+        ["showcase","Describe the hero","One model and six animation clips define the platform hero’s 20 Hz sheet.","art/platforms_hero.art",3,"platforms_hero.art"],
+        ["gg","Check the recipe","The art command checks the recipe’s status and stages a bake.","src/art.rs",1696,"art::build_one"],
+        ["gg-engine","Render the cells","The engine’s bake code, invoked through the cooker, draws new cells or reuses existing ones.","src/bake.rs",378,"bake::bake_keeping"],
+        ["gg","Publish the sheet","The CLI checks inputs again and publishes the image, sheet, ID and stamp. The scene refers to the texture by its ID.","src/art/staging.rs",214,"Draft::publish"],
+        ["gg","Start a shipping build","In a separate command, gg ship builds without development features and invokes the cooker.","src/ship.rs",249,"ship::ship"],
+        ["cook","Pack the project","The cooker validates named assets and writes the .ggpk package. Source recipes stay outside the package.","src/lib.rs",162,"cook::cook"],
+        ["gg-engine","Open the package","The shipped executable opens the cooked project without needing the original art inputs.","src/lib.rs",1051,"App::open_package"]
+      ]
+    }
+  ]
+}

@@ -16,9 +16,9 @@ members = [
     "games/topdown",
     "games/tps",
 ]
-# A script that runs inside Blender, GPL-3.0-or-later: no crate (tools/blender/AGENTS.md). Luau's C++ as
-# the engine patches it, a crate of its own that `[patch.crates-io]` names.
-exclude = ["tools/blender", "crates/gg-engine/vendor/luau0-src"]
+# Python tools outside Cargo include the atlas and Blender's GPL-3.0-or-later scripts
+# (tools/blender/AGENTS.md). Luau's patched C++ has its own crate in `[patch.crates-io]`.
+exclude = ["tools/atlas", "tools/blender", "crates/gg-engine/vendor/luau0-src"]
 
 [workspace.package]
 version = "0.1.0"

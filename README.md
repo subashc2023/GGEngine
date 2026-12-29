@@ -1,5 +1,7 @@
 # GGEngine
 
+[![GGEngine packages and their dependencies](docs/atlas.png)](tools/atlas/README.md)
+
 An agent-native, cross-platform game engine in Rust on Vulkan 1.4, built by people and agents
 together.
 
@@ -93,6 +95,9 @@ your client prompts. Standalone games made by `gg new` use the installed `gg` in
 demos, `tools/` `gg` and its helpers, and `docs/` the roadmap, defects and scripting API. The map of
 each crate is in [AGENTS.md](AGENTS.md#where-things-are), and the layering in
 [ARCHITECTURE.md](ARCHITECTURE.md#crates).
+
+Explore the [interactive atlas](tools/atlas/README.md) to zoom from crates to functions, follow calls
+or see how the workspace changed across commits.
 
 ## Docs
 
