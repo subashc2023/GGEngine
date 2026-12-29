@@ -116,9 +116,9 @@ pub struct Status {
     ///
     /// The files include UI files, prefabs, textures, models... Times are as `gg run`'s file gives
     /// them. Each file saved before then has applied, or warned why not. A scene or a prefab saved
-    /// with an asset it names may be refused until a scan finds the asset, so while one is refused
-    /// the last scan counts among the looks. A lockstep host's file applies at a tick the host
-    /// offers.
+    /// with an asset it names may be refused until a scan finds the asset, and a new prefab goes by
+    /// its ID once a scan finds that. So while one waits, the last scan counts among the looks. A
+    /// lockstep host's file applies at a tick the host offers.
     ///
     /// It's 0 before the first look. `None` in a game that watches none, and from an engine older
     /// than this field.

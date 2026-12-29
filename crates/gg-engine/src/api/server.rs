@@ -2241,12 +2241,15 @@ fn hold_duration(ticks: u64) -> Duration {
 /// it.
 ///
 /// It is the oldest look among the watchers, the epoch while the thread that rereads files has yet
-/// to look. The asset scan is one of them while a scene's or a prefab's file is refused, because
-/// the file applies once a scan finds what it names.
+/// to look. The asset scan is one of them while a saved file needs it ([`Context::needs_scan`]).
+/// It's then asked for, so a `wait` doesn't last until the next regular scan, up to a second later.
 fn files_looked(cx: &Context, stack: &Stack) -> Option<u64> {
     // A joiner runs the host's scripts and stops polling its own files.
     let scripts = cx.dev.scripts.looked_at().filter(|_| stack.watches_files());
-    let scans = cx.assets_scanned().filter(|_| cx.refuses_files());
+    let scans = cx.assets_scanned().filter(|_| cx.needs_scan());
+    if scans.is_some() {
+        cx.ask_assets();
+    }
     let rereads = cx.dev.hot_reload.is_some();
     let assets = rereads.then(|| cx.assets_looked().unwrap_or(SystemTime::UNIX_EPOCH));
     let looks = scripts.into_iter().chain(assets);

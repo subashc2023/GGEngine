@@ -291,9 +291,10 @@ impl Context {
     /// Whether a layer added the file at `path` from the root and hasn't removed it, and the
     /// digest of any texture bytes accepted.
     ///
-    /// The layer may have added it by any form of its path, as a texture, sprite sheet or model.
-    /// Also true if a texture or model that the file's asset ID names is loaded, such as one
-    /// loaded before a rename. Resolving the file takes about 0.1 ms on Windows.
+    /// The layer may have added it by any form of its path, as a texture, sprite sheet, model,
+    /// font, prefab or UI. Also true if a texture, model or UI that the file's asset ID names is
+    /// loaded, such as one loaded before a rename. Resolving the file takes about 0.1 ms on
+    /// Windows.
     #[cfg(feature = "dev")]
     pub(crate) fn loaded_asset(&self, path: &str) -> (bool, Option<&str>) {
         let file =
@@ -317,8 +318,13 @@ impl Context {
             }
             return (true, self.gpu.loader.loaded_sha256(texture));
         }
-        let model = file.is_some_and(|file| loaded.models.contains_key(&file))
-            || id.is_some_and(|id| assets.live_model(&id).is_some());
-        (model, None)
+        let by_file = file.as_ref().is_some_and(|file| {
+            loaded.models.contains_key(file)
+                || loaded.fonts.contains_key(file)
+                || loaded.prefabs.contains_key(file)
+        });
+        let by_id = (id.as_deref()).is_some_and(|id| assets.live_model(id).is_some());
+        let ui = || (self.ui.uis).file_of(id.as_deref().unwrap_or(path), file.as_deref());
+        (by_file || by_id || ui().is_some(), None)
     }
 }

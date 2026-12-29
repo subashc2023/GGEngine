@@ -4149,27 +4149,46 @@ fn a_texture_that_reads_but_doesnt_decode_loads_and_warns() {
     }
 }
 
-/// A model a layer added stays loaded once renamed with its ID file, found by its ID.
-///
-/// That ID names the model and its images.
+/// An asset of each kind is loaded once a layer adds it, and still once renamed with its ID file.
 #[cfg(feature = "dev")]
 #[test]
-fn a_model_renamed_since_it_loaded_is_loaded_still_by_its_id() {
-    let scratch = crate::dirs::tests::Scratch::new("renamed-model");
-    let models = scratch.0.join("models");
-    std::fs::create_dir_all(&models).expect("a directory");
+fn an_asset_renamed_since_it_loaded_is_loaded_still() {
+    let scratch = crate::dirs::tests::Scratch::new("renamed-loaded");
+    let root = &scratch.0;
+    std::fs::create_dir_all(root).expect("a directory");
     let gltf = crate::gltf::tests::triangle_gltf(|_| {});
-    std::fs::write(models.join("m.gltf"), gltf).expect("a model");
-    let mut cx = Context::seeded(0).root(scratch.0.clone());
+    let files: [(&str, &[u8]); 4] = [
+        ("a.gltf", gltf.as_bytes()),
+        ("a.ttf", font::INTER.file),
+        (
+            "a.prefab",
+            b"(entities: {\"0000000000000001\": (Name: (\"A\"))})",
+        ),
+        ("a.ui", b"text \"A\""),
+    ];
+    for (file, bytes) in files {
+        std::fs::write(root.join(file), bytes).expect("an asset");
+    }
+    let mut cx = Context::seeded(0).root(root.clone());
     cx.scan_assets(true);
-    let model = cx.add_model("m", models.join("m.gltf"));
-    model.unwrap_or_else(|error| panic!("{error:#}"));
-    assert_eq!(cx.loaded_asset("models/m.gltf"), (true, None));
-    for (from, to) in [("m.gltf", "n.gltf"), ("m.gltf.meta", "n.gltf.meta")] {
-        std::fs::rename(models.join(from), models.join(to)).expect("renamed");
+    let loaded = |cx: &Context, stem: &str| {
+        let file = |file: &str| file.replacen("a.", stem, 1);
+        files.map(|(name, _)| cx.loaded_asset(&file(name)).0)
+    };
+    assert_eq!(loaded(&cx, "a."), [false; 4]);
+    cx.add_model("a", root.join("a.gltf")).expect("a model");
+    cx.add_font("a", root.join("a.ttf")).expect("a font");
+    cx.add_prefab("a", root.join("a.prefab")).expect("a prefab");
+    cx.add_ui("a", root.join("a.ui")).expect("a UI");
+    assert_eq!(loaded(&cx, "a."), [true; 4]);
+    for (file, _) in files {
+        for from in [file.to_owned(), format!("{file}.meta")] {
+            let to = from.replacen("a.", "b.", 1);
+            std::fs::rename(root.join(from), root.join(to)).expect("renamed");
+        }
     }
     cx.scan_assets(true);
-    assert_eq!(cx.loaded_asset("models/n.gltf"), (true, None), "by its ID");
+    assert_eq!(loaded(&cx, "b."), [true; 4]);
 }
 
 /// A removed texture keeps its name, and the name still finds it.

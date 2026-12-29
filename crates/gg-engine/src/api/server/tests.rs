@@ -3828,7 +3828,8 @@ fn a_client_lists_the_assets_under_the_root_with_their_ids() {
 }
 
 /// A scene saved counts as looked at once it has applied, or is refused for good, whatever came
-/// with it: a prefab it links by an ID that only a scan finds, or one whose file is fixed since.
+/// with it: a prefab it links by an ID that only a scan finds, or one whose file is fixed since. A
+/// new prefab does once it goes by its ID. A look asks for a scan only while a saved file needs it.
 #[test]
 fn files_count_as_looked_at_once_a_scene_refused_at_first_has_applied() {
     let dir = Scratch::new("api-files-looked");
@@ -3841,7 +3842,7 @@ fn files_count_as_looked_at_once_a_scene_refused_at_first_has_applied() {
     let mut stack = Stack::default();
     // Runs frames until a `wait` asked now would answer, as `pulled` more files come, 50 ms apart,
     // which no scan holds before.
-    let mut wait = |pulled: u32| {
+    let wait = |cx: &mut Context, stack: &mut Stack, pulled: u32| {
         let start = SystemTime::now();
         let asked = start.duration_since(SystemTime::UNIX_EPOCH);
         let asked = u64::try_from(asked.expect("after it").as_millis()).expect("fits") + 1;
@@ -3851,8 +3852,8 @@ fn files_count_as_looked_at_once_a_scene_refused_at_first_has_applied() {
             if more < pulled {
                 fs::write(dir.0.join(format!("{more}.wav")), "").expect("written");
             }
-            crate::api::take_files(&mut cx, &mut stack);
-            if files_looked(&cx, &stack).is_some_and(|looked| looked >= asked) {
+            crate::api::take_files(cx, stack);
+            if files_looked(cx, stack).is_some_and(|looked| looked >= asked) {
                 let applied = |n| cx.world().entity(scenes::part(n, 0xb2)).is_some();
                 let reload = cx.dev.reload.clone();
                 return (
@@ -3864,16 +3865,37 @@ fn files_count_as_looked_at_once_a_scene_refused_at_first_has_applied() {
             thread::sleep(Duration::from_millis(3));
         }
     };
-    wait(0);
+    let asks = |cx: &Context, stack: &Stack| {
+        let asked = cx.ask_assets().expect("a thread watches");
+        files_looked(cx, stack);
+        cx.ask_assets().expect("a thread watches") - asked - 1
+    };
+    wait(&mut cx, &mut stack, 0);
     let lamp = scenes::prefab(&[(0xa1, None), (0xb2, Some(0xa1))]);
     let refused = || Some("asset.no_prefab".to_owned());
+    let named = |n: u32| format!("00000000000000f{n}");
+    let meta = |n: u32| {
+        let meta = gg_api::asset::Meta::new(named(n).parse().expect("an ID")).text();
+        fs::write(prefabs.join(format!("{n}.prefab.meta")), meta).expect("written");
+    };
+    let four = prefabs.join("4.prefab");
+    scenes::save(&four, &lamp, 0);
+    meta(4);
+    wait(&mut cx, &mut stack, 0);
+    assert!(cx.world().assets().prefab(&named(4)).is_some());
+    assert_eq!(asks(&cx, &stack), 0);
+    let links = lamp.replace("Transform: ()", "PrefabRoot: (\"00000000000000f3\")");
+    scenes::save(&four, &links, 2);
+    wait(&mut cx, &mut stack, 0);
+    assert_eq!(asks(&cx, &stack), 1);
+    fs::remove_file(&four).expect("removed");
+    assert_eq!(asks(&cx, &stack), 0);
     let mut links = String::new();
     for (n, broken) in [(1, false), (2, true)] {
-        let id = format!("00000000000000f{n}");
+        let id = named(n);
         let file = prefabs.join(format!("{n}.prefab"));
-        let meta = gg_api::asset::Meta::new(id.parse().expect("an ID")).text();
         let first = if broken { "(ent" } else { &*lamp };
-        fs::write(prefabs.join(format!("{n}.prefab.meta")), meta).expect("written");
+        meta(n);
         scenes::save(&file, first, 0);
         let scene = match n {
             1 => scenes::lamp_scene(&id, ""),
@@ -3882,18 +3904,19 @@ fn files_count_as_looked_at_once_a_scene_refused_at_first_has_applied() {
                 scenes::lamp_scene("00000000000000f1", &links)
             }
         };
-        scenes::save(&dir.0.join("scenes/main.ron"), &scene, 2 * n);
+        scenes::save(&dir.0.join("scenes/main.ron"), &scene, 2 * u64::from(n));
         if broken {
-            assert_eq!(wait(0), (refused(), [true, false]));
+            assert_eq!(wait(&mut cx, &mut stack, 0), (refused(), [true, false]));
             scenes::save(&file, &lamp, 2);
         }
         let pulled = if broken { 0 } else { 8 };
-        assert_eq!(wait(pulled), (None, [true, broken]), "{n}");
+        let done = wait(&mut cx, &mut stack, pulled);
+        assert_eq!(done, (None, [true, broken]), "{n}");
     }
     let gone = links.replace("00000000000000f2", "00000000000000f3");
     let scene = scenes::lamp_scene("00000000000000f1", &gone);
     scenes::save(&dir.0.join("scenes/main.ron"), &scene, 6);
-    assert_eq!(wait(0), (refused(), [true, true]));
+    assert_eq!(wait(&mut cx, &mut stack, 0), (refused(), [true, true]));
 }
 
 /// A spectrogram of a sound under the root is written where asked and measures the sound. One of

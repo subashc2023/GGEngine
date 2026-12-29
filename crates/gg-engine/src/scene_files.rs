@@ -817,12 +817,25 @@ mod watch {
             });
         }
 
-        /// Whether a scene file or a prefab holds a text that was refused, or that waits for a
-        /// lockstep tick.
-        pub(crate) fn refuses_files(&self) -> bool {
+        /// Whether a scan of the assets may have a saved file apply, or go by its ID.
+        ///
+        /// It may for a scene file or a prefab whose text was refused or waits for a lockstep tick,
+        /// and for a prefab whose ID no scan has found. A file gone since doesn't count.
+        pub(crate) fn needs_scan(&self) -> bool {
             let kept = self.dev.kept.iter().map(|kept| kept.file());
-            let mut files = watched(&self.scene.scenes, self.dev.edited.as_ref()).chain(kept);
-            !self.dev.refused_prefabs.is_empty() || files.any(|file| file.dev.read.is_some())
+            let files = watched(&self.scene.scenes, self.dev.edited.as_ref()).chain(kept);
+            let files = files.filter(|file| file.dev.read.is_some());
+            let assets = self.world().assets();
+            let refused = self.dev.refused_prefabs.iter();
+            let refused = refused.map(|refused| assets.prefab_path(refused.prefab));
+            let unnamed = assets.prefab_texts().map(|(path, _)| path);
+            let unnamed = unnamed.filter(|path| assets.catalog().id(path).is_none());
+            let root = self.project.root.as_deref();
+            let prefabs = refused.chain(unnamed);
+            files
+                .map(|file| file.path.clone())
+                .chain(prefabs.map(|path| super::path_of(root, path)))
+                .any(|path| path.exists())
         }
 
         fn offer_again(&mut self, due: impl Fn(&Self, &str) -> bool) {
