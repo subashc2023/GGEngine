@@ -32,8 +32,9 @@
 //! other hears this end direct. It sends to the proven address a packet came from latest, whatever
 //! addresses not proven, such as forged sources, packets came from since. So a way that works only
 //! one way is never taken, and the ends settle on the same way. A direct way that stops falls back
-//! to the relay within the quiet and probes again for [`PUNCH`]. Routers that map each destination
-//! their own way leave the packets on the relay.
+//! to the relay within the quiet and probes again: for [`PUNCH`], then each [`CONSENT`] until a way
+//! is direct again. Routers that map each destination their own way leave the packets on the relay,
+//! and a link that never went direct stops probing after [`PUNCH`].
 //!
 //! The quiet is a few of the other end's gaps between direct packets ([`GAPS`]), from [`QUIET`] to
 //! [`MOST_QUIET`]. So an end sending a few packets a second, like one running a few frames a
@@ -50,9 +51,9 @@
 //! (RFC 7675 consent freshness). So an end can't aim packets at another host behind its own IP,
 //! such as a carrier-grade NAT's, or keep drawing packets to a reassigned port.
 //!
-//! A link without a relay probes on because it has no other way, and an end whose frames are held,
-//! as at a script's breakpoint, answers nothing until they resume. A packet from the address then
-//! draws a probe at once ([`Path::called`]).
+//! A link without a relay, or one that went direct, probes on because an end whose frames are held,
+//! as at a script's breakpoint, answers nothing until they resume. A packet that then comes direct
+//! draws a probe at once ([`Path::called`]). The probes until then keep this end's router open to it.
 //!
 //! The path is a state machine without a clock, I/O or randomness: a link gives it each instant
 //! and each challenge.
@@ -62,7 +63,8 @@ use std::time::{Duration, Instant};
 
 /// How long a link probes the other's addresses before it gives up.
 ///
-/// A link without a relay doesn't give up: it then probes its one address every [`CONSENT`].
+/// A link without a relay, or one that has gone direct, doesn't give up: it then probes every
+/// [`CONSENT`].
 ///
 /// Probing starts once the link is given the addresses, or after a direct way stops. An `at`
 /// starts it at most once a `PUNCH`. A later `at` that comes sooner extends probing: it starts it
@@ -70,7 +72,7 @@ use std::time::{Duration, Instant};
 pub(super) const PUNCH: Duration = Duration::from_secs(5);
 
 /// How often a proven candidate is re-probed with a fresh challenge for consent freshness (RFC
-/// 7675), and how often a link without a relay probes on past [`PUNCH`].
+/// 7675), and how often a link that doesn't give up probes on past [`PUNCH`].
 pub(super) const CONSENT: Duration = Duration::from_secs(5);
 
 /// How long a candidate's proof stays valid without a fresh consent echo before expiring (RFC
@@ -177,7 +179,7 @@ pub(super) struct Path {
     probed: [Option<(SocketAddr, Instant)>; CANDIDATES],
     ours: Option<SocketAddr>,
     alone: bool,
-    /// Whether a packet has come from that one address since the last step ([`called`](Self::called)).
+    /// Whether a packet has come direct since the last step ([`called`](Self::called)).
     called: bool,
     /// Whether an `at` waits to start probing, and when an `at` last started it.
     pending: bool,
@@ -192,6 +194,8 @@ pub(super) struct Path {
     /// Whether the other's latest packet said it hears this end direct.
     confirmed: bool,
     direct: bool,
+    /// Whether a link through a relay has gone direct, so it probes on until it does again.
+    went_direct: bool,
     /// The challenges this end last answered, and when ([`answer`](Self::answer)).
     answered: [Option<(u64, Instant)>; CANDIDATES],
 }
@@ -248,8 +252,8 @@ impl Path {
         self.alone = true;
     }
 
-    /// Notes that a packet came from the one address of a link without a relay. While the address
-    /// isn't proven, the next step probes it without waiting out a [`CONSENT`].
+    /// Notes that a packet came direct. While packets don't go direct, the next step of a link that
+    /// probes on probes without waiting out a [`CONSENT`].
     pub(super) fn called(&mut self) {
         self.called = true;
     }
@@ -269,6 +273,7 @@ impl Path {
     ///   forged sources can't push a proven address out.
     pub(super) fn came(&mut self, from: Option<SocketAddr>, confirms: bool, now: Instant) {
         if let Some(from) = from.map(canonical) {
+            self.called();
             if let Some(last) = self.heard {
                 let gap = now.saturating_duration_since(last);
                 if gap >= self.gap {
@@ -336,8 +341,8 @@ impl Path {
     /// address, as the module says; proven addresses also draw rotated consent probes every
     /// [`CONSENT`]. Otherwise packets go through the relay, or are lost on a link without one.
     /// While probing, each candidate is probed for [`PUNCH`] ([`probes`](Self::probes)), drawing
-    /// challenges from `challenge`, then reports [`Change::Unpunched`]. A link without a relay goes
-    /// on probing after that, each [`CONSENT`].
+    /// challenges from `challenge`, then reports [`Change::Unpunched`]. A link without a relay, or
+    /// one that has gone direct, goes on probing after that, each [`CONSENT`].
     pub(super) fn step(
         &mut self,
         now: Instant,
@@ -359,8 +364,8 @@ impl Path {
                 }
             }
         }
+        let called = std::mem::take(&mut self.called);
         if self.alone {
-            let called = std::mem::take(&mut self.called);
             if let Some(only) = self.candidates[0]
                 && only.proven
             {
@@ -404,6 +409,7 @@ impl Path {
         if let Some(to) = self.proven_heard().filter(|_| self.confirmed) {
             if !std::mem::replace(&mut self.direct, true) {
                 change = Some(Change::Direct(to));
+                self.went_direct = true;
             }
             self.probing = None;
             let probes = self.consent_probes(now, &mut challenge);
@@ -423,8 +429,9 @@ impl Path {
         if !probing && self.probing.take().is_some() {
             change = Some(Change::Unpunched);
         }
-        let probes = if probing {
-            self.probes(now, REPROBE, challenge)
+        let probes = if probing || self.went_direct {
+            let every = if probing || called { REPROBE } else { CONSENT };
+            self.probes(now, every, challenge)
         } else {
             [None; CANDIDATES]
         };
@@ -1285,6 +1292,88 @@ mod tests {
         path.look(last + MOST_QUIET);
         let (ways, change) = path.step(last + MOST_QUIET, || None);
         assert_eq!((ways.direct, change), (None, Some(Change::Stopped)));
+    }
+
+    /// A link that went direct goes direct again once the other end's frames resume, held for
+    /// longer than a proof lasts. Meanwhile it probes each [`CONSENT`] past [`PUNCH`].
+    ///
+    /// Each end sends 50 packets a second, and hears the other at once. What comes to the held end
+    /// waits in its socket.
+    #[test]
+    fn a_link_goes_direct_again_after_the_other_end_is_held() {
+        /// An end: its path, what waits in its socket, and the challenges answered on the stream.
+        struct End {
+            path: Path,
+            at: SocketAddr,
+            socket: Vec<(Option<SocketAddr>, bool, Option<u64>)>,
+            stream: Vec<u64>,
+            direct: bool,
+            probes: usize,
+        }
+        /// A frame of `end`: it takes what came and sends a packet and the probes due to `other`.
+        fn frame(end: &mut End, other: &mut End, now: Instant, drawn: &mut Drawn) {
+            end.path.look(now);
+            for challenge in end.stream.drain(..) {
+                end.path.echoed(challenge, now);
+            }
+            for (from, hears, probe) in end.socket.drain(..) {
+                end.path.came(from, hears, now);
+                if let Some(challenge) = probe.filter(|&probe| end.path.answer(probe, now)) {
+                    other.stream.push(challenge);
+                }
+            }
+            let hears = end.path.hears_direct();
+            let (ways, _) = end.path.step(now, || drawn.next());
+            end.direct = ways.direct.is_some();
+            other
+                .socket
+                .push((ways.direct.map(|_| end.at), hears, None));
+            for probe in ways.probes.into_iter().flatten() {
+                assert_eq!(probe.to, other.at);
+                end.probes += 1;
+                other
+                    .socket
+                    .push((Some(end.at), hears, Some(probe.challenge)));
+            }
+        }
+        let mut drawn = Drawn::default();
+        let [mut ours, mut theirs] = ["203.0.113.7:40000", "198.51.100.7:40000"].map(|text| End {
+            path: Path::default(),
+            at: at(text),
+            socket: Vec::new(),
+            stream: Vec::new(),
+            direct: false,
+            probes: 0,
+        });
+        ours.path.at([theirs.at; 2], ours.at);
+        theirs.path.at([ours.at; 2], theirs.at);
+        let mut now = Instant::now();
+        let mut play = |ours: &mut End, theirs: &mut End, held: bool, time: Duration| {
+            let end = now + time;
+            while now < end {
+                now += 20 * MS;
+                frame(ours, theirs, now, &mut drawn);
+                if !held {
+                    frame(theirs, ours, now, &mut drawn);
+                }
+            }
+        };
+        play(&mut ours, &mut theirs, false, Duration::from_secs(1));
+        assert!(ours.direct && theirs.direct);
+        for held in [
+            QUIET + PUNCH,
+            CONSENT_EXPIRY + 2 * PUNCH,
+            20 * CONSENT_EXPIRY,
+        ] {
+            play(&mut ours, &mut theirs, true, MOST_QUIET + PUNCH);
+            assert!(!ours.direct, "through the relay");
+            ours.probes = 0;
+            play(&mut ours, &mut theirs, true, held);
+            let most = held.as_secs() / CONSENT.as_secs() + 1;
+            assert!(ours.probes as u64 <= most, "{} in {held:?}", ours.probes);
+            play(&mut ours, &mut theirs, false, Duration::from_secs(1));
+            assert!(ours.direct && theirs.direct, "held for {held:?}");
+        }
     }
 
     /// A way that works only one way is never taken, its address proven or not.

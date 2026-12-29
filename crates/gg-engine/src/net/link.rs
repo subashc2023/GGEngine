@@ -715,9 +715,11 @@ impl Link {
                 direct_came,
                 trip_ms,
                 "The link's packets go through the relay again: none came direct from an address \
-                 the other end proved for {} ms, or the other end had none; probing again for {} s",
+                 the other end proved for {} ms, or the other end had none; probing again for {} s, \
+                 then each {} s",
                 self.path.quiet().as_millis(),
-                path::PUNCH.as_secs()
+                path::PUNCH.as_secs(),
+                path::CONSENT.as_secs()
             ),
             Change::Unpunched if self.relayed.is_none() => warn!(
                 code = codes::NET_LINK.as_str(),
@@ -737,8 +739,10 @@ impl Link {
                 direct_came,
                 trip_ms,
                 "The link's packets go through the relay: no way direct to the other end worked \
-                 both ways within {} s, as routers that map each destination their own way have it",
-                path::PUNCH.as_secs()
+                 both ways within {} s, as routers that map each destination their own way have \
+                 it. A link that went direct before goes on probing each {} s",
+                path::PUNCH.as_secs(),
+                path::CONSENT.as_secs()
             ),
         }
     }

@@ -54,8 +54,9 @@ const PARALLEL_MIN: usize = 512;
 ///   way, and starts on the new one at the next tick. So does one whose recipe's inputs become
 ///   other items as mods load again.
 /// - **Errors.** A machine whose kind or recipe isn't in the data, or whose kind doesn't craft its
-///   recipe, warns (`machine.unknown`) and rests. It starts at the next tick once an edit or mods
-///   loading again give it a recipe to craft, and goes on with what it held if that's the one it had.
+///   recipe, warns (`machine.unknown`) and rests. It warns again of another it's set to and can't
+///   craft. It starts at the next tick once an edit or mods loading again give it a recipe to
+///   craft, and goes on with what it held if that's the one it had.
 /// - **Hooks.** A finished craft is heard by the machine's scripts' `crafted` hook in the next tick
 ///   (docs/LUAU.md).
 #[derive(Debug, PartialEq, Reflect)]
@@ -75,6 +76,9 @@ pub struct Machine {
     /// 0 takes them as for the recipe it has. While the machine rests without a recipe it can
     /// craft, it's even: the digest less 1, or 2 for 0.
     pub held_for: u64,
+    /// The digest of the kind and recipe it last warned it can't craft, or 0. Set to others it can't
+    /// craft, it warns again.
+    pub warned_for: u64,
     /// The tick its craft is done at, while it crafts or puts what it made.
     pub done_at: Option<u64>,
     /// How many of its craft's outputs it has put, once the craft is done.
@@ -102,6 +106,7 @@ impl Clone for Machine {
             output,
             held,
             held_for,
+            warned_for,
             done_at,
             put,
             made,
@@ -113,6 +118,7 @@ impl Clone for Machine {
         self.output = *output;
         self.held = *held;
         self.held_for = *held_for;
+        self.warned_for = *warned_for;
         self.done_at = *done_at;
         self.put = *put;
         self.made = *made;
@@ -129,11 +135,27 @@ impl Default for Machine {
             output: None,
             held: [0; MACHINE_SLOTS],
             held_for: 0,
+            warned_for: 0,
             done_at: None,
             put: 0,
             made: 0,
             asleep: None,
         }
+    }
+}
+
+impl Machine {
+    /// The digest of its kind and recipe ([`warned_for`](Self::warned_for)), never 0.
+    fn names(&self) -> u64 {
+        let mut digest = Digester::default();
+        digest.text(&self.kind);
+        digest.text(&self.recipe);
+        digest.0 | 1
+    }
+
+    /// Whether it rests for want of a recipe it can craft, and has warned of the names it has.
+    fn rests_unknown(&self) -> bool {
+        self.held_for & 1 == 0 && self.warned_for == self.names()
     }
 }
 
@@ -294,7 +316,8 @@ impl Clone for Busy {
 impl Busy {
     /// Queues the machines of `world` that joined a table or changed since it last looked, or all
     /// of them for another world, other `data` or an earlier tick than the last. One that starts on
-    /// a recipe ([`Plan::starts`]) is due now, whatever its rest.
+    /// a recipe ([`Plan::starts`]), or was set to names it can't craft, is due now, whatever its
+    /// rest.
     fn update(&mut self, world: &World, machine: ComponentId, tick: u64, data: &Data) {
         let reloaded = self.plans.sync_digest(data);
         let mut since = match self.seen {
@@ -324,7 +347,10 @@ impl Busy {
             let queue = |row: usize| {
                 let machine = &machines[row];
                 let starts = machine.held_for != 0
-                    && (plans.of(data, machine)).is_ok_and(|plan| plan.starts(machine));
+                    && match plans.of(data, machine) {
+                        Ok(plan) => plan.starts(machine),
+                        Err(_) => !machine.rests_unknown(),
+                    };
                 let until = match machine.asleep {
                     None => 0,
                     Some(_) if starts => 0,
@@ -343,7 +369,7 @@ impl Busy {
     }
 
     /// Takes the machines due a visit at tick `now` into `visits`, by ID, each once: those awake,
-    /// those that start on a recipe, and those resting until `now` or before, without an [`Asleep`]
+    /// those set to another recipe, and those resting until `now` or before, without an [`Asleep`]
     /// component.
     fn take_due(&mut self, world: &World, now: u64) {
         self.ready.clear();
@@ -356,7 +382,7 @@ impl Busy {
             };
             let due_now = match machine.asleep {
                 None => true,
-                // Queued this tick, to start on a recipe.
+                // Queued this tick, to start on a recipe or warn of names it can't craft.
                 Some(_) if due.until == 0 => true,
                 Some(Asleep { until }) => until == Some(due.until),
             };
@@ -831,6 +857,7 @@ fn rest_unknown(world: &mut World, entity: Entity, what: &'static str) {
     draw(world, entity, 0);
     let machine = world.get_mut::<Machine>(entity).expect("due");
     machine.held_for = (machine.held_for & !1).max(2);
+    machine.warned_for = machine.names();
     machine.asleep = Some(Asleep { until: None });
 }
 
@@ -1191,6 +1218,7 @@ mod tests {
     }
 
     /// A machine whose recipe isn't its kind's, or isn't in the data, warns and rests until woken.
+    /// Set to others the data lacks, it warns once of each, whether it rested, crafted or starved.
     #[test]
     fn a_machine_of_what_the_data_lacks_warns_and_sleeps() {
         let logged = crate::testing::logged();
@@ -1212,6 +1240,25 @@ mod tests {
             .filter(|code| !code.is_empty())
             .collect();
         assert_eq!(codes, ["machine.unknown"; 2]);
+
+        let set = |world: &mut World, entity, recipe: &str, number| {
+            for number in number..number + 4 {
+                // Written each tick, as a script may, it's another recipe the first time alone.
+                world.get_mut::<Machine>(entity).expect("alive").recipe = recipe.to_owned();
+                tick(world, &data, number);
+            }
+            let warned = logged.codes.try_iter();
+            warned.filter(|code| code == "machine.unknown").count()
+        };
+        assert_eq!(set(&mut world, smelter, "steel", 4), 1, "resting");
+        assert_eq!(set(&mut world, smelter, "steel", 8), 0, "the same");
+        assert_eq!(set(&mut world, smelter, "plate", 12), 0, "one it has");
+        let smelting = world.get::<Machine>(smelter).expect("alive");
+        assert!(smelting.asleep.is_some() && smelting.held_for & 1 == 1);
+        assert_eq!(set(&mut world, smelter, "steel", 16), 1, "from one it has");
+        let mut copy = world.clone();
+        assert_eq!(set(&mut copy, smelter, "steel", 20), 0, "said before");
+        assert_eq!(set(&mut copy, smelter, "bronze", 24), 1, "in a copy");
     }
 
     /// A world whose items have names keeps them, and their looks, as the data gains and loses

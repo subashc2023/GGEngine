@@ -1,5 +1,5 @@
 use gg_core::math::Vec3;
-use gg_renderer::{Mipmaps, Textures};
+use gg_renderer::{Mipmaps, Texture, Textures};
 use gg_world::WorldInternal;
 use gg_world::sheet::Described;
 
@@ -15,6 +15,16 @@ fn walker(clips: &[&str], directions: (u32, f32)) -> (World, Entity, Entity) {
     let texture = texture.expect("a texture");
     let mut world = World::seeded(1);
     (world.assets_mut()).add_texture(texture, "a.png".into(), "a".into());
+    bake(&mut world, texture, clips, directions);
+    let entity = world.spawn((Transform::IDENTITY, Gait::default()));
+    let shown = world.baked(texture, "ada").expect("a character");
+    let child = world.spawn((shown.transform, shown.sprite, shown.flipbook, shown.clip));
+    world.set_parent(child, Some(entity)).expect("alive");
+    (world, entity, child)
+}
+
+/// Gives `texture` a sheet of the character's `clips`.
+fn bake(world: &mut World, texture: Texture, clips: &[&str], directions: (u32, f32)) {
     let cells =
         SheetCells::from_parts([[256, 256], [32, 32]], (0, 8), (None, 1.0), [0.1, 0.0], &[]);
     let named = clips.iter().zip(0..).map(|(&clip, at)| {
@@ -35,11 +45,6 @@ fn walker(clips: &[&str], directions: (u32, f32)) -> (World, Entity, Entity) {
         packed: None,
     };
     world.assets_mut().set_sheet(texture, Some(described));
-    let entity = world.spawn((Transform::IDENTITY, Gait::default()));
-    let shown = world.baked(texture, "ada").expect("a character");
-    let child = world.spawn((shown.transform, shown.sprite, shown.flipbook, shown.clip));
-    world.set_parent(child, Some(entity)).expect("alive");
-    (world, entity, child)
 }
 
 /// Moves `entity` at `velocity` metres a second for `ticks` ticks, stepping animation in each.
@@ -214,7 +219,8 @@ fn a_sheet_of_one_direction_is_mirrored_to_go_left() {
 }
 
 /// A clip a game plays goes on to its end, one that loops until the game plays `idle`, and `die`
-/// for good.
+/// until the game plays another. One played once the last is over starts too, as does one that a
+/// bake brings later.
 #[test]
 fn a_clip_a_game_plays_goes_on() {
     let clips = ["idle", "walk", "slash", "sit", "die"];
@@ -239,6 +245,18 @@ fn a_clip_a_game_plays_goes_on() {
     play(&mut world, "ada/die");
     go(&mut world, entity, Vec2::X, 200);
     assert_eq!(playing(&world, child).0, "die");
+    play(&mut world, "ada/slash");
+    go(&mut world, entity, Vec2::X, 60);
+    assert_eq!(playing(&world, child).0, "slash", "after one that's over");
+    play(&mut world, "ada/roll");
+    go(&mut world, entity, Vec2::X, 60);
+    let sheet = world.get::<Sprite>(child).expect("a sprite").texture;
+    let baked = [&clips[..], &["roll"]].concat();
+    bake(&mut world, sheet.expect("a sheet"), &baked, (1, 0.0));
+    go(&mut world, entity, Vec2::X, 60);
+    assert_eq!(playing(&world, child).0, "roll", "baked once slash is over");
+    go(&mut world, entity, Vec2::X, 10);
+    assert_eq!(playing(&world, child).0, "walk");
 }
 
 /// A character with gravity goes by what it means to do: it jumps, falls and lands, and stands

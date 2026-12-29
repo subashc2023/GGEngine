@@ -208,9 +208,15 @@ pub(super) fn step(world: &mut World) {
 /// [`SheetClip::rate`] while the sheet lacks the clip.
 const LACKED: f32 = -1.0;
 
+/// Whether the next [`step`] starts `clip` if its sheet has it. Until then, its flipbook is the
+/// last clip's.
+pub(super) fn unstarted(clip: &SheetClip) -> bool {
+    clip.shown != clip.name || clip.rate == LACKED
+}
+
 /// Has `book` play the clip `clip` names in `cells`, from its start if it's new.
 fn play(clip: &mut SheetClip, book: &mut Flipbook, cells: &SheetCells) {
-    let renamed = clip.shown != clip.name;
+    let (starts, renamed) = (unstarted(clip), clip.shown != clip.name);
     if renamed {
         clip.shown.clone_from(&clip.name);
     }
@@ -227,7 +233,7 @@ fn play(clip: &mut SheetClip, book: &mut Flipbook, cells: &SheetCells) {
         }
         return;
     };
-    if renamed || clip.rate == LACKED {
+    if starts {
         start(book, named);
         clip.rate = named.rate;
     }

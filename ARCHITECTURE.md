@@ -1829,6 +1829,8 @@ A game can also host and join sessions from its own UI, so its players need no f
     joiner's and client's handshake. So the relay checks no one's right to a room.
   - Packets go direct by UDP hole punching where the routers let them. They go direct only while
     both ends hear each other directly, so a path that works in only one direction is never taken.
+    A direct path that stops, as while one end stops at a script's breakpoint, is probed until it
+    works again.
   - Each end probes the addresses the other names, and where the other's packets come from.
     Packets go direct only to one of them the other end proved (below).
   - The stream stays on the relay, because TCP's hole punching gets through fewer routers.

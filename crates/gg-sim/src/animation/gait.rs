@@ -491,7 +491,7 @@ fn walk(world: &mut World, entity: Entity, drawn: &mut Vec<Entity>) {
             || (gait.flies || clips.fly()) && ["fly", "hover"].contains(&&*shown.clip)
             || clips.of(was.pace).is_some_and(|named| named == shown)
             || was.pace == GaitPace::Work && works.map_or(shown.loops, |works| works == shown);
-        let held = !its && (!over(book) || shown.clip == "die");
+        let held = !its && (baked::unstarted(clip) || !over(book) || shown.clip == "die");
         turn(world, at, &gait, cells);
         let next = works.or_else(|| clips.of(gait.pace));
         if let Some(next) = next.filter(|_| !held) {
