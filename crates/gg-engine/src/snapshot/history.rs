@@ -1,6 +1,6 @@
 //! A local restart's undo history. No recorder or network session takes these logs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 
 use gg_world::WorldInternal;
@@ -14,7 +14,7 @@ use crate::layer::Edited;
 use crate::reflect::Value;
 use crate::reflect::text::{self, Text};
 use crate::scene_files::Open;
-use crate::{Context, EntityId, World};
+use crate::{Context, EntityId, Prefab, World};
 
 /// Bound the copy on the frame thread and the line on disk separately, across all authors.
 pub(crate) const MOST_BYTES: usize = 8 << 20;
@@ -96,6 +96,21 @@ impl History {
             authors: authors.copied(world.serial(), copy.serial()),
             held,
         })
+    }
+
+    /// Adds the prefabs of the instances that its logs may link again or put back to `linked`.
+    pub(super) fn linked_prefabs(&self, world: &World, run: &Run, linked: &mut HashSet<Prefab>) {
+        let Self::Taken { authors, held } = self else {
+            return;
+        };
+        for (_, log) in authors.logs(world) {
+            log.linked_prefabs(world, linked);
+        }
+        if let (Some((authors, _)), Run::Held { world, .. }) = (held, run) {
+            for (_, log) in authors.logs(world) {
+                log.linked_prefabs(world, linked);
+            }
+        }
     }
 
     /// Writes the `history` line, with `room` bytes for each world's.

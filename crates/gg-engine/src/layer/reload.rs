@@ -499,8 +499,8 @@ impl Context {
         Ok(())
     }
 
-    /// Has each loaded prefab hold what it did in `snapshot`'s run, and returns those whose files
-    /// hold another text, with that text.
+    /// Has each prefab whose text `snapshot` holds hold that, and returns those whose files hold
+    /// another text, with that text.
     ///
     /// So the worlds, scenes and logs a restore reads find the prefabs that made their instances.
     /// [`take_prefabs`](Self::take_prefabs) then has the instances take the files' texts.

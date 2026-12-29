@@ -7,6 +7,8 @@ mod history;
 pub use history::{RestoredLogs, SavedLogs};
 
 use std::cmp::Ordering;
+#[cfg(feature = "dev")]
+use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::{iter, mem};
@@ -722,6 +724,17 @@ impl Log {
         };
         let inverses = last.into_iter().flat_map(|entry| &entry.inverses);
         inverses.filter_map(Inverse::unlinked).collect()
+    }
+
+    /// Adds the prefab of each instance of `world` that an undo or a redo may link again or put
+    /// back to `linked`.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn linked_prefabs(&self, world: &World, linked: &mut HashSet<crate::Prefab>) {
+        let entries = self.done.iter().chain(&self.undone);
+        for inverse in entries.flat_map(|entry| &entry.inverses) {
+            linked.extend(inverse.linked_prefabs(world));
+        }
     }
 
     /// The place of the oldest entry done it keeps, counted from the first it ever did.

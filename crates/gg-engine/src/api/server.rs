@@ -2338,6 +2338,9 @@ fn taken(
         kept: (cx.dev.kept.iter()).map(|kept| kept.copied(logs)).collect(),
         edited_cached: (cx.dev.edited.as_ref())
             .map_or_else(Vec::new, |edited| edited.cached.clone()),
+        refused: (cx.dev.refused_prefabs.iter())
+            .map(|refused| refused.prefab)
+            .collect(),
         world,
         scenes: cx.scene.scenes.files.clone(),
         cached: cx.scene.scenes.cached.clone(),

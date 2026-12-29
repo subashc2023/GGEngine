@@ -1241,10 +1241,13 @@ fn snapshot_file(cx: &Context) -> Vec<u8> {
     };
     let kept: Vec<_> = cx.dev.kept.iter().map(|kept| kept.copied(true)).collect();
     let history = snapshot::History::take(cx, cx.world(), &run);
+    let refused = cx.dev.refused_prefabs.iter();
+    let refused: Vec<_> = refused.map(|refused| refused.prefab).collect();
     let playback = snapshot::Playback {
         history: history.as_ref(),
         kept: &kept,
         edited_cached: &edited.cached,
+        refused: &refused,
         ..snapshot::Playback::default()
     };
     snapshot::write_paused(&of, &run, playback, "Tested", &[], 3).expect("written")
@@ -1770,6 +1773,73 @@ fn a_restart_has_instances_take_what_changed_in_their_prefabs() {
     cx.reload_prefab(prefab, &a, now, false);
     assert_eq!(engines(&cx), taken);
     saves_only_its_own(&mut cx);
+}
+
+/// A snapshot holds the text of each prefab that instances link, and of no other whose file loads.
+///
+/// They are the instances of the world that plays, of the world as edited, of a scene edited in
+/// play, and of what an undo puts back, and those of the prefabs that these link.
+#[test]
+fn a_snapshot_holds_the_prefabs_that_instances_link() {
+    let id = |n: u64| EntityId::new(n).expect("not zero");
+    let of = |n: u64, prefab: &str| {
+        format!("\"{n:016x}\": (PrefabRoot: (\"{prefab}.prefab\"), Transform: ()),\n")
+    };
+    let scene = |entities: String| format!("(entities: {{\n{entities}}})\n");
+    let dir = Scratch::new("snapshot-prefabs");
+    project(&dir.0, 1);
+    for name in ["deleted", "level", "nested", "other", "played"] {
+        let text = prefab(&[(0xa1, None)]);
+        save(&dir.0.join(format!("{name}.prefab")), &text, 0);
+    }
+    let nests = "\"00000000000000b2\": (Parent: (\"00000000000000a1\"), PrefabRoot: \
+                 (\"nested.prefab\"), Transform: ()),\n})\n";
+    let nests = prefab(&[(0xa1, None)]).replace("})\n", nests);
+    save(&dir.0.join("edited.prefab"), &nests, 0);
+    let main = scene(of(0x10, "edited") + &of(0x11, "deleted"));
+    save(&dir.0.join("scenes/main.ron"), &main, 0);
+    save(
+        &dir.0.join("scenes/level.ron"),
+        &scene(of(0x20, "level")),
+        0,
+    );
+    save(&dir.0.join("scenes/last.ron"), &scene(String::new()), 0);
+    let (mut cx, mut stack) = (started(&dir.0), Stack::default());
+    look_now(&mut cx, &mut stack);
+    // Only the prefab that gave it names the one it links.
+    let nested = cx.world().entity(part(0x10, 0xb2)).expect("alive");
+    cx.world_mut().despawn(nested).expect("alive");
+    let names = |cx: &Context| {
+        let file = Snapshot::parse(snapshot_file(cx), "kept".to_owned(), "Tested").expect("read");
+        let names = file.prefabs.iter().map(|(path, text)| {
+            assert_eq!(
+                *text,
+                fs::read_to_string(dir.0.join(path)).expect("read"),
+                "{path}"
+            );
+            path.trim_end_matches(".prefab").to_owned()
+        });
+        let mut names: Vec<String> = names.collect();
+        names.sort_unstable();
+        names
+    };
+    stack.play(&mut cx, 0);
+    let delete = vec![Operation::Delete { entity: id(0x11) }];
+    apply(&mut cx, &mut stack, "gg", delete);
+    change(&mut cx, "scenes/level.ron");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(id(0x20), 3.0)]);
+    change(&mut cx, "scenes/last.ron");
+    let other = cx.add_prefab("other", "other.prefab").expect("loads");
+    let expected = ["deleted", "edited", "level", "nested"];
+    assert_eq!(names(&cx), expected);
+    let played = cx.add_prefab("played", "played.prefab").expect("loads");
+    let spawned = played.spawn(cx.world_mut(), Transform::IDENTITY);
+    spawned.expect("spawned");
+    assert_eq!(names(&cx), [&expected[..], &["played"]].concat());
+    let bad = "(entities: {\"00000000000000a1\": (Unknown: ())})".to_owned();
+    cx.reload_prefab(other, &dir.0.join("other.prefab"), bad, false);
+    let refused = [&expected[..], &["other", "played"]].concat();
+    assert_eq!(names(&cx), refused, "as it was before its file");
 }
 
 /// A prefab saved while a copy plays holds its entities as the scene as edited has them, in the

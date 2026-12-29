@@ -1093,7 +1093,7 @@ impl Dev {
 /// A prefab's text as its file holds it, which a reload refused.
 #[cfg(feature = "dev")]
 pub(crate) struct RefusedPrefab {
-    prefab: crate::Prefab,
+    pub(crate) prefab: crate::Prefab,
     path: PathBuf,
     pub(crate) text: String,
     /// Whether the next [`Context::take_reloaded`] reloads it again.

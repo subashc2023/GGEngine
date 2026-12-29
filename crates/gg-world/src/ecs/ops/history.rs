@@ -278,6 +278,23 @@ fn out(row: &Row) -> impl Iterator<Item = (ComponentId, &dyn AnyColumn)> {
 }
 
 impl Inverse {
+    /// The prefabs of the instances it links again or puts back.
+    pub(in crate::ecs) fn linked_prefabs(&self, world: &World) -> impl Iterator<Item = Prefab> {
+        let mut undo = &self.undo;
+        while let Undo::Exclusive { undo: inner, .. } | Undo::Model { inner, .. } = undo {
+            undo = inner;
+        }
+        let link = match undo {
+            Undo::Relink { put, .. } => put.link.as_deref(),
+            Undo::Link { column, .. } => Some(&**column),
+            _ => None,
+        };
+        let link = link.map(|column| column.vec::<PrefabRoot>()[0].0);
+        let taken = self.undo.taken();
+        link.into_iter()
+            .chain(taken.filter_map(|taken| prefab_of(world, out(&taken.row))))
+    }
+
     /// It for another run, or why that run can't undo with it.
     ///
     /// A snapshot ends every gesture and append, so the whole column kept for a set's exact

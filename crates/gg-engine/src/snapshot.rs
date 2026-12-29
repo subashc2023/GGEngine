@@ -37,9 +37,10 @@
 //! - a `kept` line for each scene other than the open one that authors edited as a copy played it,
 //!   as JSON: its path, its file's text as last applied, its text and world as edited, the IDs made
 //!   and the authors' history of it;
-//! - for a local run, a `prefab` line for each prefab loaded: its path, and the text that made its
-//!   instances, written like a recording's values. A restored run that can stop has them take what
-//!   the file holds now in its place;
+//! - for a local run, a `prefab` line for each prefab that an instance links, in a world or in the
+//!   history, for each that those prefabs link, and for each whose file's text the run refused. It
+//!   holds the prefab's path and the text that made its instances, written like a recording's
+//!   values. A restored run that can stop has them take what the file holds now in its place;
 //! - the scene files' texts the run keeps for scene changes
 //!   ([`Context::scene_text`](crate::Context::scene_text)), on `cached` lines: path, author and
 //!   text, written like a recording's values. A snapshot of what a server's client sees leaves
@@ -118,6 +119,8 @@ use gg_core::{Error, Result};
 use gg_diag::Code;
 #[cfg(feature = "dev")]
 use gg_world::WorldInternal;
+#[cfg(feature = "dev")]
+use gg_world::registry::AssetRefs;
 use tracing::{info, warn};
 
 use crate::assets::Asset;
@@ -223,6 +226,9 @@ pub(crate) struct Playback<'a> {
     /// The scene files' texts the world as edited keeps ([`Edited`](crate::layer::Edited)).
     #[cfg(feature = "dev")]
     pub(crate) edited_cached: &'a [SceneFile],
+    /// The prefabs whose files hold a text the run refused, which go on with what they held.
+    #[cfg(feature = "dev")]
+    pub(crate) refused: &'a [crate::Prefab],
 }
 
 /// Like [`write()`], with a paused simulation and queued commands.
@@ -331,12 +337,7 @@ pub(crate) fn write_paused(
         for scene in playback.kept {
             kept::write(&mut out, scene, room);
         }
-        for (path, text) in world.assets().prefab_texts() {
-            let strings = [path, text].map(|string| Value::String(string.to_owned()));
-            out.push_str("prefab ");
-            crate::recording::text::write(&mut out, &Value::List(strings.into()), world);
-            out.push('\n');
-        }
+        write_prefabs(&mut out, world, run, &playback);
     }
     let folder = seen
         .and(world.world_cells())
@@ -394,6 +395,47 @@ pub(crate) fn write_paused(
     out.push_str("end\n");
     file.extend_from_slice(out.as_bytes());
     Ok(file)
+}
+
+/// Writes a `prefab` line for each prefab whose text a restart needs beside its file's.
+///
+/// - Those that the instances of the worlds and of their logs link, and those that these prefabs
+///   link: a restart finds what the texts gave the instances.
+/// - Those refused, which spawn as they did until their files load.
+#[cfg(feature = "dev")]
+fn write_prefabs(out: &mut String, world: &World, run: &Run, playback: &Playback<'_>) {
+    let _zone = gg_core::zone!();
+    let mut linked: HashSet<_> = playback.refused.iter().copied().collect();
+    world.linked_prefabs(&mut linked);
+    if let Run::Held { world, .. } = run {
+        world.linked_prefabs(&mut linked);
+    }
+    if let Some(history) = playback.history {
+        history.linked_prefabs(world, run, &mut linked);
+    }
+    for kept in playback.kept {
+        kept.world.linked_prefabs(&mut linked);
+        for (_, log) in kept.authors.logs(&kept.world) {
+            log.linked_prefabs(&kept.world, &mut linked);
+        }
+    }
+    let mut assets = AssetRefs {
+        prefabs: linked.into_iter().collect(),
+        ..AssetRefs::default()
+    };
+    world.expand_prefab_assets(&mut assets);
+    assets.prefabs.sort_unstable();
+    for prefab in assets.prefabs {
+        // A stand-in has none.
+        let Some(text) = world.assets().prefab_text(prefab) else {
+            continue;
+        };
+        let strings = [world.assets().prefab_path(prefab), text];
+        let strings = strings.map(|string| Value::String(string.to_owned()));
+        out.push_str("prefab ");
+        crate::recording::text::write(out, &Value::List(strings.into()), world);
+        out.push('\n');
+    }
 }
 
 /// Writes `out`'s lines into `file`, then `world`'s `world` line and bytes, seeing what `seen`

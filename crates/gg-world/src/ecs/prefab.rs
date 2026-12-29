@@ -788,6 +788,13 @@ impl World {
         }
     }
 
+    /// Adds the prefab that each instance links to `linked`, those inside others' prefabs too.
+    #[cfg(feature = "dev")]
+    #[doc(hidden)]
+    pub fn linked_prefabs(&self, linked: &mut HashSet<Prefab>) {
+        linked.extend(self.query::<&PrefabRoot>().map(|root| root.0));
+    }
+
     /// The IDs an instance of `prefab` rooted at entity `root` gives, without the root's.
     ///
     /// None where the prefab's template doesn't load.
