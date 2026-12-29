@@ -1212,6 +1212,42 @@ fn opaque_state_stays_with_its_element_and_comes_back_with_an_undo() {
     world.release(other);
 }
 
+/// A gesture that takes out opaque state after its first set of the field undoes whole, state
+/// included.
+#[test]
+fn a_gesture_that_takes_out_opaque_state_undoes_whole() {
+    let mut world = World::seeded(0x510a);
+    world.register::<Slots>().expect("registered");
+    let slots = |slots: &[(u32, u32)]| Slots {
+        slots: (slots.iter())
+            .map(|&(at, handle)| Slot {
+                at,
+                handle: Handle(handle),
+            })
+            .collect(),
+        form: crate::reflect::fixtures::Form::Point,
+    };
+    let start = slots(&[(1, 10), (2, 20)]);
+    let entity = world.spawn(start.clone());
+    let mut log = Log::default();
+    for to in [&[(3, 0), (4, 0)][..], &[(3, 0)], &[(5, 0)]] {
+        let set = Operation::Set {
+            entity: world.id(entity).expect("alive"),
+            component: "Slots".into(),
+            path: String::new(),
+            value: slots(to).to_value(),
+        };
+        log.amend(&mut world, set).expect("set");
+    }
+    assert_eq!(log.edits().len(), 1);
+    for _ in 0..2 {
+        assert!(log.undo(&mut world).expect("undone"));
+        assert_eq!(world.get::<Slots>(entity), Some(&start));
+        assert!(log.redo(&mut world).expect("redone"));
+        assert_eq!(world.get::<Slots>(entity), Some(&slots(&[(5, 10)])));
+    }
+}
+
 /// An undo taken back, like a log's refused after it turned, leaves the inverse as before.
 ///
 /// Its next undo still brings back the variant switched from, opaque state included.

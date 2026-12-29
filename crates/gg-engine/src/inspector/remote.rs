@@ -190,6 +190,9 @@ mod imp {
     /// Another author's edit during a drag must interrupt it even if a poll saw the new value.
     struct Open {
         gesture: Gesture,
+        /// The one field the panels' gesture sets, by entity, component and path. `None` for the
+        /// link's, which sets any.
+        field: Option<(EntityId, String, String)>,
         number: u64,
         guard: Option<String>,
         refused: bool,
@@ -2197,8 +2200,8 @@ mod imp {
         /// It queues, in order:
         ///
         /// 1. the link's sets, creates and seals;
-        /// 2. the pass's sets of the picked entity's fields (a gesture's sets of one field join
-        ///    as one edit);
+        /// 2. the pass's sets of the picked entity's fields (a gesture's sets of one field are one
+        ///    edit);
         /// 3. its operations, each ending the gesture going on, like the link's creates;
         /// 4. the step the Edit menu or keys chose.
         ///
@@ -2439,13 +2442,16 @@ mod imp {
 
         /// Sets the field `edit` changes of `id`, in `gesture`'s edit.
         ///
-        /// It begins that edit if another edit or none goes on. Only the latest set of a field in
-        /// the gesture waits to be sent, after those made since its last.
+        /// It begins that edit if another edit or none goes on, or the panels' of another field.
+        /// Only the latest set of a field in the gesture waits to be sent, after those made since
+        /// its last.
         fn set(&mut self, id: EntityId, edit: Edit, gesture: Gesture) {
+            let field = (gesture == Gesture::Panels)
+                .then(|| (id, edit.component.clone(), edit.path.clone()));
             if self
                 .open
                 .as_ref()
-                .is_none_or(|open| open.gesture != gesture)
+                .is_none_or(|open| open.gesture != gesture || open.field != field)
             {
                 self.gestures = self.gestures.wrapping_add(1);
                 let guard = match gesture {
@@ -2454,6 +2460,7 @@ mod imp {
                 };
                 self.open = Some(Open {
                     gesture,
+                    field,
                     number: self.gestures,
                     guard,
                     refused: false,
@@ -4688,6 +4695,26 @@ mod imp {
                 Some(vec![a]),
                 "b gone, placed no more"
             );
+        }
+
+        /// The panels' sets of a field are one gesture, which a set of another field ends, as Tab
+        /// leads from a number typed to the next.
+        #[test]
+        fn the_panels_sets_of_another_field_are_another_edit() {
+            let mut remote = Remote::new("editor");
+            let mut numbers = Vec::new();
+            for (path, x) in [("x", 5.0), ("x", 50.0), ("y", 7.0)] {
+                let edit = Edit {
+                    component: "Transform".to_owned(),
+                    path: format!("translation.{path}"),
+                    value: Value::F64(x),
+                };
+                remote.set(id(1), edit, Gesture::Panels);
+                numbers.push(remote.open.as_ref().expect("a gesture").number);
+            }
+            assert_eq!(numbers[0], numbers[1]);
+            assert_ne!(numbers[1], numbers[2]);
+            assert_eq!(remote.shadow_done.len(), 2, "an undo each");
         }
 
         /// A gesture's sets of one field of several entities (a drag of several handles) go in one

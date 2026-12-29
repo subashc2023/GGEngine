@@ -218,6 +218,20 @@ impl World {
 }
 
 impl Field {
+    /// Whether one of the two holds the other, as [`overlaps`] says.
+    pub(super) fn overlaps(&self, other: &Field) -> bool {
+        self.beside(other) && overlaps(&self.path, &other.path)
+    }
+
+    /// Whether `outer` is it or holds it.
+    pub(super) fn within(&self, outer: &Field) -> bool {
+        self.beside(outer) && within(&self.path, &outer.path)
+    }
+
+    fn beside(&self, other: &Field) -> bool {
+        self.entity == other.entity && self.component == other.component
+    }
+
     /// Reflection reads array indices as numbers. Give all spellings of each one the same mark.
     pub(super) fn path(path: &str) -> String {
         let mut parts = path.split('[');
@@ -245,12 +259,14 @@ impl Field {
 ///
 /// `translation` contains `translation.x`. An empty path (all of a component) contains any path.
 fn overlaps(a: &str, b: &str) -> bool {
-    let within = |inner: &str, outer: &str| {
-        inner
-            .strip_prefix(outer)
-            .is_some_and(|rest| outer.is_empty() || rest.is_empty() || rest.starts_with(['.', '[']))
-    };
     within(a, b) || within(b, a)
+}
+
+/// Whether path `outer` equals or contains `inner`.
+fn within(inner: &str, outer: &str) -> bool {
+    inner
+        .strip_prefix(outer)
+        .is_some_and(|rest| outer.is_empty() || rest.is_empty() || rest.starts_with(['.', '[']))
 }
 
 #[cfg(test)]

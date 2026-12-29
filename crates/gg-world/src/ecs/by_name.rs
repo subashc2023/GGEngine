@@ -251,7 +251,9 @@ impl World {
     /// Sets the field at `path` in `entity`'s `component` and returns the old value.
     ///
     /// The old value sets the field back, unless code stored one the checks below refuse, such as
-    /// a number outside its bounds. Paths are as in [`get_field`](Self::get_field).
+    /// a number outside its bounds. An angle set past a quarter turn changes the rotation's other
+    /// angles too, so only the old rotation sets that back. Paths are as in
+    /// [`get_field`](Self::get_field).
     ///
     /// All of `value` is checked before anything changes, so a refusal changes nothing. The checks
     /// cover its kinds, its fields' bounds (a non-finite number is outside them), and unit length

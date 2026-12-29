@@ -2222,9 +2222,9 @@ fn a_guarded_set_checks_both_worlds_before_editing_either() {
     );
 }
 
-/// One gesture's sets of one field undo as one edit, of one or several entities.
+/// One gesture's sets undo as one edit, of one or several entities and fields.
 ///
-/// A gesture holds sets of one field, never two sets of one entity.
+/// Each apply of a gesture holds sets of one field, never two sets of one entity.
 #[test]
 fn a_gestures_sets_undo_as_one_edit() {
     let (mut api, session) = started("Api Gestures");
@@ -2242,14 +2242,16 @@ fn a_gestures_sets_undo_as_one_edit() {
         }
         let history: History = client.call_as("edits", ()).expect("the edits");
         let undone: Option<gg_api::Edit> = client.call_as("undo", ()).expect("undone");
-        // Two entities' sets, twice, as one gesture.
+        // Two entities' sets, then another field's, twice, as one gesture.
         for x in [4, 5] {
             let sets = [
                 set(&hero_id, "translation.x", x),
                 set(&foe_id, "translation.x", x),
             ];
-            let apply = json!({"operations": sets, "gesture": 10});
-            client.call_as::<Applied>("apply", apply).expect("sets");
+            for sets in [&sets[..], &[set(&foe_id, "scale.y", x)]] {
+                let apply = json!({"operations": sets, "gesture": 10});
+                client.call_as::<Applied>("apply", apply).expect("sets");
+            }
         }
         let both: History = client.call_as("edits", ()).expect("the edits");
         let undone_both: Option<gg_api::Edit> = client.call_as("undo", ()).expect("undone");
@@ -2299,14 +2301,13 @@ fn a_gestures_sets_undo_as_one_edit() {
         0,
         "the refused changed nothing"
     );
-    let x = |e| {
-        cx.world()
-            .get::<Transform>(e)
-            .expect("a transform")
-            .translation
-            .x
-    };
-    assert_eq!([x(hero), x(foe)], [0.0, 0.0], "both gestures undone whole");
+    let at = |e| cx.world().get::<Transform>(e).copied();
+    let start = Some(Transform::IDENTITY);
+    assert_eq!(
+        [at(hero), at(foe)],
+        [start; 2],
+        "both gestures undone whole"
+    );
 }
 
 /// An edit naming a texture no layer loaded has the texture loaded before the edit's read.

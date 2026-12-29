@@ -797,14 +797,15 @@ pub enum Operation {
 /// `gesture` numbers a client's gesture, such as a drag or a number typed. It's the same for all
 /// the gesture's sets.
 ///
-/// - A set of the field the client's last edit set, in the same gesture, joins that edit. It takes
-///   its value and keeps what undoes it, so the gesture undoes whole, of one entity or several.
+/// - A gesture's sets join the client's last edit if the same gesture made that, so the gesture
+///   undoes whole, whatever fields and entities it sets. After another author's set of one of its
+///   fields, it goes on as another edit.
 /// - Any other edit of the client's that reaches the world ends the gesture, refused there or not.
 ///   An edit refused as it's read (a bad ID, an unknown type, a value of another kind) doesn't.
 /// - A client's edits are those of every connection of its name. So a gesture's number must be
 ///   unique across them, as one counted from a random start is.
 /// - With a gesture, an apply is only sets, each of one component's field, no two of one entity.
-///   Otherwise it's refused with `api.bad_params`.
+///   Otherwise it's refused with `api.bad_params`. Sets of several fields go in an apply each.
 /// - While a copy plays, a gesture's set of a tile map's rows changes the world as edited only in
 ///   the tiles it changes, because the game may have changed others.
 ///   - A set of all the rows (`tiles`) is compared with the gesture's last set of them, so a stroke

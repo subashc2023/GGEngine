@@ -8,9 +8,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use gg_core::math::Quat;
 use gg_core::{Error, base64};
 use serde::{Deserialize, Serialize};
 
+use super::angle::Angle;
 use super::unlinked::{How, Unlike};
 use super::{
     Entity, EntityId, Excluded, Expanding, Inverse, Linked, Operation, Parent, Prefab, PrefabRoot,
@@ -95,6 +97,14 @@ enum Action {
     Set {
         set: Box<Action>,
         before: SavedRows,
+    },
+    /// A set of one of a rotation's angles, whose `set` is of the whole rotation: its [`Angle`].
+    Turn {
+        set: Box<Action>,
+        axis: u8,
+        was: f32,
+        to: f32,
+        left: [f32; 4],
     },
     Put {
         entity: u64,
@@ -286,6 +296,17 @@ impl Undo {
         };
         Ok(match self {
             Self::Apply(operation) => saving.operation(operation)?,
+            Self::Set {
+                set,
+                angle: Some(angle),
+                ..
+            } => Action::Turn {
+                set: Box::new(saving.operation(set)?),
+                axis: angle.axis,
+                was: angle.was,
+                to: angle.to,
+                left: angle.left.to_array(),
+            },
             Self::Set { set, before, .. } => {
                 let op = saving.operation(set)?;
                 let Operation::Set {
@@ -729,6 +750,7 @@ impl SavedInverse {
                     rows.push(before);
                     set
                 }
+                Action::Turn { set, .. } => set,
                 Action::Model { inner, nodes, .. } => {
                     rows.push(&nodes.rows);
                     inner
@@ -839,6 +861,28 @@ impl Action {
                         *before = holds_opaque(&column.value(0)).then_some(column);
                     }
                     _ => return None,
+                }
+                undo
+            }
+            Self::Turn {
+                set,
+                axis,
+                was,
+                to,
+                left,
+            } => {
+                let mut undo = set.restore(with, changed)?;
+                let left = Quat::from_array(left);
+                if axis > 2 || !left.is_normalized() {
+                    return None;
+                }
+                if let Undo::Set { angle, .. } = &mut undo {
+                    *angle = Some(Angle {
+                        axis,
+                        was,
+                        to,
+                        left,
+                    });
                 }
                 undo
             }
@@ -987,6 +1031,7 @@ fn operation(with: &Restoring<'_>, text: &str, named: Vec<(usize, Handle)>) -> O
             set: op,
             before: None,
             kept: None,
+            angle: None,
         }),
         _ => Some(Undo::Apply(op)),
     }

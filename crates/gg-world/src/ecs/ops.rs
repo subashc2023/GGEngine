@@ -11,6 +11,7 @@
 //!
 //! Only the [`Log`](super::Log) holds inverses, and it releases what they keep.
 
+mod angle;
 #[cfg(feature = "dev")]
 mod history;
 #[cfg(feature = "dev")]
@@ -23,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::{fmt, iter, mem};
 
+use gg_core::math::Quat;
 use gg_core::{Error, Result};
 use gg_diag::About;
 
@@ -36,6 +38,7 @@ use super::{Entity, EntityId, MAX_HIERARCHY_DEPTH, Parent, World};
 use crate::codes;
 use crate::reflect::{self, Ident, Reflect, Step, Value};
 use crate::{Model, ModelNode, ModelRoot, Prefab, PrefabRoot};
+use angle::Angle;
 use unlinked::Unlike;
 
 /// An authoring change to a world by a person or an agent; a [`Log`](super::Log) applies and
@@ -322,10 +325,13 @@ enum Undo {
     /// - `before` is the same, kept past settling where the old value held opaque parts the set
     ///   may have taken out (an element or variant). An undo refused for making what's opaque
     ///   restores the field from `before` ([`World::set_back_from`]).
+    /// - `angle` is the angle the operation set, where that was one of a rotation's. `set` then sets
+    ///   the whole rotation ([`World::turn_back`]).
     Set {
         set: Operation,
         kept: Option<Box<dyn AnyColumn>>,
         before: Option<Box<dyn AnyColumn>>,
+        angle: Option<Angle>,
     },
     /// Gives `entity` back the component a remove took, in a one-row column of its own.
     Put {
@@ -844,6 +850,7 @@ impl World {
                 set,
                 kept: Some(kept),
                 before,
+                angle,
             } = undo
         {
             let Operation::Set { value: put, .. } = &*set else {
@@ -857,6 +864,9 @@ impl World {
                 unreachable!("a set's inverse is a set");
             };
             *before = drops_opaque(held, &put).then(|| kept.cloned());
+            if let (Some(angle), Value::Quat(left)) = (angle, put) {
+                *angle = angle.reversed(left);
+            }
             return Ok(());
         }
         if let Undo::Relink { .. } = undo {
@@ -887,6 +897,11 @@ impl World {
             Undo::TakeOut { reparent, root } => {
                 self.applied_out_of(reparent, Some(*root), fit_models)?
             }
+            Undo::Set {
+                set,
+                angle: Some(angle),
+                ..
+            } => self.turn_back(set, angle, fit_models)?,
             Undo::Set { set, before, .. } => match self.applied_inner(set, fit_models) {
                 Err(error) if error.code() == codes::REFLECT_OPAQUE => match before {
                     Some(before) => self.set_back_from(set, &**before, fit_models)?,
@@ -1073,7 +1088,34 @@ impl World {
             },
             kept: Some(kept),
             before,
+            angle: None,
         })
+    }
+
+    /// Undoes the set of `angle`, one of a rotation's, and returns its redo.
+    ///
+    /// `set` sets the whole rotation back, which is right only if nothing has turned it since
+    /// ([`Angle::back`]). It's refused like `set` is.
+    fn turn_back(&mut self, set: &Operation, angle: &Angle, fit_models: bool) -> Result<Undo> {
+        let mut set = set.clone();
+        let mut left = None;
+        if let Operation::Set {
+            entity,
+            component,
+            path,
+            value: Value::Quat(before),
+        } = &mut set
+            && let Some(entity) = self.entity(*entity)
+            && let Ok(Value::Quat(now)) = self.get_field(entity, component, path)
+        {
+            *before = angle.back(now, *before);
+            left = Some(*before);
+        }
+        let mut redo = self.applied_inner(&set, fit_models)?;
+        if let Undo::Set { angle: redo, .. } = &mut redo {
+            *redo = left.map(|left| angle.reversed(left));
+        }
+        Ok(redo)
     }
 
     /// Swaps the field at `steps` of live `entity`'s component `id` with the same field of `held`, a
@@ -1145,10 +1187,15 @@ impl World {
     /// fields `later` made false join those `inverse` names, so undoing the gesture makes them
     /// true. The rest of `later` is let go, because the first set's inverse covers it.
     pub(super) fn join(&mut self, inverse: &mut Inverse, later: Inverse) {
+        inverse.join_turn(&later);
         let Inverse {
             world, undo, trues, ..
         } = later;
-        inverse.trues = trues;
+        // Those true at the first set too: other sets of the gesture may have made them false since,
+        // and are undone before this.
+        inverse.trues.extend(trues);
+        inverse.trues.sort_unstable();
+        inverse.trues.dedup();
         let (inner, excluded) = match undo {
             Undo::Exclusive { undo, excluded, .. } => (*undo, Some(excluded)),
             other => (other, None),
@@ -1525,8 +1572,25 @@ impl World {
                 let before_model: Option<Model> = is_model
                     .then(|| self.get::<ModelRoot>(handle).map(|&ModelRoot(model)| model))
                     .flatten();
+                let turned = self.turned_by(handle, component, path);
                 // Writes a link too. The relink below spawns its instance.
                 let old = self.write_field_inner(handle, component, path, value, true, false)?;
+                let (path, old, angle) = match (turned, old, value) {
+                    (Some((rotation, axis, before)), Value::F32(was), &Value::F32(to)) => {
+                        let left = self.get_field(handle, component, &rotation);
+                        let Ok(Value::Quat(left)) = left else {
+                            unreachable!("read before the set too");
+                        };
+                        let angle = Angle {
+                            axis,
+                            was,
+                            to,
+                            left,
+                        };
+                        (rotation, Value::Quat(before), Some(angle))
+                    }
+                    (_, old, _) => (path.clone(), old, None),
+                };
                 let before = drops_opaque(&old, value)
                     .then(|| kept.as_ref().map(|kept| kept.cloned()))
                     .flatten();
@@ -1534,11 +1598,12 @@ impl World {
                     set: Operation::Set {
                         entity: *entity,
                         component: component.clone(),
-                        path: path.clone(),
+                        path,
                         value: old,
                     },
                     kept,
                     before,
+                    angle,
                 };
                 if is_model {
                     let after_model = self.get::<ModelRoot>(handle).map(|&ModelRoot(model)| model);
@@ -1642,6 +1707,24 @@ impl World {
                 }
             }
         })
+    }
+
+    /// The rotation that a set of `entity`'s `component` at `path` turns, by its path, with the
+    /// axis and the rotation now, if `path` is one of a rotation's Euler angles.
+    ///
+    /// The set's undo puts back all of it. A rotation past a quarter turn has other angles than
+    /// those set, so one angle set back would leave another rotation.
+    fn turned_by(&self, entity: Entity, component: &str, path: &str) -> Option<(String, u8, Quat)> {
+        let (rotation, _) = path.rsplit_once('.')?;
+        let ty = self.components.ty(self.components.named(component)?);
+        let to = reflect::resolve(self.components.types(), &ty, path).ok()?;
+        let Some(&Step::Euler(axis)) = to.steps.last() else {
+            return None;
+        };
+        let Ok(Value::Quat(now)) = self.get_field(entity, component, rotation) else {
+            return None;
+        };
+        Some((rotation.to_owned(), axis, now))
     }
 
     fn copy_of(&self, entity: Entity, name: &str) -> Option<Box<dyn AnyColumn>> {
@@ -2699,11 +2782,7 @@ impl World {
             entities.sort_unstable();
             Reach::Entities(entities)
         };
-        let mut undo = &inverse.undo;
-        while let Undo::Exclusive { undo: inner, .. } | Undo::Model { inner, .. } = undo {
-            undo = inner;
-        }
-        match undo {
+        match inverse.innermost() {
             Undo::Apply(Operation::Remove { entity, component }) => {
                 Some(Reach::Component(*entity, component))
             }
@@ -2776,6 +2855,90 @@ impl Inverse {
         fields
     }
 
+    /// The field that `operation`, which it reverses, sets, if it sets one.
+    ///
+    /// A set of one of a rotation's angles sets all of the rotation, as its undo may.
+    pub(super) fn field(&self, operation: &Operation) -> Option<Field> {
+        match self.innermost() {
+            Undo::Set { set, .. } => field_of(set),
+            _ => field_of(operation),
+        }
+    }
+
+    /// Whether undoing this set also undoes a later set of the same field or of a part of it, whose
+    /// inverse is `later`.
+    ///
+    /// It doesn't where each took something else out: an instance's entities as each relinks it,
+    /// or something opaque that only `later` keeps. Nor where each set another of a rotation's
+    /// angles, because either may have to go back without the other.
+    pub(super) fn covers(&self, later: &Inverse) -> bool {
+        let axis = |inverse: &Inverse| match inverse.innermost() {
+            Undo::Set { angle, .. } => angle.map(|angle| angle.axis),
+            _ => None,
+        };
+        let turns = axis(self).is_none_or(|ours| axis(later).is_none_or(|theirs| ours == theirs));
+        !later.relinks() && (self.keeps_before() || !later.keeps_before()) && turns
+    }
+
+    /// Takes the turn of `later`, a set that joins this one's gesture, into this one's undo.
+    fn join_turn(&mut self, later: &Inverse) {
+        let (
+            Undo::Set {
+                set:
+                    Operation::Set {
+                        value: Value::Quat(before),
+                        ..
+                    },
+                angle: ours,
+                ..
+            },
+            Undo::Set {
+                set:
+                    Operation::Set {
+                        value: Value::Quat(found),
+                        ..
+                    },
+                angle: theirs,
+                ..
+            },
+        ) = (&mut self.undo, &later.undo)
+        else {
+            return;
+        };
+        let Some(angle) = ours else {
+            return;
+        };
+        // What turned it between the two stays.
+        *before = angle.back(*found, *before);
+        match theirs {
+            Some(theirs) => angle.join(theirs),
+            // A set of the whole rotation, whose undo puts back all of it.
+            None => *ours = None,
+        }
+    }
+
+    /// Whether a set's inverse keeps the component as it was before, for its undo.
+    pub(super) fn keeps_before(&self) -> bool {
+        match self.innermost() {
+            Undo::Set { before, .. } => before.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Whether it puts an instance's prefab back, with the entities that gave.
+    pub(super) fn relinks(&self) -> bool {
+        matches!(self.innermost(), Undo::Relink { .. })
+    }
+
+    /// Its undo without the exclusive fields and models' nodes round it.
+    fn innermost(&self) -> &Undo {
+        let mut undo = &self.undo;
+        while let Undo::Exclusive { undo: inner, .. } | Undo::Model { inner, .. } = undo {
+            undo = inner;
+        }
+        undo
+    }
+
     /// The exclusive fields its last [`World::undo`] made false on other entities, where they
     /// were true then.
     ///
@@ -2845,10 +3008,16 @@ impl Inverse {
         fn copied(undo: &Undo) -> Undo {
             match undo {
                 Undo::Apply(operation) => Undo::Apply(operation.clone()),
-                Undo::Set { set, kept, before } => Undo::Set {
+                Undo::Set {
+                    set,
+                    kept,
+                    before,
+                    angle,
+                } => Undo::Set {
                     set: set.clone(),
                     kept: kept.as_ref().map(|kept| kept.cloned()),
                     before: before.as_ref().map(|before| before.cloned()),
+                    angle: *angle,
                 },
                 Undo::Put {
                     entity,
@@ -3064,7 +3233,9 @@ pub(super) fn inverse_bytes(inverse: &Inverse, world: &World) -> u64 {
     fn undo_bytes(undo: &Undo, world: &World) -> u64 {
         match undo {
             Undo::Apply(operation) => operation_bytes(operation),
-            Undo::Set { set, kept, before } => {
+            Undo::Set {
+                set, kept, before, ..
+            } => {
                 let kept = kept.as_deref().map_or(0, |col| column_bytes(col, world));
                 let before = before.as_deref().map_or(0, |col| column_bytes(col, world));
                 operation_bytes(set)
@@ -3141,17 +3312,6 @@ impl Inverse {
     /// How many slots it keeps.
     pub(super) fn kept(&self) -> usize {
         self.undo.taken().count()
-    }
-
-    /// Whether a set's inverse keeps the component as it was before, for its undo.
-    pub(super) fn keeps_before(&self) -> bool {
-        matches!(
-            &self.undo,
-            Undo::Set {
-                before: Some(_),
-                ..
-            }
-        )
     }
 }
 

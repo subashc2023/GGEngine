@@ -27,11 +27,11 @@ pub(crate) enum Edit {
         author: String,
         operations: Vec<Operation>,
     },
-    /// Like [`Log::amend_all`]: applies `operations`, sets of one field, as part of `author`'s
-    /// gesture `gesture` (a drag, say).
+    /// Like [`Log::amend_all`]: applies `operations`, sets, as part of `author`'s gesture `gesture`
+    /// (a drag, say).
     ///
-    /// The operations join the author's last edit if that edit is sets of the same field in the
-    /// same gesture, of one entity or several. So the gesture undoes whole.
+    /// The operations join the author's last edit if the same gesture made that, whatever fields
+    /// and entities it sets. So the gesture undoes whole.
     Amend {
         author: String,
         gesture: u64,
@@ -814,11 +814,11 @@ mod tests {
         }
     }
 
-    /// An author's sets of one field in one gesture undo whole.
+    /// An author's sets in one gesture undo whole.
     ///
     /// Another gesture, or any other edit of the author's between them (refused or not), starts
     /// another edit. Another author's edits of other fields leave the gesture going. Another
-    /// author's edit of the gesture's field starts another edit too.
+    /// author's edit of a field of the gesture's starts another edit too.
     #[test]
     fn a_gestures_sets_undo_whole() {
         let (mut world, id) = world();

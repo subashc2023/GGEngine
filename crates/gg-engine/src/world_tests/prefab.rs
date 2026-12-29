@@ -1262,11 +1262,11 @@ fn what_a_file_puts_under_a_part_that_goes_stays() {
     assert_eq!(world.hash().content, before);
 }
 
-/// Amended sets of an instance's link are each an edit.
+/// A gesture's sets of an instance's link are one edit, each of which it keeps.
 ///
-/// Each undo restores the prior prefab, with its entities under their handles.
+/// Its undo restores the prefab before it, with its entities under their handles.
 #[test]
-fn sets_of_an_instances_link_are_each_an_edit_of_its_own() {
+fn a_gestures_sets_of_an_instances_link_undo_whole() {
     let post = post();
     let globe = LAMP.replace("(\"bulb\")", "(\"globe\")");
     let (mut cx, [lamp, post, globe]) = with([
@@ -1288,14 +1288,17 @@ fn sets_of_an_instances_link_are_each_an_edit_of_its_own() {
     let lit = world.hash().content;
     let mut log = Log::default();
     log.amend(world, relink(post)).expect("relinked");
-    let posted = world.hash().content;
-    // A prefab whose bulb's ID is the lamp's. The post's undo would find that ID taken.
+    // A prefab whose bulb's ID is the lamp's. The post's undo alone would find that ID taken.
     log.amend(world, relink(globe)).expect("relinked");
-    log.undo(world).expect("the post again");
-    assert_eq!(world.hash().content, posted);
-    log.undo(world).expect("the lamp again");
-    assert_eq!(world.hash().content, lit);
-    assert_eq!(world.entity(bulb_id), Some(bulb), "under its handle");
+    let globed = world.hash().content;
+    assert_eq!(log.edits().len(), 1);
+    for _ in 0..2 {
+        log.undo(world).expect("the lamp again");
+        assert_eq!(world.hash().content, lit);
+        assert_eq!(world.entity(bulb_id), Some(bulb), "under its handle");
+        log.redo(world).expect("the globe again");
+        assert_eq!(world.hash().content, globed);
+    }
     check_ids(world);
 }
 

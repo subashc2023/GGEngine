@@ -203,6 +203,9 @@ pub struct Inspector {
     /// A seal, operation, undo or redo ends the edit. A seal queued with no edit going on would end
     /// none.
     open: Option<Gesture>,
+    /// The field the panels last set, by entity, component and path. A set of another ends their
+    /// edit going on.
+    last_set: Option<(EntityId, String, String)>,
     /// What it shares with its links.
     link: Rc<RefCell<Linked>>,
     remote: Option<Remote>,
@@ -237,7 +240,8 @@ struct Renaming {
 
 /// Whose gesture an edit going on is.
 ///
-/// The panels' gesture ends with their input. The link's gesture ends with its seal.
+/// The panels' gesture ends with their input, or as they set another field. The link's gesture ends
+/// with its seal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Gesture {
     Panels,
@@ -746,8 +750,9 @@ impl Inspector {
     /// 1. What the link did since the last pass, because its events came before the pass's input.
     ///    The link's sets are one edit from its gesture's first set to its seal. Each of its
     ///    creates ends the edit going on.
-    /// 2. The pass's sets of the picked entity's fields. They are one edit from a pointer press to
-    ///    its release, or while a widget has the keys, so a drag or typed number is one edit.
+    /// 2. The pass's sets of the picked entity's fields. Those of one field are one edit from a
+    ///    pointer press to its release, or while a widget has the keys, so a drag or typed number
+    ///    is one edit. Numbers typed with Tab between their fields are an edit each.
     /// 3. Its operations, each ending the edit going on.
     /// 4. The Edit menu's or a key's step.
     ///
@@ -808,9 +813,14 @@ impl Inspector {
         {
             self.seal(Gesture::Link);
             for edit in sets {
+                let field = Some((id, edit.component.clone(), edit.path.clone()));
+                if self.last_set != field {
+                    self.seal(Gesture::Panels);
+                    self.last_set = field;
+                }
                 self.set(world, authored, id, edit, false);
+                self.open = Some(Gesture::Panels);
             }
-            self.open = Some(Gesture::Panels);
         }
         for operation in operations {
             self.operate(world, authored, operation);

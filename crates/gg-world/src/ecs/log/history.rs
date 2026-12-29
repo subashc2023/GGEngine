@@ -157,10 +157,7 @@ impl SavedEntry {
         steps: u64,
     ) -> Option<Entry> {
         let world = with.world;
-        if self.operations.is_empty()
-            || self.inverses.len() < self.operations.len()
-            || self.since > steps
-        {
+        if self.operations.is_empty() || self.inverses.is_empty() || self.since > steps {
             return None;
         }
         let operations = self.operations.iter().map(|op| Some((with.decode)(op)?.0));

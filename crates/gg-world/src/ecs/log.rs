@@ -6,6 +6,7 @@ mod history;
 #[cfg(feature = "dev")]
 pub use history::{RestoredLogs, SavedLogs};
 
+use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::{iter, mem};
@@ -38,8 +39,7 @@ const FIELD_MARK_BASE_BYTES: u64 = 48;
 
 /// The edits applied to a world, in order, each with its operations and what undoes them.
 ///
-/// An edit's operations undo and redo together. A gesture's sets of one field (a drag) merge into
-/// one edit.
+/// An edit's operations undo and redo together. A gesture's sets (a drag's) merge into one edit.
 ///
 /// Some entries' undo or redo puts entities back: a delete done, or a create undone. Such an entry
 /// keeps the entities' typed components, slots and IDs, which no draw gives out meanwhile.
@@ -158,6 +158,115 @@ impl Entry {
         self.since == world.author_steps() && self.ticks == world.ticks_begun()
     }
 
+    /// Takes a gesture's next set `operation`, whose inverse is `later`, into this entry of its sets.
+    ///
+    /// Where an inverse it has undoes this set too, `later` joins that one, and so does each since
+    /// of a part of what it sets back. Otherwise `later` goes last.
+    fn join(&mut self, world: &mut World, operation: Operation, later: Inverse) {
+        let field = later.field(&operation).expect("a gesture's sets");
+        let named = self.list(operation);
+        let Some((at, parts)) = self.covering(&field, &later) else {
+            self.inverses.push(later);
+            self.of.push(named);
+            return;
+        };
+        for (gone, part) in parts.into_iter().enumerate() {
+            self.of.remove(part - gone);
+            let part = self.inverses.remove(part - gone);
+            world.join(&mut self.inverses[at], part);
+        }
+        world.join(&mut self.inverses[at], later);
+        self.of[at] = named;
+    }
+
+    /// Puts a gesture's next set `operation` among this entry's operations, and returns its place.
+    ///
+    /// It takes the place of the last set of its field and of the sets since of parts of that. If
+    /// one since set a field around it, it goes last. So the operations, in order, leave the fields
+    /// as the gesture did.
+    ///
+    /// Only the sets decide this. So a playing copy's log and the edited world's list alike,
+    /// whatever each set changed.
+    fn list(&mut self, operation: Operation) -> usize {
+        let field = ops::field_of(&operation).expect("a gesture's sets");
+        let fields =
+            |set: &Operation| (set.entity() == Some(field.entity)).then(|| ops::field_of(set));
+        let mut place = self.operations.len();
+        for (at, set) in self.operations.iter().enumerate().rev() {
+            match fields(set).flatten() {
+                Some(set) if set == field => {
+                    place = at;
+                    break;
+                }
+                Some(set) if field.within(&set) => break,
+                _ => {}
+            }
+        }
+        if place == self.operations.len() {
+            self.operations.push(operation);
+            return place;
+        }
+        self.operations[place] = operation;
+        for at in (place + 1..self.operations.len()).rev() {
+            let part = fields(&self.operations[at]).flatten();
+            if part.is_some_and(|part| part.within(&field)) {
+                self.operations.remove(at);
+                for of in &mut self.of {
+                    match (*of).cmp(&at) {
+                        Ordering::Less => {}
+                        Ordering::Equal => *of = place,
+                        Ordering::Greater => *of -= 1,
+                    }
+                }
+            }
+        }
+        place
+    }
+
+    /// The last inverse that sets `field` back, if undoing it undoes a set of `field` whose
+    /// inverse is `later`. With it come those since of parts of `field`, which it undoes too.
+    ///
+    /// `None` where a set since changed what `later` sets back: a field around `field`, or an
+    /// exclusive field that one made false and the other set.
+    fn covering(&self, field: &Field, later: &Inverse) -> Option<(usize, Vec<usize>)> {
+        let made = later.excluded();
+        let mut parts = Vec::new();
+        for (at, inverse) in self.inverses.iter().enumerate().rev() {
+            let operation = &self.operations[self.of[at]];
+            let theirs = inverse.excluded();
+            if operation.entity() != Some(field.entity)
+                && made.is_empty()
+                && theirs.is_empty()
+                && !inverse.relinks()
+            {
+                continue;
+            }
+            let set = inverse.field(operation)?;
+            if set == *field {
+                let covers = |later: &Inverse| inverse.covers(later);
+                let all = covers(later) && parts.iter().all(|&part| covers(&self.inverses[part]));
+                parts.reverse();
+                return all.then_some((at, parts));
+            }
+            if inverse.relinks() {
+                return None;
+            }
+            if set.within(field) && theirs.is_empty() {
+                parts.push(at);
+                continue;
+            }
+            let mut ours = iter::once(field).chain(&made);
+            if ours.any(|ours| {
+                iter::once(&set)
+                    .chain(&theirs)
+                    .any(|set| set.overlaps(ours))
+            }) {
+                return None;
+            }
+        }
+        None
+    }
+
     /// Deterministic content-only byte estimate for this entry, reading no capacities or host sizes.
     fn retained_bytes(&self, world: &World) -> u64 {
         let ops = self
@@ -268,7 +377,7 @@ impl Log {
             let inverse = batch
                 .apply(operation)
                 .map_err(|error| refused(error, count, i, operation, false))?;
-            fields.extend(ops::field_of(operation));
+            fields.extend(inverse.field(operation));
             fields.extend(inverse.excluded());
             of.push(i);
             if let Some(mut set) = place {
@@ -438,17 +547,17 @@ impl Log {
         }
     }
 
-    /// Like [`apply`](Self::apply), but during a gesture a set of the field the last entry set
-    /// joins that entry.
+    /// Like [`apply`](Self::apply), but during a gesture a set joins the last entry.
     ///
-    /// The joined entry takes the new value and keeps its inverse plus the exclusive fields each
-    /// set made false. So one undo undoes the gesture. A set starts a gesture, and
-    /// [`seal`](Self::seal) ends it.
+    /// A gesture's entry is all its sets, of any fields and entities, so one undo undoes the
+    /// gesture. A set starts a gesture, and [`seal`](Self::seal) ends it.
     ///
-    /// A [`PrefabRoot`](crate::PrefabRoot) set joins no gesture, because each set relinks its
-    /// instance, and the first set's inverse would take out only its own spawns. A set of a field
-    /// another author set since the gesture began doesn't join either. The gesture goes on from
-    /// that set as an entry of its own, so each undo puts back the value before it.
+    /// A field set again takes the new value and keeps what undoes its first set, plus the
+    /// exclusive fields each set made false. The entry keeps what undoes each set of an instance's
+    /// link, and of fields that hold one another where the first's doesn't undo the rest.
+    ///
+    /// A set doesn't join once another author has set what the gesture changes. The gesture goes
+    /// on from that set as an entry of its own, so each undo puts back the value before it.
     ///
     /// It is [`amend_all`](Self::amend_all) of one operation.
     pub fn amend(&mut self, world: &mut World, operation: Operation) -> Result<()> {
@@ -457,49 +566,31 @@ impl Log {
 
     /// [`amend`](Self::amend) for each of `operations`, all or none.
     ///
-    /// A gesture's entry is sets of one field of one component, on one entity or several (a drag
-    /// of several handles). If `operations` all set that field, they join the entry. A set of an
-    /// entity the entry already sets takes the new value and keeps the entry's inverse. A set of
-    /// another entity is added with its own inverse. One undo undoes every entity's sets. A
-    /// refusal rolls back this call's sets and leaves the entry as it was.
+    /// A refusal rolls back this call's sets and leaves the entry as it was.
     ///
-    /// Otherwise they apply like [`apply_all`](Self::apply_all), as their own entry, and a
-    /// refusal changes nothing. That entry starts a gesture if they're sets of one field, no two
-    /// of one entity. [`seal`](Self::seal) ends it. Empty `operations` do nothing.
+    /// Operations that aren't all sets apply like [`apply_all`](Self::apply_all), as their own
+    /// entry, and end the gesture. Empty `operations` do nothing.
     pub fn amend_all(&mut self, world: &mut World, mut operations: Vec<Operation>) -> Result<()> {
-        let field = set_field(&operations);
-        let link = world.component::<crate::PrefabRoot>();
-        let relinks = field.is_some_and(|(component, _)| {
-            link.is_some() && world.component_named(component) == link
-        });
+        let mut each = operations.iter();
+        let sets = !operations.is_empty() && each.all(|of| matches!(of, Operation::Set { .. }));
         let scenes = world.scene_changes();
         let joins = self.open
-            && field.is_some()
-            && !relinks
+            && sets
             && self.done.back().is_some_and(|entry| {
-                // Joining would lose another author's later set of a field the entry sets or
-                // makes false to both undos. The gesture's undo would put back what came before
-                // it, and theirs what the gesture had set.
-                let theirs = |field: &Field| {
-                    world
-                        .set_since(self.id, entry.since, &Reach::Field(field))
-                        .is_some()
-                };
-                let mut sets = operations.iter().filter_map(ops::field_of);
+                // Joining would lose another author's later set of what the entry changes to both
+                // undos. The gesture's undo would put back what came before it, and theirs what
+                // the gesture had set.
+                let mut fields = operations.iter().filter_map(ops::field_of);
                 entry.scenes == scenes
-                    && set_field(&entry.operations) == field
-                    && entry.inverses.len() == entry.operations.len()
-                    && !sets.any(|field| theirs(&field))
-                    && !entry.fields.iter().any(|(field, _)| theirs(field))
+                    && overwritten(world, self.id, entry).is_none()
+                    && !fields.any(|field| {
+                        let reach = Reach::Field(&field);
+                        world.set_since(self.id, entry.since, &reach).is_some()
+                    })
             });
         if !joins {
-            // A gesture goes on from an entry of sets of one field, one set per entity.
-            let mut entities: Vec<_> = operations.iter().filter_map(Operation::entity).collect();
-            entities.sort_unstable();
-            let distinct = entities.windows(2).all(|pair| pair[0] != pair[1]);
-            let gesture = field.is_some() && distinct;
             self.apply_all(world, operations)?;
-            self.open = gesture;
+            self.open = sets;
             return Ok(());
         }
         let mut batch = Batch::new(world, &operations);
@@ -510,37 +601,21 @@ impl Log {
                 .map_err(|error| refused(error, count, i, operation, false))?;
         }
         let laters = batch.commit();
-        // What undoes an entity's first set in the gesture undoes its later sets too. The
-        // exception is the exclusive fields the later sets made false: the entry takes those on.
-        // The mark a field had before the first set likewise serves the later sets.
+        // The mark a field had before the gesture's first set of it serves the later sets.
         let mark = Mark {
             log: self.id,
             step: world.author_step(),
         };
         let entry = self.done.back_mut().expect("an entry joined");
         for (operation, later) in operations.into_iter().zip(laters) {
-            let field = ops::field_of(&operation).expect("a gesture's sets");
+            let field = later.field(&operation).expect("a gesture's sets");
             for field in iter::once(field).chain(later.excluded()) {
                 let before = world.mark(&field, mark);
                 if !entry.fields.iter().any(|(set, _)| *set == field) {
                     entry.fields.push((field, before));
                 }
             }
-            let at = entry
-                .operations
-                .iter()
-                .position(|set| set.entity() == operation.entity());
-            match at {
-                Some(at) => {
-                    world.join(&mut entry.inverses[at], later);
-                    entry.operations[at] = operation;
-                }
-                None => {
-                    entry.of.push(entry.operations.len());
-                    entry.operations.push(operation);
-                    entry.inverses.push(later);
-                }
-            }
+            entry.join(world, operation, later);
         }
         let prev = entry.bytes;
         let updated = entry.retained_bytes(world);
@@ -559,7 +634,8 @@ impl Log {
     /// Undoes the last edit applied and not undone, and returns whether there was one.
     ///
     /// Each set sets its field back, checked like any set, so later changes to the component's
-    /// other fields stay.
+    /// other fields stay. A set of one of a rotation's angles sets the whole rotation back, or only
+    /// that angle where something else has turned the rotation since, as a tick does.
     ///
     /// It's refused when:
     ///
@@ -966,24 +1042,6 @@ fn turn(
     Ok(())
 }
 
-/// The component and field that `operations` all set, if there are any and all set one field.
-fn set_field(operations: &[Operation]) -> Option<(&str, &str)> {
-    let mut field = None;
-    for operation in operations {
-        let Operation::Set {
-            component, path, ..
-        } = operation
-        else {
-            return None;
-        };
-        let this = (&component[..], &path[..]);
-        if *field.get_or_insert(this) != this {
-            return None;
-        }
-    }
-    field
-}
-
 /// Rolls back the `inverses` of an edit refused partway, in reverse. Each restores the world as
 /// the one before it found it.
 fn roll_back(world: &mut World, inverses: Vec<Inverse>) {
@@ -1083,15 +1141,15 @@ impl Log {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use gg_core::math::{DVec3, Quat, Vec3, Vec4};
+    use gg_core::math::{DVec3, EulerRot, Quat, Vec2, Vec3, Vec4};
 
     use super::*;
     use crate::ecs::hierarchy::tests::check_links;
     use crate::ecs::id::{IdStream, splitmix64};
     use crate::ecs::id::{check_ids, vacated};
-    use crate::ecs::ops::tests::{Sealed, fixture, lamps, lit, sorted};
+    use crate::ecs::ops::tests::{Lamp, Sealed, fixture, lamp, lamps, lit, sorted};
     use crate::ecs::tests::Rng;
-    use crate::reflect::fixtures::{Everything, Handle, everything, same_snapshots};
+    use crate::reflect::fixtures::{Everything, Form, Handle, Inner, everything, same_snapshots};
     use crate::reflect::{Ident, Value};
     use crate::{Entity, EntityId, Parent, Reflect, Transform};
     use gg_renderer::Sprite;
@@ -1333,7 +1391,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_gestures_sets_of_one_field_are_one_entry() {
+    fn a_gestures_sets_are_one_entry() {
         let mut x = fixture();
         let mut log = Log::default();
         let f = x.id(x.f);
@@ -1343,31 +1401,21 @@ pub(super) mod tests {
         }
         assert_eq!(log.edits().len(), 1, "one field, one gesture");
         assert_eq!(log.undoable(), Some(&[count(f, 3)][..]));
-        log.amend(&mut x.world, set(f, "byte", Value::UInt(9)))
-            .expect("set");
-        assert_eq!(log.edits().len(), 2, "another field");
+        let byte = |n| set(f, "byte", Value::UInt(n));
+        log.amend(&mut x.world, byte(9)).expect("set");
+        assert_eq!(log.edits().len(), 1, "another field");
         log.seal();
-        log.amend(&mut x.world, set(f, "byte", Value::UInt(10)))
-            .expect("set");
-        assert_eq!(log.edits().len(), 3, "another gesture");
-        let scale = |entity| scale_x(entity, 2.0);
-        let [r, s] = [x.r, x.s].map(|entity| x.id(entity));
-        log.amend(&mut x.world, scale(r)).expect("set");
-        log.amend(&mut x.world, scale(s)).expect("set");
-        log.amend(&mut x.world, count(f, 4)).expect("set");
+        log.amend(&mut x.world, byte(10)).expect("set");
+        assert_eq!(log.edits().len(), 2, "another gesture");
         log.apply(&mut x.world, count(f, 5)).expect("set");
         log.amend(&mut x.world, count(f, 6)).expect("set");
-        assert_eq!(
-            log.edits().len(),
-            7,
-            "another entity's sets of a field join, another field's, and one applied, don't"
-        );
+        assert_eq!(log.edits().len(), 4, "one applied, and one after it");
         while log.undo(&mut x.world).expect("undone") {}
         assert!(same_snapshots(&sorted(&x.world), &before));
-        // A redone gesture sets its last value.
+        // A redone gesture sets its last values.
         assert!(log.redo(&mut x.world).expect("redone"));
         let all = x.world.get::<Everything>(x.f).expect("everything");
-        assert_eq!(all.count, 3);
+        assert_eq!((all.count, all.byte), (3, 9));
     }
 
     /// A set of `entity`'s `scale.x`.
@@ -1380,41 +1428,259 @@ pub(super) mod tests {
         }
     }
 
+    /// A drag of several entities round their middle turns each and carries all but one.
     #[test]
-    fn a_gestures_sets_of_one_field_of_several_entities_are_one_entry() {
+    fn a_gestures_sets_of_several_fields_and_entities_are_one_entry() {
         let mut x = fixture();
         let mut log = Log::default();
         let [r, s] = [x.r, x.s].map(|entity| x.id(entity));
+        let carry = |entity, to: f64| Operation::Set {
+            entity,
+            component: "Transform".into(),
+            path: "translation".to_owned(),
+            value: Value::DVec3(DVec3::splat(to)),
+        };
+        let turned = |angle| rotate(r, Quat::from_rotation_z(angle));
         let before = sorted(&x.world);
-        // Interleaved, like a drag of two handles makes them.
-        for n in [2.0, 3.0] {
-            log.amend(&mut x.world, scale_x(r, n)).expect("set");
-            log.amend(&mut x.world, scale_x(s, n + 10.0)).expect("set");
+        let mut after = Vec::new();
+        for n in [2.0_f32, 3.0] {
+            let turns = vec![turned(n), scale_x(s, n + 10.0)];
+            log.amend_all(&mut x.world, turns).expect("set");
+            log.amend(&mut x.world, carry(s, n.into())).expect("set");
+            after = sorted(&x.world);
         }
-        assert_eq!(log.edits().len(), 1, "one field of two entities");
-        let last = [scale_x(r, 3.0), scale_x(s, 13.0)];
+        assert_eq!(log.edits().len(), 1, "one gesture");
+        let last = [turned(3.0), scale_x(s, 13.0), carry(s, 3.0)];
         assert_eq!(log.undoable(), Some(&last[..]));
-        // Another field of one of them is another edit.
-        let y = Operation::Set {
+        assert!(log.undo(&mut x.world).expect("undone"));
+        assert!(same_snapshots(&sorted(&x.world), &before), "all back");
+        assert!(log.redo(&mut x.world).expect("redone"));
+        assert!(same_snapshots(&sorted(&x.world), &after));
+    }
+
+    /// A gesture of any sets is one entry. It undoes to the world before it and redoes to the
+    /// world after it, whichever of its fields hold one another, and put out one another's lamps.
+    ///
+    /// The entry's sets, in order, leave the fields as the gesture did, and are fewer than its own.
+    /// They are the same in a world where the sets put out other lamps.
+    #[test]
+    fn a_gesture_of_fields_that_hold_one_another_undoes_and_redoes_whole() {
+        const PATHS: [&str; 17] = [
+            "",
+            "offset",
+            "offset.x",
+            "offset.y",
+            "turn",
+            "turn.x",
+            "turn.y",
+            "inner",
+            "inner.level",
+            "form",
+            "form.Circle.0",
+            "form.Box.turn",
+            "maybe",
+            "maybe.level",
+            "list",
+            "list[0]",
+            "list[2]",
+        ];
+        let mut rng = Rng(0x9e57);
+        let mut joined = 0;
+        for round in 0..150 {
+            let mut x = fixture();
+            x.world.register::<Lamp>().expect("described");
+            // What sets give: the fields of these, which none of them changes.
+            let given = [
+                everything(),
+                Everything {
+                    offset: Vec3::splat(4.0),
+                    turn: Quat::from_rotation_y(2.0),
+                    form: Form::Circle(2.0),
+                    maybe: Some(Inner {
+                        level: 1,
+                        name: "some".to_owned(),
+                    }),
+                    list: vec![5, 6, 7],
+                    ..everything()
+                },
+                Everything {
+                    turn: Quat::from_rotation_z(-3.0),
+                    form: Form::Box {
+                        size: Vec2::ONE,
+                        turn: 0.5,
+                    },
+                    inner: Inner {
+                        level: 0,
+                        name: "third".to_owned(),
+                    },
+                    list: Vec::new(),
+                    ..everything()
+                },
+            ];
+            let given = given.map(|all| x.world.spawn(all));
+            let start = [Form::Held(Handle(9)), Form::Point][rng.below(2)].clone();
+            x.world.get_mut::<Everything>(x.f).expect("its own").form = start;
+            let lamps = [true, false, true].map(|lit| x.world.spawn(lamp(lit)));
+            let f = x.id(x.f);
+            let set_of = |world: &World, rng: &mut Rng| {
+                if rng.below(4) == 0 {
+                    let (path, value) = match rng.below(2) {
+                        0 => ("lit", Value::Bool(rng.below(3) > 0)),
+                        _ => ("", lamp(rng.below(2) > 0).to_value()),
+                    };
+                    let entity = world.id(lamps[rng.below(3)]).expect("alive");
+                    return Some(("Lamp", entity, path, value));
+                }
+                let path = PATHS[rng.below(PATHS.len())];
+                let value = match path {
+                    "turn.x" | "turn.y" => Value::F32(rng.below(7) as f32 - 3.0),
+                    _ => (world.get_field(given[rng.below(3)], "Everything", path)).ok()?,
+                };
+                Some(("Everything", f, path, value))
+            };
+            let all = |world: &World| {
+                let lit = lamps.map(|lamp| world.get::<Lamp>(lamp).cloned());
+                (world.get::<Everything>(x.f).cloned(), lit)
+            };
+            let mut replayed = x.world.clone();
+            // A world where code lit other lamps, as a playing copy's may.
+            let mut played = x.world.clone();
+            played
+                .get_mut::<Lamp>(lamps[1])
+                .expect("a lamp")
+                .clone_from(&lamp(true));
+            let before = all(&x.world);
+            let (mut log, mut in_play) = (Log::default(), Log::default());
+            let mut sets = 0;
+            for _ in 0..30 {
+                let Some((component, entity, path, value)) = set_of(&x.world, &mut rng) else {
+                    continue;
+                };
+                let set = Operation::Set {
+                    entity,
+                    component: component.into(),
+                    path: path.to_owned(),
+                    value,
+                };
+                // Refused where the field isn't there now, or for a handle no value makes.
+                let took = log.amend(&mut x.world, set.clone()).is_ok();
+                assert_eq!(in_play.amend(&mut played, set).is_ok(), took);
+                sets += usize::from(took);
+            }
+            let after = all(&x.world);
+            assert_eq!(log.edits().len(), 1, "round {round}");
+            assert_eq!(log.undoable(), in_play.undoable(), "round {round}");
+            let kept = log.undoable().expect("an edit").to_vec();
+            joined += sets - kept.len();
+            for _ in 0..2 {
+                assert!(log.undo(&mut x.world).expect("undone"), "round {round}");
+                assert_eq!(all(&x.world), before, "round {round} undone: {kept:?}");
+                assert!(log.redo(&mut x.world).expect("redone"), "round {round}");
+                assert_eq!(all(&x.world), after, "round {round} redone: {kept:?}");
+            }
+            // Angles' sets, each of which changes the rotation's others, may be out of order.
+            if kept.iter().all(|set| !set.to_string().contains("turn.")) {
+                for mut set in kept {
+                    replayed.apply(&mut set).expect("applied as it was");
+                }
+                assert_eq!(all(&replayed).0, after.0, "round {round} replayed");
+            }
+            log.clear(&mut x.world);
+            check_ids(&x.world);
+        }
+        assert!(joined > 1_000, "{joined} joined");
+    }
+
+    /// A turn by one of a rotation's angles undoes to the very rotation it replaced. Where code has
+    /// turned the entity since, only the angle goes back, so what code turned stays.
+    ///
+    /// Past a quarter turn the same rotation has other angles, so one angle set back would leave
+    /// another rotation.
+    #[test]
+    fn a_turn_by_one_angle_undoes_to_the_rotation_it_replaced() {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let mut x = fixture();
+        let r = x.id(x.r);
+        let turn = |axis: &str, angle| Operation::Set {
             entity: r,
             component: "Transform".into(),
-            path: "scale.y".to_owned(),
-            value: Value::F32(5.0),
+            path: format!("rotation.{axis}"),
+            value: Value::F32(angle),
         };
-        log.amend(&mut x.world, y).expect("set");
-        assert_eq!(log.edits().len(), 2);
-        assert!(log.undo(&mut x.world).expect("undone"));
-        assert!(log.undo(&mut x.world).expect("undone"));
-        assert!(same_snapshots(&sorted(&x.world), &before), "both back");
-        assert!(log.redo(&mut x.world).expect("redone"));
-        let scale = |entity| {
-            x.world
-                .get::<Transform>(entity)
-                .expect("a transform")
-                .scale
-                .x
-        };
-        assert_eq!([scale(x.r), scale(x.s)], [3.0, 13.0]);
+        let now = |world: &World| world.get::<Transform>(x.r).expect("a transform").rotation;
+        let tilted = Quat::from_rotation_x(0.4);
+        for (start, drag) in [
+            (Quat::IDENTITY, &[PI][..]),
+            (Quat::IDENTITY, &[2.0]),
+            (tilted, &[FRAC_PI_2]),
+            (tilted, &[0.5, 1.4, 1.8, 3.0]),
+        ] {
+            x.world.get_mut::<Transform>(x.r).expect("its own").rotation = start;
+            let mut log = Log::default();
+            for &angle in drag {
+                log.amend(&mut x.world, turn("y", angle)).expect("turned");
+            }
+            let turned = now(&x.world);
+            for _ in 0..2 {
+                assert!(log.undo(&mut x.world).expect("undone"));
+                assert_eq!(now(&x.world), start, "{drag:?}");
+                assert!(log.redo(&mut x.world).expect("redone"));
+                assert_eq!(now(&x.world), turned, "{drag:?}");
+            }
+        }
+        // Code spins it about its parent's Z after each step. A set of Z is about that too, so then
+        // it rolls about its own X.
+        let start = Quat::from_euler(EulerRot::ZYX, 0.4, 0.2, 0.1).normalize();
+        for drag in [
+            &[("x", 0.0)][..],
+            &[("x", 0.5), ("x", 2.0), ("x", PI)],
+            &[("y", 2.0)],
+            &[("y", 1.0), ("y", PI)],
+            &[("y", 2.0), ("y", 2.5)],
+            &[("y", FRAC_PI_2)],
+            &[("z", 2.0)],
+            &[("x", 2.0), ("y", -2.5), ("x", 0.5)],
+        ] {
+            let spun = |at: Quat| match drag[0].0 {
+                "z" => at * Quat::from_rotation_x(0.8),
+                _ => Quat::from_rotation_z(0.8) * at,
+            };
+            let spin = |world: &mut World| {
+                let at = world.get_mut::<Transform>(x.r).expect("its own");
+                at.rotation = spun(at.rotation).normalize();
+            };
+            let near = |world: &World, to: Quat, when: &str| {
+                let off = now(world).angle_between(to);
+                assert!(off < 5e-3, "{when} of {drag:?}: {off} off");
+            };
+            x.world.get_mut::<Transform>(x.r).expect("its own").rotation = start;
+            let (mut log, mut before) = (Log::default(), start);
+            for &(axis, angle) in drag {
+                let set = turn(axis, angle);
+                log.amend(&mut x.world, set).expect("turned");
+                spin(&mut x.world);
+                before = spun(before);
+            }
+            assert_eq!(log.edits().len(), 1);
+            let mut after = now(&x.world);
+            for _ in 0..2 {
+                assert!(log.undo(&mut x.world).expect("undone"));
+                near(&x.world, before, "the undo");
+                spin(&mut x.world);
+                (before, after) = (spun(before), spun(after));
+                assert!(log.redo(&mut x.world).expect("redone"));
+                near(&x.world, after, "the redo");
+            }
+        }
+        // It may put back the whole rotation, so it's refused over another author's other angle.
+        x.world.get_mut::<Transform>(x.r).expect("its own").rotation = tilted;
+        let (mut ours, mut theirs) = (Log::default(), Log::default());
+        ours.apply(&mut x.world, turn("y", 2.0)).expect("turned");
+        theirs.apply(&mut x.world, turn("x", 0.1)).expect("turned");
+        assert_eq!(code(ours.undo(&mut x.world)), Err(codes::OPS_OVERWRITES));
+        assert_eq!(code(theirs.undo(&mut x.world)), Ok(true));
+        assert_eq!(code(ours.undo(&mut x.world)), Ok(true));
+        assert_eq!(now(&x.world), tilted);
     }
 
     #[test]

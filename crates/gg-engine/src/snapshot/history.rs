@@ -308,6 +308,8 @@ fn unnamed(world: &World, value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use gg_core::math::Quat;
+
     use super::*;
     use crate::assets::Asset;
     use crate::dirs::tests::Scratch;
@@ -556,10 +558,16 @@ mod tests {
             delete(top),
             delete(outside[0]),
         ];
-        let steps = edits.len();
-        for operation in edits {
-            let said = operation.to_string();
-            offer(&mut stack, &mut cx, apply(operation), false).expect(&said);
+        // A gesture turns by two angles.
+        let turns = ["rotation.x", "rotation.y"].map(|angle| Edit::Amend {
+            author: "a".into(),
+            gesture: 1,
+            operations: vec![set(drawn, "Transform", angle, Value::F32(2.0))],
+        });
+        let steps = edits.len() + 1;
+        for edit in edits.map(apply).into_iter().chain(turns) {
+            let said = format!("{edit:?}");
+            offer(&mut stack, &mut cx, edit, false).expect(&said);
         }
         assert_eq!(cx.scene.scenes.open.made.len(), 1);
         let mut again = Stack::default();
@@ -815,6 +823,32 @@ mod tests {
             loaded.get::<PointsAt>(holder).expect("reference").target,
             now
         );
+    }
+
+    /// Undone after a restart, a turn by one angle leaves what code turned since, as before one.
+    #[test]
+    fn a_turn_undone_after_a_restart_leaves_what_code_turned_since() {
+        let mut world = World::seeded(3);
+        let entity = world.spawn(Transform::IDENTITY);
+        let mut authors = Authors::default();
+        let turn = apply(Operation::Set {
+            entity: world.id(entity).expect("alive"),
+            component: "Transform".into(),
+            path: "rotation.y".into(),
+            value: Value::F32(2.0),
+        });
+        authors.edit(&mut world, turn).expect("turned");
+        let spin = Quat::from_rotation_z(0.8);
+        let at = world.get_mut::<Transform>(entity).expect("its own");
+        at.rotation = spin * at.rotation;
+        let mut open = Open::default();
+        let saved = SavedWorld::capture(&world, &authors, &open, MOST_BYTES, false);
+        let line = serde_json::to_string(&saved.expect("history")).expect("JSON");
+        let saved: SavedWorld = serde_json::from_str(&line).expect("its own");
+        let mut authors = saved.restore(&mut world, Opaque::Keep, &mut open, "test");
+        authors.edit(&mut world, undo("a")).expect("undone");
+        let now = world.get::<Transform>(entity).expect("its own").rotation;
+        assert!(now.angle_between(spin) < 1e-3, "{now}");
     }
 
     /// The oldest edits of any author go for room, never the whole history, however many name

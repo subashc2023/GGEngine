@@ -1201,7 +1201,7 @@ fn frames_that_change_nothing_send_nothing() {
 /// A pass's sets, steps and operations go to the run's queue in order, as edits of the Inspector's
 /// author.
 ///
-/// - A gesture's sets go as amends of one gesture.
+/// - A gesture's sets go as amends of one gesture. A set of another field begins another.
 /// - A step goes as an undo or redo, forced or not.
 /// - Each operation goes as an apply of its own.
 #[test]
@@ -1219,7 +1219,11 @@ fn a_pass_sends_the_authors_edits_in_order() {
         value,
     };
     let target = Value::Option(Some(Box::new(Value::Entity(entity))));
-    let sets = vec![set("count", Value::UInt(7)), set("target", target.clone())];
+    let sets = vec![
+        set("count", Value::UInt(6)),
+        set("count", Value::UInt(7)),
+        set("target", target.clone()),
+    ];
     let pressed = || Cues {
         pressed: true,
         held: true,
@@ -1283,14 +1287,16 @@ fn a_pass_sends_the_authors_edits_in_order() {
         assert_eq!(operations, [set]);
         gesture
     };
-    let first = amend(next(), "count", Value::UInt(7));
-    assert_eq!(amend(next(), "target", target), first, "one gesture");
+    let first = amend(next(), "count", Value::UInt(6));
+    assert_eq!(amend(next(), "count", Value::UInt(7)), first, "one gesture");
+    let second = amend(next(), "target", target);
+    assert_ne!(second, first, "another field ends the gesture");
     for force in [false, true] {
         assert!(matches!(next(), Undo {force: f, ..} if f == force));
         assert!(matches!(next(), Redo {force: f, ..} if f == force));
     }
     let last = amend(next(), "count", Value::UInt(8));
-    assert_ne!(last, first, "steps end the gesture");
+    assert_ne!(last, second, "steps end the gesture");
 
     let mut applied = edits.map(|edit| {
         let Apply { operations, .. } = edit else {
@@ -1563,6 +1569,45 @@ fn a_number_is_typed(every: u32) {
     run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
     run(&mut inspector, &mut world, Vec::new());
     assert_eq!(weight(&world).to_bits(), 2.5f64.to_bits());
+}
+
+/// Numbers typed one after another, with Tab between their fields, are an edit each.
+#[test]
+fn numbers_typed_with_tab_between_them_are_an_edit_each() {
+    let mut world = World::default();
+    let entity = world.spawn(Transform::IDENTITY);
+    let ctx = crate::egui_context();
+    let mut inspector = Inspector::default();
+    inspector.pick(id(&world, entity));
+    let mut time = 0.0;
+    let mut run = |inspector: &mut Inspector, world: &mut World, events| {
+        time += 1.0;
+        frame(inspector, world, &ctx, time, events).0
+    };
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = run(&mut inspector, &mut world, Vec::new());
+    }
+    let at = beside(&texts, find_after(&texts, &["translation", "X"]));
+    run(&mut inspector, &mut world, click(Primary, at));
+    run(&mut inspector, &mut world, Vec::new());
+    // Each number comes after its axis's button.
+    let tabs = [egui::Key::Tab; 2];
+    for (typed, then) in [("5", &tabs[..]), ("7", &tabs), ("9", &[egui::Key::Enter])] {
+        let typed = vec![egui::Event::Text(typed.to_owned())];
+        run(&mut inspector, &mut world, typed);
+        for &key in then {
+            run(&mut inspector, &mut world, press(key));
+            run(&mut inspector, &mut world, Vec::new());
+        }
+    }
+    run(&mut inspector, &mut world, Vec::new());
+    let translation = |world: &World| world.get::<Transform>(entity).map(|at| at.translation);
+    assert_eq!(translation(&world), Some(DVec3::new(5.0, 7.0, 9.0)));
+    assert_eq!(logged(&world), 3, "an edit each");
+    run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
+    run(&mut inspector, &mut world, Vec::new());
+    assert_eq!(translation(&world), Some(DVec3::new(5.0, 7.0, 0.0)));
 }
 
 /// What [`in_window`]'s window gets and gives: its pass's time and events, and its texts.
