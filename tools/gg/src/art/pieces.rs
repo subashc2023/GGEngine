@@ -233,19 +233,32 @@ fn named(path: &Path) -> String {
     stem.to_string_lossy().into_owned()
 }
 
-/// A folder of this process's own to bake into.
+/// A new folder for one call to bake into, as `gg mcp` runs several at once.
 fn scratch() -> Result<PathBuf, Failure> {
-    let folder = std::env::temp_dir().join(format!("gg-art-pieces-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).map_err(|error| {
-        let message = format!("can't make {}: {error}", folder.display());
+    let temporary = std::env::temp_dir();
+    let made = gg_api::nonce().and_then(|nonce| {
+        let folder = temporary.join(format!("gg-art-pieces-{}", &nonce[..16]));
+        std::fs::create_dir_all(&folder).map(|()| folder)
+    });
+    made.map_err(|error| {
+        let message = format!("can't make a folder in {}: {error}", temporary.display());
         Failure::new(gg_art::codes::VIEW_BAD, message)
-    })?;
-    Ok(folder)
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `gg mcp` runs each call on a thread of one process, and each removes its folder.
+    #[test]
+    fn two_comparisons_at_once_bake_into_folders_of_their_own() {
+        let folders = [scratch(), scratch()].map(|folder| folder.expect("a folder"));
+        for folder in &folders {
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        assert_ne!(folders[0], folders[1]);
+    }
 
     /// A folder's drawings give a piece a frame, a kit among them gives none, and `FILE=NAME` names
     /// a file's only piece.
