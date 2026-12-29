@@ -37,10 +37,11 @@
 //! - a `kept` line for each scene other than the open one that authors edited as a copy played it,
 //!   as JSON: its path, its file's text as last applied, its text and world as edited, the IDs made
 //!   and the authors' history of it;
-//! - for a local run, a `prefab` line for each prefab that an instance links, in a world or in the
-//!   history, for each that those prefabs link, and for each whose file's text the run refused. It
-//!   holds the prefab's path and the text that made its instances, written like a recording's
-//!   values. A restored run that can stop has them take what the file holds now in its place;
+//! - for a local run, a `prefab` line for each prefab that an instance links, in a world, in what
+//!   its cells gone out keep or in the history, for each that those prefabs link, and for each whose
+//!   file's text the run refused. It holds the prefab's path and the text that made its instances,
+//!   written like a recording's values. A restored run that can stop has them take what the file
+//!   holds now in its place;
 //! - the scene files' texts the run keeps for scene changes
 //!   ([`Context::scene_text`](crate::Context::scene_text)), on `cached` lines: path, author and
 //!   text, written like a recording's values. A snapshot of what a server's client sees leaves
@@ -399,9 +400,11 @@ pub(crate) fn write_paused(
 
 /// Writes a `prefab` line for each prefab whose text a restart needs beside its file's.
 ///
-/// - Those that the instances of the worlds and of their logs link, and those that these prefabs
-///   link: a restart finds what the texts gave the instances.
+/// - Those that the instances of the worlds, of what cells gone out keep and of the logs link, and
+///   those that these prefabs link: a restart finds what the texts gave the instances.
 /// - Those refused, which spawn as they did until their files load.
+///
+/// A restart takes one that only a script, another field or a scene's file names as any start does.
 #[cfg(feature = "dev")]
 fn write_prefabs(out: &mut String, world: &World, run: &Run, playback: &Playback<'_>) {
     let _zone = gg_core::zone!();

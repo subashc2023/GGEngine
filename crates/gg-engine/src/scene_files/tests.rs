@@ -1777,10 +1777,13 @@ fn a_restart_has_instances_take_what_changed_in_their_prefabs() {
 
 /// A snapshot holds the text of each prefab that instances link, and of no other whose file loads.
 ///
-/// They are the instances of the world that plays, of the world as edited, of a scene edited in
-/// play, and of what an undo puts back, and those of the prefabs that these link.
+/// They are the instances of the world that plays, of what its cells gone out keep, of the world as
+/// edited, of a scene edited in play, and of what an undo puts back, and those of the prefabs that
+/// these link.
 #[test]
 fn a_snapshot_holds_the_prefabs_that_instances_link() {
+    use crate::cells::{Cell, WorldCellsInternal};
+    use gg_core::math::IVec3;
     let id = |n: u64| EntityId::new(n).expect("not zero");
     let of = |n: u64, prefab: &str| {
         format!("\"{n:016x}\": (PrefabRoot: (\"{prefab}.prefab\"), Transform: ()),\n")
@@ -1834,8 +1837,13 @@ fn a_snapshot_holds_the_prefabs_that_instances_link() {
     assert_eq!(names(&cx), expected);
     let played = cx.add_prefab("played", "played.prefab").expect("loads");
     let spawned = played.spawn(cx.world_mut(), Transform::IDENTITY);
-    spawned.expect("spawned");
+    let spawned = spawned.expect("spawned");
     assert_eq!(names(&cx), [&expected[..], &["played"]].concat());
+    let kept = cx
+        .world_mut()
+        .keep_cell(Cell(IVec3::ZERO), &[spawned], false);
+    assert_eq!(kept.expect("saved"), 1);
+    assert_eq!(names(&cx), [&expected[..], &["played"]].concat(), "kept");
     let bad = "(entities: {\"00000000000000a1\": (Unknown: ())})".to_owned();
     cx.reload_prefab(other, &dir.0.join("other.prefab"), bad, false);
     let refused = [&expected[..], &["other", "played"]].concat();

@@ -1346,6 +1346,22 @@ pub fn cells_folders(text: &str) -> Result<Vec<String>> {
     Ok(cells.filter_map(|cells| cells.folder).collect())
 }
 
+/// The names of the prefabs that instances in scene `text` link, as many times as it links them.
+///
+/// It looks only for how [`World::save_scene`] writes a link, so it costs far less than a read of
+/// the text.
+#[cfg(feature = "dev")]
+pub(in crate::ecs) fn links(text: &str) -> impl Iterator<Item = String> {
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Link(String);
+
+    let links = text.split("PrefabRoot: ").skip(1);
+    // A string that holds the same words has its quotes escaped, so it doesn't read as a link.
+    links.filter_map(|link| Some(Link::deserialize(&mut deserializer(link).ok()?).ok()?.0))
+}
+
 /// Checks `entities` for parent cycles and depths past [`MAX_HIERARCHY_DEPTH`], returning the
 /// maximum depth on success or the offending `Parent` item and error on failure.
 fn check_hierarchy(

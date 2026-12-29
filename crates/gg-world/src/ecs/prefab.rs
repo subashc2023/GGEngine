@@ -788,11 +788,16 @@ impl World {
         }
     }
 
-    /// Adds the prefab that each instance links to `linked`, those inside others' prefabs too.
+    /// Adds the prefab that each instance links to `linked`, those inside others' prefabs too, and
+    /// those in the texts that cells gone out keep.
     #[cfg(feature = "dev")]
     #[doc(hidden)]
     pub fn linked_prefabs(&self, linked: &mut HashSet<Prefab>) {
         linked.extend(self.query::<&PrefabRoot>().map(|root| root.0));
+        let cells = self.resource::<crate::cell_state::CellState>().into_iter();
+        let kept = cells.flat_map(|cells| cells.kept.values().flat_map(|kept| &kept.texts));
+        let names = kept.flat_map(|kept| super::scene::links(&kept.text));
+        linked.extend(names.filter_map(|name| self.assets().prefab(&name)));
     }
 
     /// The IDs an instance of `prefab` rooted at entity `root` gives, without the root's.
