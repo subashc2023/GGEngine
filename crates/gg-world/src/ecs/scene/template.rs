@@ -910,6 +910,12 @@ mod tests {
             "a component its type doesn't take is left out"
         );
         assert!(Expanding::default().template(&now, prefab).is_err());
+
+        // One whose text reads, but lacks a field that has no default.
+        let alone = "(entities: {\"0000000000000001\": (Lamp: (lit: true), Transform: ())})";
+        now.assets_mut().set_prefab_text(prefab, alone.into());
+        let template = Expanding::earlier().template(&now, prefab).expect("read");
+        assert_eq!(template.parts[0].row.len(), 1);
     }
 
     #[test]

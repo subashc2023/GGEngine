@@ -662,9 +662,10 @@ impl Log {
     /// It's also refused, but the entry kept:
     ///
     /// - where it would change a field another author set since (`ops.overwrites`, see [`Log`]);
-    /// - where it puts back what its edit took out, under or on an entity that another log's entry
-    ///   keeps (`ops.entity_out`). Dropped, it would lose that for good, though the other's undo
-    ///   or redo brings the entity back;
+    /// - where it puts back what its edit took out, under or on an entity that a log's entry keeps
+    ///   (`ops.entity_out`). Dropped, it would lose that for good, though another author's undo or
+    ///   redo may bring the entity back. Whoever holds the logs [gives it up](Self::give_up) where
+    ///   none would;
     /// - for an entry from before a scene change (`ops.scene_changed`).
     pub fn undo(&mut self, world: &mut World) -> Result<bool> {
         self.step(world, Step::Undo, false)
@@ -898,21 +899,14 @@ impl Log {
             Err(Refusal::Inverse(i, error)) => {
                 let operation = &entry.operations[entry.of[i]];
                 let message = format!("can't {doing} {operation}: {error}");
+                let error = error.with_message(message);
                 if error.code() == codes::OPS_ENTITY_OUT {
                     self.keep(step, entry);
-                    let message = format!("{message}, so this one stays in the log until then");
-                    return Err(error.with_message(message));
+                    return Err(error);
                 }
-                warn!(
-                    code = codes::OPS_DROPPED.as_str(),
-                    refused = error.code().as_str(),
-                    entity = operation.entity().map(display),
-                    operation = %operation,
-                    "{message}; dropped its edit from the log"
-                );
-                release(world, entry);
-                self.let_go_replaced(world);
-                return Err(error.with_message(message));
+                let i = entry.of[i];
+                self.drop_refused(world, entry, i, &error);
+                return Err(error);
             }
         }
         // Exclusive fields forced over another log's set hold this step's mark, like its own
@@ -995,6 +989,38 @@ impl Log {
             }
             Step::Redo => self.undone.push(entry),
         }
+    }
+
+    /// Drops `entry`, whose operation `i` the world refused to undo or redo, with what it kept.
+    fn drop_refused(&mut self, world: &mut World, entry: Entry, i: usize, error: &Error) {
+        let operation = &entry.operations[i];
+        warn!(
+            code = codes::OPS_DROPPED.as_str(),
+            refused = error.code().as_str(),
+            entity = operation.entity().map(display),
+            operation = %operation,
+            "{error}; dropped its edit from the log"
+        );
+        release(world, entry);
+        self.let_go_replaced(world);
+    }
+
+    /// Drops the edit that the last undo, or redo if `undone`, kept as it was `refused` with
+    /// `ops.entity_out`, and returns the refusal as `ecs.no_entity`.
+    ///
+    /// It's for one that no other log's entry [keeps the entity from](Self::keeps_for). Then only
+    /// an edit that no step reaches keeps it: one undone that a later edit replaced, or one of this
+    /// log's own past the edit refused.
+    #[doc(hidden)]
+    pub fn give_up(&mut self, world: &mut World, undone: bool, refused: Error) -> Error {
+        let entry = match undone {
+            false => self.pop_done(),
+            true => self.undone.pop(),
+        };
+        let about = refused.about().cloned().unwrap_or_default();
+        let error = Error::new(codes::ECS_NO_ENTITY, refused.to_string()).with_about(about);
+        self.drop_refused(world, entry.expect("the edit refused"), 0, &error);
+        error
     }
 
     /// The edit of this log that keeps out of the world what `other`'s next undo needs there, or if

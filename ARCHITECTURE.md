@@ -1247,6 +1247,7 @@ lines.
     (`ops.overwrites`). It stays refused until that author undoes theirs, or until it's forced.
   - One that puts back what its edit took out, under an entity that another author's edit took out
     since, is refused and kept too (`ops.entity_out`). It goes ahead once that author undoes theirs.
+    Where no undo or redo can bring that entity back, the edit is dropped.
   - An undo or redo goes ahead where a prefab no longer loads, as when a rebuild took away a
     component that its file names. The instance then counts as what it was made from.
   - An undo gives its fields back the marks they had, as if its edit had never applied.

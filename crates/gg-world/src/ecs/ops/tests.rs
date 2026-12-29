@@ -1708,7 +1708,7 @@ fn a_change_of_prefab_undone_on_a_root_made_again_is_refused() {
 }
 
 /// An undo or redo that puts back what its edit took out waits while another author's edit keeps
-/// out the entity that goes under, or on. Once nothing can bring that back, it's dropped.
+/// out the entity it goes under, or on. Once nothing can bring that back, it's dropped.
 #[test]
 fn a_step_waits_for_the_entity_another_authors_edit_took_out() {
     for case in 0..5 {
@@ -1906,11 +1906,26 @@ fn a_create_undone_again_leaves_what_its_instance_took_in() {
 /// away. Returns its text before.
 #[cfg(feature = "dev")]
 fn unloadable(world: &mut World, prefab: Prefab) -> Arc<str> {
+    unloadable_by(world, prefab, "Gone: ()")
+}
+
+/// [`unloadable`], by giving the root `component`, which no type takes.
+#[cfg(feature = "dev")]
+fn unloadable_by(world: &mut World, prefab: Prefab, component: &str) -> Arc<str> {
     let text = world.assets().prefab_text(prefab).cloned();
     let text = text.expect("a prefab's text");
-    let gone = text.replacen(": (", ": (Gone: (), ", 1);
+    let gone = text.replacen(": (", &format!(": ({component}, "), 1);
     world.assets_mut().set_prefab_text(prefab, gone.into());
     text
+}
+
+/// A component that a rebuild gave a field without a default.
+#[cfg(feature = "dev")]
+#[derive(Clone, crate::Component)]
+#[reflect(name = "Shaded")]
+struct Shaded {
+    lit: bool,
+    shade: Prefab,
 }
 
 /// Undos and redos go ahead where an instance's prefab doesn't load, which counts as what it was
@@ -1918,7 +1933,15 @@ fn unloadable(world: &mut World, prefab: Prefab) -> Arc<str> {
 #[cfg(feature = "dev")]
 #[test]
 fn steps_go_ahead_around_an_instance_whose_prefab_doesnt_load() {
+    for component in ["Gone: ()", "Shaded: (lit: true)"] {
+        steps_go_ahead_where_a_prefab_holds(component);
+    }
+}
+
+#[cfg(feature = "dev")]
+fn steps_go_ahead_where_a_prefab_holds(component: &str) {
     let (mut world, [lamp, post]) = prefabs();
+    world.register::<Shaded>().expect("registered");
     let arm = prefab(&mut world, "arm", &[(1, None, ""), (7, Some(1), "")]);
     let root = lamp.spawn(&mut world, Transform::IDENTITY).expect("made");
     let part = world.children(root).expect("alive").next().expect("one");
@@ -1956,7 +1979,7 @@ fn steps_go_ahead_around_an_instance_whose_prefab_doesnt_load() {
         log.apply(&mut world, edit).expect("applied");
         states.push(world.dump());
     }
-    let mended = unloadable(&mut world, lamp);
+    let mended = unloadable_by(&mut world, lamp, component);
     for text in [None, Some(mended)] {
         for before in states.iter().rev().skip(1) {
             assert!(log.undo(&mut world).expect("undone"));
@@ -1973,7 +1996,7 @@ fn steps_go_ahead_around_an_instance_whose_prefab_doesnt_load() {
 
     // An author may unlink such an instance, so the undo links it again.
     assert!(log.undo(&mut world).expect("undone"));
-    unloadable(&mut world, lamp);
+    unloadable_by(&mut world, lamp, component);
     let before = world.dump();
     let unlink = Operation::Unlink { entity: top };
     log.apply(&mut world, unlink).expect("unlinked");

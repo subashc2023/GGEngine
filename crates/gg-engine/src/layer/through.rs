@@ -174,7 +174,9 @@ impl Through {
     /// - An undo or redo passes only if the copy stepped it and that world would step the same
     ///   edit. The two logs step alike only as far as edits passed alike. The copy's log starts as
     ///   a copy of the world as edited's at `play`, and that world may refuse what the copy took.
-    ///   An edit that both refuse goes from both logs.
+    ///   An edit that both refuse goes from both logs. One that only the copy's log drops stays in
+    ///   the other, where it may undo or redo later. The author's edits before it then step only in
+    ///   the copy.
     ///
     /// Nothing passes for an edit of only the copy, or for an undo or redo of one. The copy's log
     /// has such an edit at the place `Edited::played` keeps.
@@ -445,6 +447,9 @@ fn steps(cx: &Context, keeper: Keeper, author: &str, undo: bool, operations: &[O
 /// Drops the edit that `author`'s undo, or else redo, would step from the log of `keeper`'s world
 /// too, if that world also refuses it, such as for a type the game no longer has. So the two logs
 /// go on stepping alike.
+///
+/// The edit stays where that world would take it, or keeps it as it refuses it, such as until
+/// another author's undo brings back the entity it needs (`ops.entity_out`).
 fn drop_refused(cx: &mut Context, keeper: Keeper, author: String, undo: bool, force: bool) {
     let step = if undo {
         Edit::Undo { author, force }
@@ -1000,6 +1005,43 @@ mod tests {
             offer_now(&mut stack, &mut cx, step(), false).unwrap();
             assert_eq!(x_of(cx.world(), id), 1.0 - expected);
         }
+    }
+
+    /// An undo that the copy drops, because its game took out what the edit's entity was under,
+    /// stays in the scene as edited where another author's edit took that out. So it still brings
+    /// the entity back once the copy stops.
+    #[test]
+    fn an_undo_that_the_copy_drops_stays_where_the_scene_waits_for_an_entity() {
+        let (mut stack, mut cx, [top, up, under]) = playing();
+        let reparent = |entity, parent| Operation::Reparent {
+            entity,
+            parent: Some(parent),
+        };
+        let delete = |entity| Operation::Delete { entity };
+        for (author, operation) in [
+            ("b", reparent(up, top)),
+            ("b", reparent(under, up)),
+            ("a", delete(under)),
+        ] {
+            offer_now(&mut stack, &mut cx, apply(author, operation), false).expect("applied");
+        }
+        let gone = cx.world().entity(up).expect("alive");
+        cx.world.despawn(gone).expect("alive");
+        offer_now(&mut stack, &mut cx, apply("b", delete(top)), false).expect("deleted");
+        let error = offer_now(&mut stack, &mut cx, undo(false), false).expect_err("gone");
+        assert_eq!(error.code(), "ecs.no_entity");
+
+        stack.stop(&mut cx);
+        let error = offer_now(&mut stack, &mut cx, undo(false), false).expect_err("out");
+        assert_eq!(error.code(), "ops.entity_out");
+        let theirs = Edit::Undo {
+            author: "b".into(),
+            force: false,
+        };
+        for edit in [theirs, undo(false)] {
+            offer_now(&mut stack, &mut cx, edit, false).expect("undone");
+        }
+        assert!(cx.world().entity(under).is_some());
     }
 
     /// A refused redo drops an edit to a deleted entity. The next redo stays in the copy.

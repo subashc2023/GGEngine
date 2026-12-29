@@ -462,7 +462,7 @@
 //!   ticks changed refuses nothing.
 //!
 //!   An edit also fails and stays where it puts back an entity or a component, and another edit
-//!   keeps out the entity that goes under or on (`ops.entity_out`). The message says whose edit to
+//!   keeps out the entity it goes under or on (`ops.entity_out`). The message says whose edit to
 //!   undo or redo first. `force` doesn't change that.
 //!
 //!   A restart keeps every author's edits, deletions too. What a deletion took comes back matched

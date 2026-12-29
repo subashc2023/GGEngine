@@ -527,8 +527,7 @@ struct Taken {
 /// The refusal (`ops.entity_out`) of a step that puts back what its edit took under `what`, or on
 /// it, while a log keeps that out of the world. The log of the step keeps its edit.
 fn entity_out(what: &str) -> Error {
-    let message = format!("{what} is out of the world, by an edit that can still put it back");
-    Error::new(codes::OPS_ENTITY_OUT, message)
+    Error::new(codes::OPS_ENTITY_OUT, format!("{what} is out of the world"))
 }
 
 /// The models' roots among `taken`, for [`World::refit_models`].

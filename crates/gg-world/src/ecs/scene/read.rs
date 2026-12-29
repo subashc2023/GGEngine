@@ -644,8 +644,9 @@ fn resolve<'w>(
     } = load;
     let mut spawned: HashMap<u32, (usize, EntityId)> = HashMap::new();
     let past = (unknown != Unknown::Refuse).then_some(unknown);
-    // A component that its type can't complete, such as with a new field that has no default.
-    let drops = unknown == Unknown::Drop;
+    // An earlier build's component that its type can't complete now, such as with a new field that
+    // has no default, is left out.
+    let drops = expanding.is_earlier();
     let refuse = |item, error| Err(locate(world, text, prefab, past, item, error));
     let linked = world.component::<PrefabRoot>();
     // Each instance's root, by its index, its prefab, and the item its `PrefabRoot` is.
