@@ -4,8 +4,8 @@ use super::menu::quits;
 use super::over_play::show_controls;
 use super::screen::{Go, Here, Page, Question, Screen};
 use super::{FrontEnd, Level};
-use crate::InputDevice;
 use crate::game_ui::{UiEvent, key_of};
+use crate::{Context, InputDevice};
 
 /// What the player chose and is asked about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,14 +119,19 @@ fn next_called(game: &FrontEnd) -> String {
     format!("Next {}", game.called[0].to_lowercase())
 }
 
-/// What's asked before `asked` is done, if anything would be lost by it. Quitting always asks. The
-/// first answer does it.
-fn question(here: &Here<'_>, asked: Asked) -> Option<Question> {
-    let loses = match (here.cx.networked(), here.cx.unsaved()) {
+/// What leaving the level or ending the run would lose, if anything, as its question says it.
+pub(super) fn loses(cx: &Context) -> Option<&'static str> {
+    match (cx.networked(), cx.unsaved()) {
         (true, _) => Some("You'll leave the session."),
         (false, true) => Some("Unsaved progress will be lost."),
         (false, false) => None,
-    };
+    }
+}
+
+/// What's asked before `asked` is done, if anything would be lost by it. Quitting always asks. The
+/// first answer does it.
+fn question(here: &Here<'_>, asked: Asked) -> Option<Question> {
+    let loses = loses(here.cx);
     if asked == Asked::Quit {
         let quits = quits();
         let text = loses.map_or(quits.text, str::to_owned);

@@ -82,8 +82,8 @@ pub(crate) struct Front {
     pub(crate) hides_pointer: bool,
     /// Whether leaving the level loses something ([`Context::set_unsaved`]).
     pub(crate) unsaved: bool,
-    /// Whether no earlier run kept the player's settings.
-    pub(crate) first_run: bool,
+    /// Whether the run picks its graphics by timing them: a first run whose player chose none.
+    pub(crate) tunes: bool,
     /// The scene to ask the layers for as the next frame starts ([`Event::OpenScene`]).
     pub(crate) open: Option<String>,
     /// Where a tick asked to take the player ([`Asks::goes`](crate::asks::Asks::goes)).

@@ -11,11 +11,12 @@
 //!   peak.
 //! - A first run starts the peak and the paper white from what the OS says of the display
 //!   ([`Context::display_light`](crate::Context::display_light)), so a player may only confirm
-//!   them.
+//!   them. One the player set before it, as in a first start that opened in play, stays.
 //! - While the peak's picture shows, the display is told its own peak
 //!   ([`Tells::Display`](crate::Tells::Display)).
 //! - A first run keeps nothing until its own Continue, like the rest of what it asks. From
-//!   Settings, the steps are kept as the page closes.
+//!   Settings, each step is kept as it's set, and HDR once the player says to keep it. So no way
+//!   out of the page, such as a pad's Start, loses any.
 
 use super::rows::{Lights, Screens, Setting};
 use super::screen::{Go, Here, Page, Screen};
@@ -72,23 +73,19 @@ impl Calibrate {
         self.write(here);
     }
 
-    /// Starts HDR's settings from what the OS says of the display, as they are by default.
+    /// Starts the peak and the paper white from what the OS says of the display, each unless the
+    /// player set it.
     fn start_from_display(&mut self, here: &mut Here<'_>) {
         let mut settings = here.cx.player_settings().clone();
-        let started = [Setting::Peak, Setting::PaperWhite]
-            .map(|setting| setting.reset(&mut settings, &self.screens));
+        // By a display that the OS says nothing of, only what the player set has changed.
+        let untold = Screens::default();
+        let started = [Setting::Peak, Setting::PaperWhite].map(|setting| {
+            !setting.changed(&settings, &untold) && setting.reset(&mut settings, &self.screens)
+        });
         if started.contains(&true) {
             here.cx.try_settings(settings);
             self.write(here);
         }
-    }
-
-    /// Closes the page. From Settings it keeps what the steps set.
-    fn close(&self, here: &mut Here<'_>) -> Go {
-        if !self.first {
-            here.cx.keep_settings();
-        }
-        Go::Back
     }
 
     /// Shows step `step`, with the focus on its row.
@@ -145,7 +142,10 @@ impl Calibrate {
             return Go::Stay;
         }
         let asks = setting == Setting::Hdr && settings.hdr;
-        here.cx.try_settings(settings);
+        match self.first || asks {
+            true => here.cx.try_settings(settings),
+            false => here.cx.set_player_settings(settings),
+        }
         self.write(here);
         match asks {
             true => Go::Ask(keeps("hdr")),
@@ -175,7 +175,7 @@ impl Screen for Calibrate {
             UiEvent::Pressed(name) if &**name == "continue" => {
                 match self.next(here, self.step, true) {
                     Some(step) => self.go(here, step),
-                    None => return self.close(here),
+                    None => return Go::Back,
                 }
                 Go::Stay
             }
@@ -185,7 +185,7 @@ impl Screen for Calibrate {
                     Go::Stay
                 }
                 None if self.first => Go::Stay,
-                None => self.close(here),
+                None => Go::Back,
             },
             UiEvent::Stepped { name, by, repeat } => self.change(here, name, |setting, to, on| {
                 setting.step(*by, !repeat, to, on).0
@@ -204,7 +204,7 @@ impl Screen for Calibrate {
         // The window may have gone to a display that takes no HDR, which has only brightness to
         // set. The first run's page shows that itself, and so does Settings.
         if !here.cx.hdr_supported() {
-            return self.close(here);
+            return Go::Back;
         }
         // The window may have gone to another monitor, whose light the OS says otherwise.
         if here.cx.display_peak().is_some() != self.screens.peak.is_some()
@@ -233,10 +233,11 @@ impl Screen for Calibrate {
     }
 
     fn answered(&mut self, here: &mut Here<'_>, answer: usize) -> Go {
-        if answer != 0 {
-            let mut settings = here.cx.player_settings().clone();
-            settings.hdr = false;
-            here.cx.try_settings(settings);
+        let mut settings = here.cx.player_settings().clone();
+        settings.hdr = answer == 0;
+        here.cx.try_settings(settings);
+        if !self.first {
+            here.cx.keep_settings();
         }
         self.write(here);
         Go::Stay

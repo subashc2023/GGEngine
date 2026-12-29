@@ -2235,6 +2235,8 @@ needs no other code.
     with its exit code. So whatever started the launcher sees one run, and a store or anti-cheat
     has one process to start.
   - It shows at each start until the player turns it off in Settings.
+  - What it keeps doesn't count as the first run. The game's own run after it still asks a first
+    run's questions, and times its graphics unless the player chose a preset in the launcher.
   - It offers no render API and no VR: the engine has one backend and no XR, and a choice that does
     nothing would mislead.
 - It takes the player's input above every layer while it shows, and in the dark that a level loads
@@ -2283,8 +2285,8 @@ The player's settings work in every game without its code
   The paper white scales the view's shadows too, so it's set before brightness.
 - The peak and the paper white start from what the OS says of the display, where it says
   (`Context::display_light`): on Windows, DXGI's peak and the SDR content brightness, to the
-  sliders' steps. A first run takes them, and a reset goes back to them. So most players only
-  confirm the steps.
+  sliders' steps. A first run takes them, except where the player already set one, and a reset
+  goes back to them. So most players only confirm the steps.
 - The quality preset's Custom is the player's own graphics. Picking a preset over them keeps them,
   and Custom picks them back.
 - The output device is kept by cpal's ID, which stays across runs and tells two devices of one name

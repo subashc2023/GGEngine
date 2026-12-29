@@ -8,16 +8,18 @@ use super::rows::{FIRST, Screens, Setting};
 use super::screen::{Go, Here, Page, Screen};
 use crate::game_ui::{UiEvent, UiValue, number_of};
 
-/// What the panel says of the preset, which nobody has chosen yet.
+/// What the panel says of the preset while it's the one that the run's timing picks.
 const PICKED: &str = "Sets every graphics option except resolution. Recommended for your hardware.";
 
 #[derive(Default)]
 pub(super) struct First {
     screens: Screens,
-    /// What the panel is about.
-    about: Option<Setting>,
+    /// What the panel is about, and what it says of it.
+    about: Option<(Setting, &'static str)>,
     /// The settings the rows were last written by.
     written: Option<crate::PlayerSettings>,
+    /// Whether the preset is the one that the run's timing picks, not one the player chose.
+    picked: bool,
     /// Room for a row's value in words.
     value: String,
     /// Whether the picture's steps have opened, which they do once.
@@ -35,6 +37,7 @@ impl First {
     /// Writes the rows as the settings are.
     fn fill(&mut self, here: &mut Here<'_>) {
         let settings = here.cx.player_settings().clone();
+        self.picked = here.cx.ui.front.tunes && !Setting::Preset.changed(&settings, &self.screens);
         let mut rows = here.list("rows");
         for (key, setting) in (0_u32..).zip(FIRST) {
             if !self.asks(setting, &settings) {
@@ -106,6 +109,7 @@ impl Screen for First {
     fn on(&mut self, here: &mut Here<'_>, event: &UiEvent) -> Go {
         match event {
             UiEvent::Pressed(name) if &**name == "continue" => {
+                here.cx.ui.front.settings.first_run = false;
                 here.cx.keep_settings();
                 Go::Back
             }
@@ -142,15 +146,13 @@ impl Screen for First {
             true => Setting::Preset,
             false => Setting::Brightness,
         });
-        if self.about.replace(about) != Some(about) {
+        let help = match about {
+            Setting::Preset if self.picked => PICKED,
+            about => about.help(),
+        };
+        if self.about.replace((about, help)) != Some((about, help)) {
             here.set("about", about.label());
-            here.set(
-                "help",
-                match about {
-                    Setting::Preset => PICKED,
-                    about => about.help(),
-                },
-            );
+            here.set("help", help);
             let shows = match about {
                 Setting::Brightness => "marks",
                 Setting::ColorFilter => "colors",

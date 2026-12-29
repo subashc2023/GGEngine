@@ -207,6 +207,10 @@ pub struct PlayerSettings {
     /// The size of text in UIs, the game's own too, from 1 to 1.4 times its usual.
     pub text_size: f32,
 
+    /// Whether the first run is still to ask its questions, as when the game's launcher kept
+    /// these settings before the game's own first run. The engine sets it, and
+    /// [`Context::set_player_settings`] leaves it as it is.
+    pub first_run: bool,
     /// The graphics preset that the first run picked for this machine by timing it, such as
     /// `Balanced`. The settings screen resets the graphics to it. `None` if the machine runs the
     /// highest.
@@ -269,6 +273,7 @@ impl Default for PlayerSettings {
             camera_shake: 1.0,
             reduce_motion: false,
             text_size: 1.0,
+            first_run: false,
             picked_preset: None,
             picked_render_scale: None,
             custom: None,
@@ -489,7 +494,8 @@ impl Context {
 
     /// Applies `settings`. Returns whether they changed.
     fn change_settings(&mut self, settings: PlayerSettings) -> bool {
-        let settings = settings.sanitized();
+        let mut settings = settings.sanitized();
+        settings.first_run = self.ui.front.settings.first_run;
         if settings == self.ui.front.settings {
             return false;
         }
@@ -536,9 +542,14 @@ impl Context {
     }
 
     /// Reads the settings an earlier run kept, and applies them, as a run with a front end opens.
+    /// The first run is still to come if none are kept, or if they say so.
     pub(crate) fn read_settings(&mut self) {
-        self.ui.front.first_run = matches!(self.read_state(FILE), Ok(None));
-        self.ui.front.settings = PlayerSettings::read(self);
+        let none = matches!(self.read_state(FILE), Ok(None));
+        let mut settings = PlayerSettings::read(self);
+        settings.first_run |= none;
+        // Graphics other than the default are the player's choice, as in the launcher.
+        self.ui.front.tunes = settings.first_run && settings.graphics() == Graphics::default();
+        self.ui.front.settings = settings;
         self.apply_settings(None);
     }
 

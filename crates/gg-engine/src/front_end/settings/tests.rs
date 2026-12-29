@@ -534,8 +534,54 @@ fn calibrate_display_sets_the_picture_again() {
     }
     assert_eq!(bench.page(), Some(Page::Settings));
     assert_eq!(bench.settings().brightness, 0.95);
+    bench.seconds(0.5);
     let kept = std::fs::read_to_string(bench.kept("settings.ron")).expect("kept");
     assert!(kept.contains("brightness: 0.95"), "{kept}");
+}
+
+/// What Calibrate display sets is kept though a pad's Start closes the pause from it, or the run
+/// ends: brightness as it's set, and HDR once the player says to keep it.
+#[test]
+fn calibrate_display_keeps_what_it_sets_however_it_closes() {
+    let mut bench = Bench::in_play("settings-calibrate-start", game());
+    bench.cx.ui.front.window = Some(screens(WindowMode::Windowed));
+    bench.cx.set_hdr_supported(true);
+    let open = |bench: &mut Bench| {
+        bench.press_pad(PadButton::Start);
+        bench.focus_down_to("entry:settings");
+        bench.press_pad(PadButton::South);
+        bench.frames(2);
+        bench.focus_down_to("row:calibrate");
+        bench.press_pad(PadButton::South);
+        bench.frames(1);
+        assert_eq!(bench.page(), Some(Page::Calibrate));
+    };
+    let kept = |bench: &Bench| {
+        let text = std::fs::read_to_string(bench.kept("settings.ron")).unwrap_or_default();
+        let has = |setting: &str| text.contains(setting);
+        (has("brightness: 0.95"), has("hdr: true"))
+    };
+    // With HDR left off, brightness is the next step.
+    open(&mut bench);
+    bench.focus_down_to("continue");
+    bench.press_pad(PadButton::South);
+    bench.frames(1);
+    bench.press_pad(PadButton::DPadLeft);
+    bench.press_pad(PadButton::Start);
+    assert_eq!(bench.stage(), Stage::Play);
+    bench.cx.keep_settled(0.0, true);
+    assert_eq!(kept(&bench), (true, false));
+    open(&mut bench);
+    bench.press_pad(PadButton::South);
+    assert_eq!(bench.page(), Some(Page::Ask));
+    bench.cx.keep_settled(0.0, true);
+    assert_eq!(kept(&bench), (true, false), "not until it's answered");
+    bench.press_pad(PadButton::DPadUp);
+    bench.press_pad(PadButton::South);
+    assert_eq!(bench.page(), Some(Page::Calibrate));
+    bench.press_pad(PadButton::Start);
+    bench.cx.keep_settled(0.0, true);
+    assert_eq!(kept(&bench), (true, true));
 }
 
 /// A GPU other than the one in use asks whether to restart, where the game can start again. Later
@@ -557,6 +603,31 @@ fn a_new_gpu_asks_to_restart() {
     assert_eq!(bench.page(), Some(Page::Settings), "later");
     assert_eq!(bench.settings().gpu.as_deref(), Some("Small GPU"));
     assert_eq!(bench.stage(), Stage::Menu);
+}
+
+/// Restarting for a GPU from a pause says what it would lose, as every way out of a level does.
+#[test]
+fn a_new_gpu_s_restart_says_what_it_loses() {
+    let says = |name: &str, networked: bool| {
+        let mut bench = Bench::in_play(name, game());
+        bench.cx.ui.front.window = Some(screens(WindowMode::Windowed));
+        bench.cx.ui.front.again = crate::hang::Again::new(Vec::new());
+        bench.cx.set_networked(networked);
+        bench.cx.set_unsaved(true);
+        bench.press(Key::Escape);
+        bench.focus_down_to("entry:settings");
+        bench.press(Key::Enter);
+        bench.go_to(Setting::Gpu);
+        bench.press(Key::ArrowRight);
+        bench.press(Key::ArrowRight);
+        assert_eq!(bench.page(), Some(Page::Ask));
+        bench.frames(1);
+        bench.texts().join(" ")
+    };
+    let alone = says("settings-gpu-unsaved", false);
+    assert!(alone.contains("Unsaved progress will be lost."), "{alone}");
+    let session = says("settings-gpu-session", true);
+    assert!(session.contains("You'll leave the session."), "{session}");
 }
 
 /// In the launcher, the window's rows choose the game's window at once. They ask nothing of the
@@ -699,6 +770,44 @@ fn start_doesnt_leave_a_display_unanswered() {
     bench.seconds(1.0);
     assert_eq!(bench.page(), Some(Page::Settings));
     assert_eq!(bench.window().mode, Some(WindowMode::Windowed));
+}
+
+/// A tick that takes a session's paused player elsewhere leaves no display untaken back: a question
+/// about one that nobody answered is answered as Back answers it.
+#[test]
+fn a_tick_s_level_doesnt_leave_a_display_unanswered() {
+    let mut bench = Bench::in_play("settings-tick-leaves", game());
+    bench.cx.ui.front.window = Some(screens(WindowMode::Windowed));
+    bench.cx.set_networked(true);
+    let open = |bench: &mut Bench| {
+        bench.press(Key::Escape);
+        bench.focus_down_to("entry:settings");
+        bench.press(Key::Enter);
+        bench.frames(2);
+    };
+    let leave = |bench: &mut Bench, asks: bool, does: fn(&mut crate::World), stage| {
+        assert_eq!(bench.page() == Some(Page::Ask), asks);
+        bench.in_tick(does);
+        bench.seconds(3.0);
+        assert_eq!(bench.stage(), stage);
+        assert_eq!(bench.window().mode, Some(WindowMode::Windowed));
+        assert!(!bench.cx.ui.front.tries_window && !bench.settings().hdr);
+    };
+    let forest = |world: &mut crate::World| world.open_level("scenes/forest.ron");
+    let caves = |world: &mut crate::World| world.open_level("scenes/caves.ron");
+    open(&mut bench);
+    bench.press(Key::ArrowRight);
+    bench.seconds(WINDOW_RESTS + 0.1);
+    leave(&mut bench, true, forest, Stage::Play);
+    // A step that only asks as the picture darkens.
+    open(&mut bench);
+    bench.press(Key::ArrowRight);
+    bench.seconds(WINDOW_RESTS - 0.1);
+    leave(&mut bench, false, caves, Stage::Play);
+    open(&mut bench);
+    bench.go_to(Setting::Hdr);
+    bench.press(Key::Enter);
+    leave(&mut bench, true, |world| world.leave_level(), Stage::Menu);
 }
 
 /// A row resets by R. The row at a tab's end resets the tab and no other, once it's asked.

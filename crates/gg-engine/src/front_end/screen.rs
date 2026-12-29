@@ -499,8 +499,9 @@ impl Shell {
         }
         Ok(Self {
             over_play: OverPlay::open(cx)?,
-            first_run: cx.ui.front.first_run,
-            tune: cx.ui.front.first_run.then(Tune::default),
+            first_run: cx.player_settings().first_run,
+            // The launcher's run shows nothing of the game to time.
+            tune: (cx.ui.front.tunes && !launches).then(Tune::default),
             shared,
             pages,
             stack: Vec::new(),
@@ -682,10 +683,7 @@ impl Shell {
         {
             return false;
         }
-        // Another question is answered as Back answers it, such as that of a display being tried.
-        if let Some(back) = question.map(|question| question.back) {
-            self.go(cx, Go::Answer(back));
-        }
+        self.answer_as_back(cx);
         self.pause(cx);
         while self.pop(cx) {}
         if let Some((held, mut here)) = self.top(cx) {
@@ -694,6 +692,14 @@ impl Shell {
             self.go(cx, go);
         }
         true
+    }
+
+    /// Answers the question that shows, if any, as Back answers it. So one about a display being
+    /// tried takes the display back.
+    fn answer_as_back(&mut self, cx: &mut Context) {
+        if self.page() == Some(Page::Ask) {
+            self.go(cx, Go::Answer(self.shared.question.back));
+        }
     }
 
     /// Whether the player's input is the menus', not the game's. In the dark nobody sees a level to
@@ -908,14 +914,19 @@ impl Shell {
             return;
         }
         let was = std::mem::replace(&mut self.stage, stage);
+        let bottom = Page::under(stage);
+        let closes = stage != Stage::Leaving && self.stack.first().copied() != bottom;
+        if closes {
+            // A tick may have taken the player away as a page asked.
+            self.answer_as_back(cx);
+        }
         if self.shared.travels() {
             self.left = Some((was, self.stack.clone()));
         }
         if stage == Stage::Leaving {
             return;
         }
-        let bottom = Page::under(stage);
-        if self.stack.first().copied() != bottom {
+        if closes {
             self.show_top(cx, false);
             self.stack.clear();
             if let Some(bottom) = bottom {
@@ -1007,8 +1018,7 @@ impl Shell {
             return;
         };
         // A first run's pages, whatever they ask on top.
-        let opening = matches!(self.stage, Stage::Launch | Stage::Boot);
-        let unseen = opening || self.stack.contains(&Page::First);
+        let unseen = self.stage == Stage::Boot || self.stack.contains(&Page::First);
         let settings = cx.player_settings();
         let now = (settings.graphics(), settings.render_scale);
         let players = *tune.timing.get_or_insert(now) != now;

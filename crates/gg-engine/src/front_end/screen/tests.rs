@@ -705,7 +705,8 @@ fn a_run_ends_though_a_scene_is_on_its_way() {
 /// A bench on the page of a run with no settings kept.
 fn first_run(name: &str) -> Bench {
     let mut bench = Bench::new(name, with_levels());
-    bench.cx.ui.front.first_run = true;
+    bench.cx.ui.front.settings.first_run = true;
+    bench.cx.ui.front.tunes = true;
     bench.cx.ui.front.shell = None;
     bench.frames(2);
     bench.press(Key::Enter);
@@ -736,6 +737,60 @@ fn a_first_run_asks_before_its_title() {
     );
     bench.seconds(2.5);
     assert!(bench.texts().iter().any(|text| text == "PRESS ANY BUTTON"));
+}
+
+/// The game's first run comes after its launcher's, which keeps settings before it. It still asks,
+/// until the player continues, and times its graphics unless they chose some in the launcher.
+#[test]
+fn a_first_run_comes_after_its_launchers() {
+    let game = || with_levels().launcher();
+    let opens = |bench: &mut Bench| {
+        bench.press(Key::Enter);
+        bench.seconds(1.0);
+        assert_eq!(bench.stage(), Stage::Title);
+        (bench.page(), bench.cx.ui.front.tuning)
+    };
+    for chooses in [false, true] {
+        let mut launcher = Bench::launching(&format!("front-first-launched-{chooses}"));
+        launcher.seconds(1.0);
+        if chooses {
+            launcher.click("row:preset");
+            launcher.press(Key::ArrowLeft);
+        }
+        let chosen = preset(&launcher);
+        assert_eq!(chosen != "Cinematic", chooses);
+        launcher.click("play");
+        assert_eq!(launcher.stage(), Stage::Leaving);
+        assert!(launcher.kept("settings.ron").exists());
+        let mut left = launcher.next_start(game());
+        assert_eq!(opens(&mut left), (Some(Page::First), !chooses));
+        assert_eq!(preset(&left), chosen);
+        // Only what the timing picked is recommended.
+        left.focus_down_to("row:2");
+        left.frames(1);
+        assert_eq!(recommends(&mut left), !chooses);
+        // It ends unanswered, once the game or the player kept a setting.
+        let mut settings = left.cx.player_settings().clone();
+        settings.music_volume = 0.5;
+        left.cx.set_player_settings(settings);
+        left.cx.keep_settled(0.0, true);
+        let mut answers = left.next_start(game());
+        assert_eq!(opens(&mut answers).0, Some(Page::First));
+        assert_eq!(answers.focused().as_deref(), Some("continue"));
+        answers.press(Key::Enter);
+        assert_eq!(answers.page(), Some(Page::Menu));
+        let mut later = answers.next_start(game());
+        assert_eq!(opens(&mut later), (Some(Page::Menu), false));
+        assert_eq!(later.cx.player_settings().music_volume, 0.5);
+    }
+}
+
+/// Whether the first run's page, with the focus on its preset, recommends it for the machine.
+fn recommends(bench: &mut Bench) -> bool {
+    let sets = "Sets every graphics option except resolution.";
+    let recommended = bench.says(&format!("{sets} Recommended for your hardware."));
+    assert!(recommended || bench.says(sets), "{:?}", bench.texts());
+    recommended
 }
 
 /// Each answer of a first run takes effect as it's given, and the panel is about the row in focus.
@@ -927,6 +982,30 @@ fn a_first_run_starts_hdr_from_what_the_os_says_of_the_display() {
     assert_eq!(tells(&bench), Some(Tells::Peak));
 }
 
+/// A first start may open in play, as `--join` does, where the player sets HDR up in Settings. The
+/// next start asks its first run's questions, and starts only what they left from the display.
+#[test]
+fn a_first_run_keeps_what_the_player_set_before_it() {
+    let mut played = Bench::in_play("front-first-joined", with_levels());
+    played.cx.read_settings();
+    let mut settings = played.cx.player_settings().clone();
+    (settings.hdr, settings.peak) = (true, 800.0);
+    played.cx.set_player_settings(settings);
+    played.cx.keep_settled(0.0, true);
+    let mut bench = played.next_start(with_levels());
+    bench.cx.set_display_light(DisplayLight {
+        peak: Some(456.0),
+        sdr_white: Some(240.0),
+    });
+    bench.cx.set_hdr_supported(true);
+    bench.press(Key::Enter);
+    bench.frames(2);
+    assert_eq!(bench.page(), Some(Page::Calibrate));
+    let settings = bench.cx.player_settings();
+    assert!(settings.hdr);
+    assert_eq!((settings.peak, settings.paper_white), (800.0, 240.0));
+}
+
 /// Where the OS says the display's peak, the steps have none for it, and the pictures' lights
 /// follow what it says.
 #[test]
@@ -1094,6 +1173,9 @@ fn a_first_run_picks_graphics_the_machine_runs() {
     assert!(slow.says("Balanced"), "{:?}", slow.texts());
     let picked = |bench: &Bench| bench.cx.player_settings().picked_preset.clone();
     assert_eq!(picked(&slow).as_deref(), Some("Balanced"));
+    slow.focus_down_to("row:2");
+    slow.frames(1);
+    assert!(recommends(&mut slow));
     let mut weak = first_run("front-tunes-weak");
     runs(&mut weak, [40.0; 4], 400);
     assert_eq!(preset(&weak), "Performance");
@@ -1102,6 +1184,8 @@ fn a_first_run_picks_graphics_the_machine_runs() {
     chosen.focus_down_to("row:2");
     chosen.press(Key::ArrowLeft);
     let chose = preset(&chosen);
+    chosen.frames(1);
+    assert!(!recommends(&mut chosen));
     runs(&mut chosen, [40.0; 4], 400);
     assert_eq!(preset(&chosen), chose);
     let mut fast = first_run("front-tunes-fast");

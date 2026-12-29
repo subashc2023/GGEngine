@@ -191,6 +191,13 @@ impl Bench {
         next.past_the_title()
     }
 
+    /// The player's next start of the game, on its mark, with the settings this run kept.
+    pub(super) fn next_start(self, front_end: FrontEnd) -> Self {
+        let actions = played();
+        let setup = Context::read_settings;
+        Self::opening_in(self.scratch, front_end, Opens::OnMenus, actions, setup)
+    }
+
     /// Like [`new`](Self::new), its context set up by `setup` before the menus open.
     pub(super) fn set_up(
         name: &str,
@@ -210,6 +217,7 @@ impl Bench {
     /// window windowed at 1280 by 720 on the first monitor.
     pub(super) fn launching(name: &str) -> Self {
         Self::set_up(name, with_levels().launcher(), |cx| {
+            cx.read_settings();
             cx.ui.front.launch = Some(Launch {
                 fullscreen: false,
                 monitor: 0,

@@ -23,9 +23,9 @@ use std::sync::Arc;
 
 pub(super) use launcher::Launcher;
 
-use super::bindings;
 use super::rows::{Lights, Screens, Setting, Shape, Tab, WindowAsk};
 use super::screen::{Go, Here, Page, Question, Screen};
+use super::{bindings, pause};
 use crate::game_ui::{UiEvent, UiValue, key_of};
 use crate::{Bus, Context, GameSetting, PlayerSettings};
 
@@ -444,7 +444,7 @@ impl Settings {
         if restarts {
             self.change(here, settings);
             self.asked = Some(Asked::Restart);
-            return Go::Ask(restarts_now());
+            return Go::Ask(restarts_now(pause::loses(here.cx)));
         }
         let tries_hdr = row == Row::Setting(Setting::Hdr) && settings.hdr;
         if tries_hdr {
@@ -803,11 +803,13 @@ pub(super) fn resets(text: &str) -> Question {
     }
 }
 
-/// Asks whether to start the game again now, to render on the GPU chosen. Its first answer does.
-pub(super) fn restarts_now() -> Question {
+/// Asks whether to start the game again now, to render on the GPU chosen, saying what that `loses`
+/// if anything. Its first answer does.
+fn restarts_now(loses: Option<&str>) -> Question {
+    let after = "The game uses the new GPU after a restart.";
     Question {
         title: "Restart now?".to_owned(),
-        text: "The game uses the new GPU after a restart.".to_owned(),
+        text: loses.map_or(after.to_owned(), |loses| format!("{after} {loses}")),
         answers: vec!["Restart".to_owned(), "Later".to_owned()],
         first: 1,
         back: 1,
