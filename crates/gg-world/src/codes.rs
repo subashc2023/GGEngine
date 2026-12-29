@@ -56,6 +56,8 @@ gg_diag::codes! {
     ECS_PREFAB_MISSING = "ecs.prefab_missing";
     /// A link to a prefab that gives an entity another parent than it has.
     ECS_PREFAB_PARENT = "ecs.prefab_parent";
+    /// Entities of the world's own that an instance took in, because its prefab gives them now.
+    ECS_PREFAB_TOOK = "ecs.prefab_took";
     /// A component type registered after the world loaded mods, whose scripts may take its name.
     ECS_REGISTERED_LATE = "ecs.registered_late";
     /// An ID drawn for an entity is taken, so the IDs' stream is reseeded.

@@ -1852,6 +1852,56 @@ fn a_create_isnt_undone_of_an_entity_an_instance_gives_since() {
     world.emptied().load_scene(&text).expect("loads");
 }
 
+/// The undo of a create that was redone takes out neither an entity that the instance took in, which
+/// another author had set, nor what that author put under it.
+#[cfg(feature = "dev")]
+#[test]
+fn a_create_undone_again_leaves_what_its_instance_took_in() {
+    let (mut world, _) = prefabs();
+    let whole = [(1, None, ""), (5, Some(1), "")];
+    let body = prefab(&mut world, "body", &whole);
+    let (mut mine, mut theirs) = (Log::default(), Log::default());
+    let entity = EntityId::new(0x500).expect("not zero");
+    let create = Operation::Create {
+        entity: Some(entity),
+        parent: None,
+        components: vec![named("PrefabRoot", PrefabRoot(body).to_value())],
+    };
+    mine.apply(&mut world, create).expect("made");
+    let root = world.entity(entity).expect("made");
+    let arm = world.children(root).expect("alive").next().expect("one");
+    // The part is the other author's once the prefab's file drops it from an unlinked instance.
+    let unlink = Operation::Unlink { entity };
+    theirs.apply(&mut world, unlink).expect("unlinked");
+    refile(&mut world, body, parts_text(&whole[..1]));
+    assert!(theirs.undo(&mut world).expect("linked again"));
+    let out = Operation::Reparent {
+        entity: world.id(arm).expect("alive"),
+        parent: None,
+    };
+    theirs.apply(&mut world, out).expect("moved");
+    let own = create_under(&mut world, &mut theirs, 0x501, arm);
+
+    assert!(mine.undo(&mut world).expect("undone"));
+    assert!(world.contains(arm) && world.contains(own));
+    refile(&mut world, body, parts_text(&whole));
+    assert!(mine.redo(&mut world).expect("redone"));
+    assert_eq!(world.parent(arm).expect("alive"), Some(root));
+    let before = world.dump();
+    for (forced, code) in [
+        (false, codes::OPS_OVERWRITES),
+        (true, codes::ECS_HAS_CHILDREN),
+    ] {
+        let undone = match forced {
+            true => mine.undo_forced(&mut world),
+            false => mine.undo(&mut world),
+        };
+        assert_eq!(undone.expect_err("another's").code(), code);
+        assert_eq!(world.dump(), before);
+    }
+    assert!(theirs.undo(&mut world).expect("undone"));
+}
+
 /// Has `prefab`'s file name a component of its root that no type has, as after a rebuild takes one
 /// away. Returns its text before.
 #[cfg(feature = "dev")]
@@ -2013,15 +2063,145 @@ fn refile(world: &mut World, prefab: Prefab, text: Arc<str>) {
     world.assets_mut().set_prefab_text(prefab, text);
 }
 
-/// Checks that a save of the whole world loads as the world is.
+/// Checks that a save of the whole world loads as the world is, and returns its text.
 #[cfg(feature = "dev")]
 #[track_caller]
-fn check_saves(world: &World) {
+fn check_saves(world: &World) -> String {
     let all: Vec<Entity> = world.query::<Entity>().collect();
     let text = world.save_entities(&all).expect("saves");
     let mut read = world.emptied();
     read.load_scene(&text).expect("loads");
     assert_eq!(read.dump(), world.dump());
+    text
+}
+
+/// An instance takes in an entity that its prefab's file gives and the world has already: under its
+/// parent there, with the components it lacks. What it has stays its own, so a save loads as the
+/// world is.
+///
+/// The file gives it with the instance in the world, or out of it until an undo. There, one that
+/// links otherwise takes the prefab's link.
+#[cfg(feature = "dev")]
+#[test]
+fn an_instance_takes_in_what_its_prefab_gives_that_the_world_has() {
+    type Change = fn(&mut World, [Entity; 3]);
+    let places: [Change; 4] = [
+        |_, _| (),
+        |world, [_, arm, hand]| {
+            world.set_parent(arm, None).expect("no cycle");
+            world.set_parent(hand, None).expect("no cycle");
+        },
+        // Around the instance itself.
+        |world, [root, arm, _]| {
+            let up = world.spawn(());
+            world.set_parent(arm, None).expect("no cycle");
+            world.set_parent(up, Some(arm)).expect("no cycle");
+            world.set_parent(root, Some(up)).expect("no cycle");
+        },
+        |world, [_, arm, hand]| {
+            world.set_parent(hand, None).expect("no cycle");
+            world.set_parent(arm, Some(hand)).expect("no cycle");
+        },
+    ];
+    for (at, place) in places.into_iter().enumerate() {
+        for (way, linked) in [(0, true), (1, true), (2, true), (1, false), (2, false)] {
+            let (mut world, [_, post]) = prefabs();
+            let bare = [
+                (1, None, ""),
+                (5, Some(1), "PrefabRoot: (\"post\")"),
+                (6, Some(5), ""),
+            ];
+            let body = prefab(&mut world, "body", &bare);
+            let root = body.spawn(&mut world, Transform::IDENTITY).expect("made");
+            let entity = world.id(root).expect("alive");
+            let arm = world.children(root).expect("alive").next().expect("one");
+            let hand = world.children(arm).expect("alive").last().expect("two");
+            // The world keeps them, as an unlink made them its own when the file dropped them.
+            let mut log = Log::default();
+            let unlink = Operation::Unlink { entity };
+            log.apply(&mut world, unlink).expect("unlinked");
+            refile(&mut world, body, parts_text(&bare[..1]));
+            assert!(log.undo(&mut world).expect("linked again"));
+            place(&mut world, [root, arm, hand]);
+            world.insert(hand, Name("own".into())).expect("alive");
+            let was = check_saves(&world);
+
+            let out = match way {
+                0 => None,
+                1 => Some(Operation::Delete { entity }),
+                _ => Some(to_prefab(&world, root, post)),
+            };
+            if let Some(out) = out.clone() {
+                log.apply(&mut world, out).expect("out");
+            }
+            let row = match linked {
+                true => "PrefabRoot: (\"post\"), Transform: ()",
+                false => "Transform: ()",
+            };
+            let whole = [
+                (1, None, ""),
+                (5, Some(1), row),
+                (6, Some(5), "Name: (\"part\"), Transform: ()"),
+            ];
+            refile(&mut world, body, parts_text(&whole));
+            if out.is_some() {
+                assert!(log.undo(&mut world).expect("back"));
+            }
+            // A scene saved before opens as the same world. The other two places are refused as
+            // cycles (docs/DEFECTS.md).
+            if way == 0 && at < 2 {
+                let mut opened = world.emptied();
+                opened.load_scene(&was).expect("opens");
+                assert_eq!(opened.dump(), world.dump(), "{at}");
+            }
+            let up = |entity| world.parent(entity).expect("alive");
+            assert_eq!([up(arm), up(hand)], [Some(root), Some(arm)], "{at} {way}");
+            let link = world.get::<PrefabRoot>(arm).copied();
+            assert_eq!(link, linked.then_some(PrefabRoot(post)), "{at} {way}");
+            let gave = world.given_by(world.id(arm).expect("alive"), post);
+            assert_eq!(world.entity(gave[0]).is_some(), linked, "{at} {way}");
+            for part in [arm, hand] {
+                assert!(world.get::<Transform>(part).is_some(), "{at} {way}");
+            }
+            assert_eq!(world.get::<Name>(hand), Some(&Name("own".into())));
+            check_saves(&world);
+            check_ids(&world);
+            check_links(&world);
+            if out.is_some() {
+                assert!(log.redo(&mut world).expect("out again"));
+                assert!(log.undo(&mut world).expect("back again"));
+                check_saves(&world);
+            }
+        }
+    }
+}
+
+/// An instance that takes in another's root warns of what the world had, not of what the same
+/// change spawned under that root. The other instance's file changes with it, and each is refitted.
+#[cfg(feature = "dev")]
+#[test]
+fn an_instance_warns_only_of_what_the_world_had() {
+    let (mut world, [_, post]) = prefabs();
+    let whole = [(1, None, ""), (5, Some(1), "PrefabRoot: (\"post\")")];
+    let body = prefab(&mut world, "body", &whole);
+    let root = body.spawn(&mut world, Transform::IDENTITY).expect("made");
+    let entity = world.id(root).expect("alive");
+    let mut log = Log::default();
+    let unlink = Operation::Unlink { entity };
+    log.apply(&mut world, unlink).expect("unlinked");
+    refile(&mut world, body, parts_text(&whole[..1]));
+    assert!(log.undo(&mut world).expect("linked again"));
+    let grown = parts_text(&[(1, None, ""), (3, Some(1), ""), (4, Some(3), "")]);
+    let texts = [(body, parts_text(&whole)), (post, grown)];
+    let refits = world.refits_all(&texts).expect("loads");
+    let logged = crate::test_support::logged();
+    world.refit_prefab(refits);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["ecs.prefab_took"]);
+    for (prefab, text) in texts {
+        world.assets_mut().set_prefab_text(prefab, text);
+    }
+    check_saves(&world);
 }
 
 /// Undoing a link leaves a component that code or another author gave the root, though the prefab's

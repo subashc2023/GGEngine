@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
@@ -24,7 +25,7 @@ use serde::de::{
 
 #[cfg(feature = "dev")]
 use super::Cut;
-use super::template::Expanding;
+use super::template::{Expanding, Template};
 #[cfg(feature = "dev")]
 use super::write::push_name;
 use super::{MAX_DEPTH, NO_HINTS, SceneName};
@@ -592,6 +593,34 @@ pub(super) fn prefab_assets(world: &World, out: &mut AssetRefs) {
     }
 }
 
+/// Which of `roots`, each with its instance's template and IDs in `instances`, another instance
+/// gives with the link they have.
+///
+/// Such a scene was saved while that instance's prefab lacked them, so they were the scene's own.
+/// They're the instance's now, like any other entity it gives.
+fn inner_roots(
+    roots: &[(usize, Prefab, u32)],
+    instances: &[(Arc<Template>, Vec<EntityId>)],
+    entities: &[Loaded],
+    linked: ComponentId,
+) -> Vec<bool> {
+    let mut inner = vec![false; roots.len()];
+    let at: HashMap<EntityId, usize> = (roots.iter().enumerate())
+        .map(|(r, &(i, ..))| (entities[i].id, r))
+        .collect();
+    for (template, ids) in instances {
+        for (part, id) in template.parts.iter().zip(ids).skip(1) {
+            let Some(&r) = at.get(id) else {
+                continue;
+            };
+            let mut row = part.row.iter();
+            let gives = row.find(|&&(component, _)| component == linked);
+            inner[r] |= gives.is_some_and(|(_, link)| link.vec::<PrefabRoot>()[0].0 == roots[r].1);
+        }
+    }
+    inner
+}
+
 /// The rest of [`parse`]: finds each instance's entities by its prefab's template, adds those the
 /// text leaves out, fills missing fields from prefabs or defaults, and checks the hierarchy.
 fn resolve<'w>(
@@ -645,19 +674,26 @@ fn resolve<'w>(
             roots.push((i, of, link_item));
         }
     }
-    // Each instance's template and entity IDs. Also each entity an instance gives, by ID, with the
-    // instance and its place in the template.
+    // Each instance's template and entity IDs.
     let mut instances = Vec::with_capacity(roots.len());
-    let mut claims: HashMap<EntityId, (usize, usize)> = HashMap::new();
-    for (r, &(i, of, item)) in roots.iter().enumerate() {
+    for &(i, of, item) in &roots {
         let template = match expanding.template(world, of) {
             Ok(template) => template,
             Err(error) => return refuse(item, error),
         };
-        let ids = match template.ids(entities[i].id) {
-            Ok(ids) => ids,
+        match template.ids(entities[i].id) {
+            Ok(ids) => instances.push((template, ids)),
             Err(error) => return refuse(item, error),
-        };
+        }
+    }
+    if let Some(linked) = linked {
+        let inner = inner_roots(&roots, &instances, &entities, linked);
+        let outer = (roots.into_iter().zip(instances).zip(inner)).filter(|(_, inner)| !inner);
+        (roots, instances) = outer.map(|(outer, _)| outer).unzip();
+    }
+    // Each entity an instance gives, by ID, with the instance and its place in the template.
+    let mut claims: HashMap<EntityId, (usize, usize)> = HashMap::new();
+    for (r, (&(_, _, item), (_, ids))) in roots.iter().zip(&instances).enumerate() {
         for (part, &id) in ids.iter().enumerate().skip(1) {
             if claims.insert(id, (r, part)).is_some() {
                 let error = Error::new(
@@ -682,7 +718,6 @@ fn resolve<'w>(
                 return refuse(item, error);
             }
         }
-        instances.push((template, ids));
     }
     for &(i, _, item) in &roots {
         if claims.contains_key(&entities[i].id) {

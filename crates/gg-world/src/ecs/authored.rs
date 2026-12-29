@@ -45,6 +45,9 @@ pub(super) enum Reach<'a> {
     Component(EntityId, &'a str),
     /// All of the entities it takes out.
     Entities(Vec<EntityId>),
+    /// All of the entities that go with an instance's root, whenever they were set: a redo may have
+    /// had the instance take in one that another author set before it (`ecs.prefab_took`).
+    Given(Vec<EntityId>),
     /// The parents of the entities it moves.
     Parents(Vec<EntityId>),
 }
@@ -152,10 +155,14 @@ impl World {
         }
     }
 
-    /// Finds a field that `reach` overlaps and a log other than `log` set after step `since`.
-    /// Returns the field and its mark, if any.
+    /// Finds a field that `reach` overlaps and a log other than `log` set after step `since`, or at
+    /// any for [`Reach::Given`]. Returns the field and its mark, if any.
     pub(super) fn set_since(&self, log: u64, since: u64, reach: &Reach) -> Option<(Field, Mark)> {
         let record = &self.resource::<Authored>()?.0;
+        let since = match reach {
+            Reach::Given(_) => 0,
+            _ => since,
+        };
         let find = |entity: EntityId, overlaps: &dyn Fn(&str, &str) -> bool| {
             let fields = record.fields.get(&entity)?;
             let mut later = fields
@@ -179,7 +186,7 @@ impl World {
                 *component == *field.component && overlaps(path, &field.path)
             }),
             Reach::Component(entity, taken) => find(*entity, &|component, _| component == *taken),
-            Reach::Entities(entities) => any(entities, &|_, _| true),
+            Reach::Entities(entities) | Reach::Given(entities) => any(entities, &|_, _| true),
             Reach::Parents(entities) => any(entities, &|component, _| component == "Parent"),
         }
     }

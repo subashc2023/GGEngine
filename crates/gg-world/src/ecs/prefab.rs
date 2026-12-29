@@ -807,9 +807,13 @@ impl World {
             let gives = gives.map(|(_, column)| column.vec::<PrefabRoot>()[0].0);
             let holds = self.get::<PrefabRoot>(entity).map(|link| link.0);
             if gives != holds {
+                let first = match gives {
+                    None => "unlink or delete",
+                    Some(_) => "delete",
+                };
                 let message = format!(
                     "the prefab's file now gives entity {id} to instance {}, but the scene has an \
-                     entity of its own with that ID, which links otherwise: delete that one first",
+                     entity of its own with that ID, which links otherwise: {first} that one first",
                     new.ids[0]
                 );
                 let about = self.name_of(entity).about();
@@ -828,6 +832,9 @@ impl World {
     /// - a newly given entity is spawned under its parent. An entity no longer given is despawned.
     ///   What the prefab didn't give moves out from under it first, to the nearest ancestor that
     ///   stays, warning `ecs.prefab_left`;
+    /// - a newly given entity that the world has already, as one of its own, moves under its parent
+    ///   and gains the components it lacks. What it has stays as its own, warning
+    ///   `ecs.prefab_took`;
     /// - an entity still under its old prefab parent moves under the new one before the old
     ///   parent goes, so it doesn't go with it. One that would go under its own descendant, which
     ///   code moved there, stays, warning `ecs.parent_cycle`;
@@ -847,8 +854,9 @@ impl World {
             refits.world, self.serial,
             "a world takes the refits found in it"
         );
+        let mut spawned = HashSet::new();
         for (old, new) in refits.instances {
-            self.refit(&old, &new);
+            self.refit(&old, &new, &mut spawned);
         }
     }
 
@@ -897,6 +905,7 @@ impl World {
     #[cfg(feature = "dev")]
     pub(super) fn refit_kept(&mut self, kept: &[(EntityId, Arc<Template>)]) {
         let mut now = Expanding::default();
+        let mut spawned = HashSet::new();
         for (id, template) in kept {
             let Some(root) = self.entity(*id) else {
                 continue;
@@ -906,7 +915,7 @@ impl World {
                 continue;
             };
             let template = Arc::clone(template);
-            self.refit(&Instance { template, ids }, &new);
+            self.refit(&Instance { template, ids }, &new, &mut spawned);
         }
     }
 
@@ -923,8 +932,11 @@ impl World {
 
     /// Refits one instance with a live root from `old` to `new`; see
     /// [`refit_prefab`](Self::refit_prefab).
+    ///
+    /// `spawned` holds what the refits before it, of the same change, spawned, and it adds its own.
+    /// One instance may take in the root of another, and each of the two is refitted.
     #[cfg(feature = "dev")]
-    fn refit(&mut self, old: &Instance, new: &Instance) {
+    fn refit(&mut self, old: &Instance, new: &Instance, spawned: &mut HashSet<EntityId>) {
         let old_parts: HashMap<EntityId, usize> = (old.ids.iter().enumerate())
             .map(|(part, &id)| (id, part))
             .collect();
@@ -938,10 +950,15 @@ impl World {
             depths[0] = Some(self.ancestor_depth(root_entity.index));
         }
         let mut fresh = vec![false; new.ids.len()];
+        // Parts the prefab gives now that the world has as its own, which the instance takes in.
+        let mut took: Vec<EntityId> = Vec::new();
         for &part in &downward[1..] {
             let id = new.ids[part];
             if let Some(existing) = self.entity(id) {
                 depths[part] = Some(self.ancestor_depth(existing.index));
+                if !old_parts.contains_key(&id) && !spawned.contains(&id) {
+                    took.push(id);
+                }
                 continue;
             }
             let up = new.template.parts[part]
@@ -962,17 +979,18 @@ impl World {
                     continue;
                 }
                 fresh[part] = true;
+                spawned.insert(id);
                 depths[part] = Some(child_depth);
             }
         }
         let mut exclusive: Vec<(ComponentId, Entity)> = Vec::new();
         if fresh.contains(&true) {
-            let spawned = self.spawn_fresh(new, &fresh);
+            let entities = self.spawn_fresh(new, &fresh);
             let exclusives: Vec<(ComponentId, &'static str)> =
                 self.components.exclusives().collect();
             for (component, field) in exclusives {
                 let name = self.components.name(component);
-                for &entity in &spawned {
+                for &entity in &entities {
                     if matches!(self.get_field(entity, name, field), Ok(Value::Bool(true))) {
                         exclusive.push((component, entity));
                     }
@@ -983,14 +1001,23 @@ impl World {
         // prefab no longer gives go, so none goes with them.
         for &part in &downward[1..] {
             let id = new.ids[part];
-            let (Some(&was), Some(entity)) = (old_parts.get(&id), self.entity(id)) else {
+            let Some(entity) = self.entity(id) else {
                 continue;
             };
-            let (from, to) = (old.parent(self, was), new.parent(self, part));
-            if from != to
+            let under = self.parent(entity).expect("alive");
+            let was = old_parts.get(&id).map(|&was| old.parent(self, was));
+            let to = new.parent(self, part);
+            if was.unwrap_or(under) == under
+                && under != to
                 && let Some(to) = to
-                && self.parent(entity).expect("alive") == from
             {
+                // One of the world's own may hold the instance, which then takes its place.
+                let root = self.entity(new.ids[0]).expect("a live root");
+                let mut up = std::iter::successors(Some(root), |&at| self.parent_of(at.index));
+                if was.is_none() && up.any(|up| up == entity) {
+                    let up = self.set_parent(root, under);
+                    up.expect("an ancestor, so no cycle, and nearer the top");
+                }
                 // A parent code moved it under keeps it where it is. So does a move the hierarchy
                 // refuses: under an entity code moved under it.
                 if let Err(error) = self.set_parent(entity, Some(to)) {
@@ -1007,27 +1034,45 @@ impl World {
         let old_handles = old.handles(self);
         let new_handles = new.handles(self);
         let parent_type = self.component::<Parent>().expect("registered");
+        let link = self.component::<PrefabRoot>();
         let mut planned: Vec<(usize, Vec<(ComponentId, RefitAction)>)> = Vec::new();
+        let mut unlinked: Vec<EntityId> = Vec::new();
         for (part, &id) in new.ids.iter().enumerate() {
-            let (Some(&was), Some(entity), false) =
-                (old_parts.get(&id), self.entity(id), fresh[part])
-            else {
+            let (Some(entity), false) = (self.entity(id), fresh[part]) else {
                 continue;
             };
-            let mut types = old.components(self, was);
+            let was = old_parts.get(&id).copied();
+            let mut types = was.map_or_else(Vec::new, |was| old.components(self, was));
             types.extend(new.components(self, part));
+            if was.is_none() {
+                types.extend(link);
+            }
             types.retain(|&component| component != parent_type);
             types.sort_unstable();
             types.dedup();
             let mut actions = Vec::new();
             for component in types {
+                let given = match was {
+                    Some(was) => old.value_with(&old_handles, was, component),
+                    // One taken in keeps its values, except for its link: only the prefab gives
+                    // those of an instance's entities.
+                    None if Some(component) == link => {
+                        let link = self.get::<PrefabRoot>(entity);
+                        link.map(crate::reflect::Reflect::to_value)
+                    }
+                    None => None,
+                };
                 let action = self.plan_refit_component(
                     entity,
                     component,
-                    old.value_with(&old_handles, was, component),
+                    given,
                     new.value_with(&new_handles, part, component),
                 );
                 if let Some(action) = action {
+                    if was.is_none() && Some(component) == link {
+                        let gave = self.instance_made(entity, &mut Expanding::as_made());
+                        unlinked.extend(gave.iter().flat_map(|gave| &gave.ids[1..]));
+                    }
                     actions.push((component, action));
                 }
             }
@@ -1036,9 +1081,11 @@ impl World {
             }
         }
         let goes = |id: &EntityId| !new_parts.contains(id) && self.entity(*id).is_some();
-        let mut went: Vec<EntityId> = old.ids[1..].iter().copied().filter(goes).collect();
+        let mut listed: HashSet<EntityId> = HashSet::new();
+        let mut went: Vec<EntityId> = (old.ids[1..].iter().chain(&unlinked).copied())
+            .filter(|id| goes(id) && listed.insert(*id))
+            .collect();
         // One that an author gave another prefab takes along what that one gave it.
-        let mut listed: HashSet<EntityId> = went.iter().copied().collect();
         for at in 0..went.len() {
             let root = self.entity(went[at]).expect("alive");
             let gave = self.instance(root, &mut Expanding::default());
@@ -1048,6 +1095,17 @@ impl World {
             went.extend((gave.ids.iter().copied()).filter(|id| goes(id) && listed.insert(*id)));
         }
         self.move_out_of(&went);
+        if let Some(first) = took.first() {
+            tracing::warn!(
+                code = codes::ECS_PREFAB_TOOK.as_str(),
+                entity = %first,
+                taken = took.len(),
+                "The prefab of instance {} gives what the world had as its own, so the instance \
+                 took it in, with the values it had: {}",
+                new.ids[0],
+                super::nodes::listed(&took)
+            );
+        }
         for id in went {
             if let Some(entity) = self.entity(id) {
                 self.despawn(entity).expect("alive");

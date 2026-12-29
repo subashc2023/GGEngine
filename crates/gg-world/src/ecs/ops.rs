@@ -1039,6 +1039,10 @@ impl World {
                 instances,
             } => {
                 let root = taken.last().expect("a delete takes its entity").entity;
+                let back: HashSet<EntityId> = match created {
+                    true => taken.iter().map(|taken| taken.id).collect(),
+                    false => HashSet::new(),
+                };
                 #[cfg(feature = "dev")]
                 let models = held_in(&taken);
                 self.restore(taken);
@@ -1048,23 +1052,26 @@ impl World {
                     self.refit_kept(&instances);
                 }
                 if created {
-                    *undo = Undo::Uncreate(self.made(root));
+                    *undo = Undo::Uncreate(self.made(root, &back));
                 }
             }
         }
         Ok(())
     }
 
-    /// The IDs a create or duplicate made under live `root`, for its undo.
+    /// The IDs a create or duplicate made under live `root`, for its undo, once a redo has put
+    /// `back` what it made.
     ///
     /// The root's ID comes first, then its subtree's. Models' nodes and instances' entities are
-    /// left out, because they go with their roots.
-    fn made(&self, root: Entity) -> Vec<EntityId> {
+    /// left out, because they go with their roots. So is what the redo found in the world and an
+    /// instance took in (`ecs.prefab_took`), because the create didn't make it.
+    fn made(&self, root: Entity, back: &HashSet<EntityId>) -> Vec<EntityId> {
         let claims = self.claims_made(&[root]);
         let subtree = self.subtree(root).into_iter();
         let ids = subtree.map(|(entity, _)| (entity, self.id(entity).expect("alive")));
         let made = ids.filter(|&(entity, id)| {
-            entity == root || (self.get::<ModelNode>(entity).is_none() && !claims.has(id))
+            let own = || self.get::<ModelNode>(entity).is_none() && !claims.has(id);
+            entity == root || back.contains(&id) && own()
         });
         made.map(|(_, id)| id).collect()
     }
@@ -2929,7 +2936,8 @@ impl World {
     /// Another author may have set what it takes away since. It is either:
     ///
     /// - a component an add's undo removes, or
-    /// - the entities a create's undo or a delete's redo takes out, with their subtrees, or
+    /// - the entities a create's undo or a delete's redo takes out, with their subtrees and what
+    ///   instances give, or
     /// - the entities a prefab change's undo takes out, and the root's components, or
     /// - the parents that the undo of a prefab's or a model's change sets.
     ///
@@ -2972,7 +2980,14 @@ impl World {
                 let top: Vec<Entity> = self.entity(*entity).into_iter().collect();
                 reaches.push(sorted(self.subtree_ids(&top)));
             }
-            Undo::Uncreate(made) => reaches.push(Reach::Entities(made.clone())),
+            Undo::Uncreate(made) => {
+                reaches.push(Reach::Entities(made.clone()));
+                if let Some(root) = self.entity(made[0]) {
+                    let instances = self.claims_made(&[root]).instances;
+                    let given = instances.iter().flat_map(|(_, given)| &given.ids[1..]);
+                    reaches.push(Reach::Given(given.copied().collect()));
+                }
+            }
             Undo::Relink {
                 entity,
                 put,

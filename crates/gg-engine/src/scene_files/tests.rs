@@ -4215,6 +4215,48 @@ fn a_prefabs_file_takes_over_no_linked_entity() {
     assert!(cx.world().get::<crate::PrefabRoot>(given).is_none());
 }
 
+/// An instance takes in an entity that its prefab's file gives again, where the scene holds what it
+/// set on that one. So a save holds what the world does.
+///
+/// The scene was opened while the file lacked the entity. The file gives it again as the game runs,
+/// or before a restart.
+#[test]
+fn an_instance_takes_in_an_entity_its_prefabs_file_gives_again() {
+    for restarts in [false, true] {
+        let b3 = part(0x10, 0xb3);
+        let set = format!("\"{b3}\": (Transform: (translation: (3.0, 0.0, 0.0))),\n");
+        let scene = lamp_scene("a.prefab", &set);
+        let (dir, path, mut cx, mut stack) = lamps("taken-in", &scene);
+        let a = cx.world().assets().prefab("a.prefab").expect("loaded");
+        let file = dir.0.join("a.prefab");
+        let whole = fs::read_to_string(&file).expect("read");
+        let without = prefab(&[(0xa1, None), (0xb2, Some(0xa1))]);
+        cx.reload_prefab(a, &file, without, false);
+        let opened = (path.clone(), "scenes/main.ron".to_owned());
+        let opening = open_scene::check_open(&mut cx, opened, 0, true).expect("opens");
+        open_scene::open(&mut cx, &mut stack, opening).expect("opened");
+        let own = cx.world().entity(b3).expect("the scene's own");
+        assert_eq!(cx.world().parent(own).expect("alive"), None);
+
+        let logged = crate::testing::logged();
+        if restarts {
+            (cx, stack) = restarted(&dir, (cx, stack), false);
+        } else {
+            cx.reload_prefab(a, &file, whole, false);
+        }
+        let mut codes = logged.codes.try_iter();
+        assert!(codes.any(|code| code == "ecs.prefab_took"));
+        let world = cx.world();
+        let taken = world.entity(b3).expect("taken in");
+        let up = world.parent(taken).expect("alive");
+        assert_eq!(up, world.entity(part(0x10, 0xb2)));
+        assert_eq!(x(world, b3), 3.0);
+        open_scene::save(&mut cx, None, false).expect("saved");
+        check_holds(&cx, &fs::read_to_string(&path).expect("read"));
+        drop(stack);
+    }
+}
+
 /// A save whose text wouldn't load again is refused, and the file keeps what it has.
 #[test]
 fn a_save_that_would_not_load_is_refused() {

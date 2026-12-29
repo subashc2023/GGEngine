@@ -1199,6 +1199,10 @@ lines.
   - What a scene puts under a prefab's entity stays as the instance is given another prefab, or the
     prefab's file drops that entity. It goes under the new prefab's entity of the same ID, or else
     to the nearest ancestor that stays (`ecs.prefab_left`).
+  - An entity that a prefab's file gives, and the scene has as its own, joins the instance
+    (`ecs.prefab_took`). It goes under its parent there, gains the components it lacks, and keeps
+    its values as overrides. A scene file saved before that change opens the same way. The prefab's
+    file is refused where the scene's own links another prefab (`ecs.id_taken`).
   - Tools can unlink, link and revert an instance.
   - `save_prefab` links a subtree to a new prefab without changing an ID.
   - Prefabs nest. A cycle is refused, and so is a variant (a root linking another prefab)
