@@ -685,7 +685,7 @@ port the OS picks. Clients can:
 - **`gg run`** ([run.rs](tools/gg/src/run.rs)) supervises one game.
   - It runs a copy of the executable, so the game can build meanwhile.
   - It patches or rebuilds the game as its code changes ([Game code](#game-code)).
-  - It snapshots the game every few seconds.
+  - It snapshots the game every 5 seconds, or as often as `--snapshot` says.
   - It starts the game again from the last snapshot after a crash, a hang or a rebuild. The next
     `gg wait` reports a crash or hang with its first error and how old the snapshot was.
     - Each successful nonempty `set` or `apply` has a number within its process. The reply names

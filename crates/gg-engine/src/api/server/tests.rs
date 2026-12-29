@@ -2684,6 +2684,50 @@ fn a_prepared_snapshot_holds_the_frame_until_commit_or_disconnect() {
     }
 }
 
+/// A final snapshot says whether the scenes hold authors' unsaved edits. What the game's ticks did
+/// to the open scene in a run without a world as edited isn't one.
+#[test]
+fn a_final_snapshot_counts_only_edits_as_unsaved() {
+    let (mut api, session) = started("Api Final Snapshot");
+    let dir = Scratch::new("api-final-snapshot");
+    let (_, ids) = scenes::project(&dir.0, 2);
+    let mut cx = scenes::started(&dir.0);
+    let moved = cx.world().entity(ids[0]).expect("alive");
+    let to = Transform::from_translation(DVec3::X);
+    cx.world_mut().insert(moved, to).expect("alive");
+    let path = dir.0.join("final.snapshot");
+    let edited = ids[1].to_string();
+    let last = session.clone();
+    let client = move |mut client: Client| {
+        let unsaved = || {
+            let mut supervisor = Client::connect(&last, "supervisor", DEADLINE).expect("connects");
+            let prepare = json!({"path": path, "prepare": true});
+            let taken: Snapshotted = supervisor.call_as("snapshot", prepare).expect("taken");
+            taken.unsaved
+        };
+        let ticked = unsaved();
+        let status: Status = client.call_as("status", ()).expect("a status");
+        let set = json!({"set": {"id": edited, "component": "Transform",
+            "path": "translation.x", "value": 2.0}});
+        client
+            .call("apply", json!({"operations": [set]}))
+            .expect("set");
+        (ticked, status.unsaved, unsaved())
+    };
+    let mut stepper = Stepper::default();
+    stepper.step(Tick::DT, |_| true, || Duration::ZERO);
+    let unsaved = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut stepper,
+        session,
+        client,
+        |_, _, _| {},
+    );
+    assert_eq!(unsaved, (Some(false), true, Some(true)));
+}
+
 /// A `snapshot` with `quit` is written and answered before the frame ends the run.
 ///
 /// What follows it in that frame is refused, applying nothing, so a restart loses no answered edit.

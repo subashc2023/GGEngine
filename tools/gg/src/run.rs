@@ -1023,7 +1023,7 @@ impl Supervisor<'_> {
 
     fn check_fresh(&self, fresh: bool) -> Result<(), Failure> {
         let mut saved = self.peers.iter().filter_map(|peer| peer.latest.as_ref());
-        if fresh && saved.any(|saved| saved.unsaved != Some(false)) {
+        if fresh && saved.any(may_hold_edits) {
             let message = "the game may have unsaved edits at restart. Save them with \
                            `gg scene save` or drop them with `gg rebuild --fresh --discard`";
             return Err(Failure::new(gg_api::codes::SCENE_UNSAVED, message));
@@ -1391,24 +1391,16 @@ impl Supervisor<'_> {
 
     /// Saves the latest unsaved world separately from every unanswered recovery.
     ///
-    /// Only a final snapshot's answer says whether it has unsaved edits. For any other, its file
-    /// does ([`holds_edits`]). Keep it when in doubt. A write failure must also bypass
-    /// [`finish_end`](Self::finish_end), which removes snapshots on a clean exit.
+    /// A write failure must also bypass [`finish_end`](Self::finish_end), which removes snapshots
+    /// on a clean exit.
     fn recover(&mut self) -> Result<(), Failure> {
         if self.peers.iter().all(|peer| peer.latest.is_none()) {
             // An interrupted restore with no replacement. Keep offering the original.
             self.restoring = None;
         }
         for peer in &self.peers {
-            if let Some(latest) = &peer.latest {
-                let read = || {
-                    fs::read(&latest.path)
-                        .ok()
-                        .and_then(|file| holds_edits(&file))
-                };
-                if latest.unsaved.or_else(read) != Some(false) {
-                    self.keep_peer(peer, latest)?;
-                }
+            if let Some(latest) = peer.latest.as_ref().filter(|latest| may_hold_edits(latest)) {
+                self.keep_peer(peer, latest)?;
             }
         }
         Ok(())
@@ -1921,6 +1913,14 @@ fn keep_left(dir: &Path, run: &Run) -> Option<PathBuf> {
 /// Whether `file` is a snapshot not cut short. No game restores another.
 fn whole(file: &[u8]) -> bool {
     file.starts_with(b"gg-snapshot ") && file.ends_with(b"\nend\n")
+}
+
+/// Whether the snapshot `taken` may hold edits that its scenes' files lack: always when in doubt.
+///
+/// Only a final snapshot's answer says. For any other, its file does ([`holds_edits`]).
+fn may_hold_edits(taken: &Snapshotted) -> bool {
+    let read = || (fs::read(&taken.path).ok()).and_then(|file| holds_edits(&file));
+    taken.unsaved.or_else(read) != Some(false)
 }
 
 /// Whether the snapshot `file` holds edits that its scenes' files lack, as its `unsaved` line says.
@@ -3441,12 +3441,19 @@ mod tests {
         let dir = TempDir::new("fresh-at-handoff");
         let run = run(&[], 5);
         let mut supervisor = embedded(&run, &dir.0);
-        for unsaved in [Some(true), None, Some(false)] {
-            latest(&mut supervisor, "after the request", unsaved);
+        // Only a final snapshot's answer says. A periodic one's file does.
+        for (file, unsaved, saved) in [
+            ("after the request", Some(true), false),
+            ("after the request", None, false),
+            ("after the request", Some(false), true),
+            ("gg-snapshot 3\nunsaved true\nworld 1 0\n", None, false),
+            ("gg-snapshot 3\nunsaved false\nworld 1 0\n", None, true),
+        ] {
+            latest(&mut supervisor, file, unsaved);
             let checked = supervisor
                 .handoff(&mut [], true)
                 .map_err(|error| error.code);
-            if unsaved == Some(false) {
+            if saved {
                 checked.expect("the scene was saved");
             } else {
                 assert_eq!(checked.unwrap_err(), "scene.unsaved");
