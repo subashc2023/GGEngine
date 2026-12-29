@@ -361,6 +361,16 @@ impl Through {
                 }
             }
         }
+        let makes = matches!(
+            &edit,
+            Edit::Apply { operations, .. }
+            | Edit::Append { operations, .. }
+            | Edit::Amend { operations, .. }
+                if operations.iter().any(|operation| matches!(
+                    operation,
+                    Operation::Create { .. } | Operation::Duplicate { .. }
+                ))
+        );
         let author = edit.author().to_owned();
         let applied = |cx: &mut Context, edit| cx.keep_edit(edit);
         let refused = cx.in_keeper(keeper, |cx| {
@@ -371,13 +381,21 @@ impl Through {
             }
             done.err()
         });
+        // A save may write what the edit made to a cell's file. Once that cell is out, only the
+        // stream keeps the world as edited from drawing the same ID after a stop.
+        if makes && refused.is_none() {
+            let edited = cx.dev.edited.as_mut().expect("a copy plays");
+            edited.world.draw_ids_after(&cx.world);
+        }
         let error = refused?;
         // Entities code spawned as the copy played, such as a round's, belong only to the copy.
-        // A kept scene never ticks, so its cells' entities are the copy's alone too.
+        // So do the cells' that came in only as it played: a kept scene never ticks, and the open
+        // one brings no cell in then.
         let why = match keeper {
             _ if error.code() != gg_world::codes::ECS_NO_ENTITY => "",
             Keeper::Edited => {
-                ", as the entity is the playing copy's alone, such as one its code spawned"
+                ", as the entity is the playing copy's alone, such as one its code spawned or a \
+                 cell that came in as it played holds: stop and play again to edit that cell"
             }
             Keeper::Kept(_) => {
                 ", as the entity is the playing copy's alone, such as one its code spawned or a \

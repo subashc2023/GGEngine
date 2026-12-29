@@ -1413,8 +1413,9 @@ shows it, a field left out taking its default; `types` describes each type's fie
 The answer's `pid` and `edit` identify a nonempty edit if a later `wait` reports a crash or hang.
 Prints the ticks, the IDs its creates and duplicates spawned and, without `--play`, a `note`
 whether the scene as edited keeps the edit. It doesn't where it refused what the playing copy took,
-as an edit of an entity the copy's code spawned: `not_kept` then says why. `kept_in` names the scene
-that keeps it once the game has changed scene (`gg help play`). A kinematic platform:
+as an edit of an entity the copy's code spawned, or one of a cell that came in only as the copy
+played: `not_kept` then says why. `kept_in` names the scene that keeps it once the game has changed
+scene (`gg help play`). A kinematic platform:
   gg apply '[{\"create\":{\"components\":{\"Name\":\"Lift\",
     \"Transform\":{\"translation\":[5,1,0],\"scale\":[3,0.5,1]},
     \"RigidBody2D\":{\"body_type\":\"Kinematic\"},\"BoxCollider2D\":{}}}}]'

@@ -2276,6 +2276,70 @@ fn a_prefab_saved_where_one_was_deleted_leaves_its_instances_alone() {
     }
 }
 
+/// A prefab that was renamed as another took its path keeps its instances across a restart, which
+/// finds its file by its ID.
+#[test]
+fn a_restart_finds_a_renamed_prefab_whose_path_another_took() {
+    let dir = Scratch::new("scene-files-prefab-back-elsewhere");
+    let (_, ids) = project(&dir.0, 2);
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    stack.attach(&mut cx).expect("attached");
+    stack.play(&mut cx, 0);
+    let at = |name: &str| dir.0.join(name);
+    for (&id, x) in ids.iter().zip([3.0, 7.0]) {
+        let place = Transform {
+            translation: DVec3::new(x, 0.0, 0.0),
+            ..Transform::IDENTITY
+        };
+        let child = Operation::Create {
+            entity: None,
+            parent: Some(id),
+            components: vec![("Transform".into(), place.to_value())],
+        };
+        apply(&mut cx, &mut stack, "gg", vec![child]);
+        let saved = cx.save_prefab(id, Some(Path::new("tree.prefab")));
+        let prefab = saved.expect("saved").prefab;
+        let link = Operation::Link { entity: id, prefab };
+        apply(&mut cx, &mut stack, "gg", vec![link]);
+        if x == 3.0 {
+            for (from, to) in [
+                ("tree.prefab", "oak.prefab"),
+                ("tree.prefab.meta", "oak.prefab.meta"),
+            ] {
+                fs::rename(at(from), at(to)).expect("renamed");
+            }
+        }
+    }
+    let links = |world: &World| {
+        let of = |&id: &EntityId| {
+            let entity = world.entity(id).expect("alive");
+            let link = world.get::<crate::PrefabRoot>(entity).expect("linked");
+            let children = world.children(entity).expect("alive");
+            let x = |child| world.get::<Transform>(child).expect("placed").translation.x;
+            (
+                world.assets().prefab_path(link.0).to_owned(),
+                children.map(x).collect::<Vec<_>>(),
+            )
+        };
+        ids.iter().map(of).collect::<Vec<_>>()
+    };
+    let mut file = Snapshot::parse(snapshot_file(&cx), "kept".to_owned(), "Tested").expect("read");
+    let mut cx = Context::seeded(6).project(&dir.0).expect("the project");
+    cx.scan_assets(false);
+    file.follow(cx.catalog());
+    let mut stack = Stack::default();
+    stack.restore(&mut cx, &file, true).expect("restored");
+    let expected = [
+        ("oak.prefab".to_owned(), vec![3.0]),
+        ("tree.prefab".to_owned(), vec![7.0]),
+    ];
+    assert_eq!(links(cx.world()), expected);
+    assert_eq!(links(held(&cx)), expected);
+    open_scene::save(&mut cx, None, false).expect("saved");
+    assert_eq!(links(started(&dir.0).world()), expected);
+}
+
 /// A host's save writes the scenes edited in play too, each to its own file, for its watch to send
 /// to both peers. Neither world applies it, and the edits still undo.
 #[test]
@@ -5448,6 +5512,115 @@ fn a_world_s_save_writes_each_cell_s_file_as_its_entities_stand() {
     check_cell(&cell(3), &[(one, 35.0)]);
     assert!(!open_scene::unsaved(&mut cx, 0), "its file's");
     open_scene::save(&mut cx, None, false).expect("saved again");
+}
+
+/// An entity made as a copy plays, and saved in a cell's file, keeps its ID to itself: one made after
+/// a stop, with that cell out, gets another. So the cell comes back in.
+#[test]
+fn an_entity_made_after_a_stop_takes_no_id_that_a_cell_s_file_holds() {
+    let dir = Scratch::new("open-scene-world-same-id");
+    world_project(&dir.0);
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    stack.attach(&mut cx).expect("loaded");
+    bring_cells_in(&mut cx);
+    let child = |parent| Operation::Create {
+        entity: None,
+        parent,
+        components: vec![("Transform".into(), Transform::IDENTITY.to_value())],
+    };
+    stack.play(&mut cx, 0);
+    let first = apply(&mut cx, &mut stack, "gg", vec![child(Some(id_of(0)))])[0];
+    open_scene::save(&mut cx, None, false).expect("saved");
+    stack.stop(&mut cx);
+    look_at(&mut cx, 9000.0);
+    cx.stream_stopped();
+    cx.stream_stopped();
+    assert!(cx.world().entity(first).is_none(), "its cell is out");
+    let second = apply(&mut cx, &mut stack, "gg", vec![child(None)])[0];
+    assert_ne!(first, second);
+    open_scene::save(&mut cx, None, false).expect("saved");
+    look_at(&mut cx, 15.0);
+    cx.stream_stopped();
+    cx.stream_stopped();
+    for id in [first, second, id_of(0)] {
+        assert!(cx.world().entity(id).is_some(), "{id}");
+    }
+}
+
+/// A root moved, as a copy plays, to a cell that has no file is in that cell once a save has made
+/// the file. So a later edit that takes it out of the cell counts as unsaved, and a save takes it
+/// out of the file.
+#[test]
+fn an_entity_leaves_the_cell_whose_file_a_save_made_as_a_copy_plays() {
+    let one = id_of(1);
+    let edits = [
+        Operation::Delete { entity: one },
+        Operation::Reparent {
+            entity: one,
+            parent: EntityId::new(OWN),
+        },
+        Operation::Remove {
+            entity: one,
+            component: "Streamed".into(),
+        },
+        set_x(one, 45.0),
+    ];
+    for edit in edits {
+        let dir = Scratch::new("open-scene-world-moved-on");
+        let scenes = world_project(&dir.0);
+        let mut cx = started(&dir.0);
+        let mut stack = Stack::default();
+        stack.attach(&mut cx).expect("loaded");
+        bring_cells_in(&mut cx);
+        stack.play(&mut cx, 0);
+        apply(&mut cx, &mut stack, "gg", vec![set_x(one, 35.0)]);
+        open_scene::save(&mut cx, None, false).expect("saved");
+        let cell = |x: i32| scenes.join(format!("cells/{x}_0_0.ron"));
+        check_cell(&cell(3), &[(one.get(), 35.0)]);
+        let said = format!("{edit:?}");
+        apply(&mut cx, &mut stack, "gg", vec![edit]);
+        assert!(open_scene::unsaved(&mut cx, 0), "{said}");
+        open_scene::save(&mut cx, None, false).expect("saved");
+        assert!(!open_scene::unsaved(&mut cx, 0), "{said}");
+        check_cell(&cell(3), &[]);
+    }
+}
+
+/// A streamed root saved as a prefab, then linked to it, saves in its cell's file as an instance.
+///
+/// The prefab lacks the `Streamed` that the root's cell gives it, which the root keeps.
+#[test]
+fn a_streamed_root_saved_as_a_prefab_saves_in_its_cell() {
+    let dir = Scratch::new("open-scene-world-prefab");
+    let scenes = world_project(&dir.0);
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    stack.attach(&mut cx).expect("loaded");
+    bring_cells_in(&mut cx);
+    let one = id_of(1);
+    let saved = cx.save_prefab(one, Some(Path::new("holder.prefab")));
+    let prefab = saved.expect("saved").prefab;
+    let text = fs::read_to_string(dir.0.join("holder.prefab")).expect("read");
+    assert!(!text.contains("Streamed"), "{text}");
+    let link = Operation::Link {
+        entity: one,
+        prefab,
+    };
+    apply(&mut cx, &mut stack, "gg", vec![link]);
+    open_scene::save(&mut cx, None, false).expect("saved");
+    let text = fs::read_to_string(scenes.join("cells/1_0_0.ron")).expect("read");
+    assert!(text.contains("PrefabRoot"), "{text}");
+    look_at(&mut cx, 9000.0);
+    cx.stream_stopped();
+    cx.stream_stopped();
+    look_at(&mut cx, 15.0);
+    cx.stream_stopped();
+    cx.stream_stopped();
+    let world = cx.world();
+    let entity = world.entity(one).expect("in again");
+    assert!(world.get::<crate::PrefabRoot>(entity).is_some());
+    assert!(world.get::<crate::Streamed>(entity).is_some());
 }
 
 /// A copy that plays far from the cells the world as edited holds, its own gone out, leaves their

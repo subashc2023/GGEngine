@@ -885,8 +885,9 @@ pub trait WorldCellsInternal {
     #[cfg(feature = "dev")]
     fn forget_cell(&mut self, cell: Cell, roots: &[Entity]);
 
-    /// Notes that `cell`'s file, of digest `digest`, now holds the cell as the world does, so the
-    /// cell doesn't come in from it. Also forgets what its roots came as.
+    /// Notes that `cell`'s file, of digest `digest`, now holds the cell as the world does. So the
+    /// cell is in, even one that a root was moved to and the save made the file of, and doesn't
+    /// come in from it. Also forgets what its roots came as.
     #[cfg(feature = "dev")]
     fn note_filed(&mut self, cell: Cell, digest: u64);
 
@@ -1294,7 +1295,9 @@ impl WorldCellsInternal for World {
 
     #[cfg(feature = "dev")]
     fn note_filed(&mut self, cell: Cell, digest: u64) {
-        cell_state_mut(self).files.insert(cell, digest);
+        let state = cell_state_mut(self);
+        state.files.insert(cell, digest);
+        state.cells_in.insert(cell);
         self.forget_came_as(cell);
     }
 

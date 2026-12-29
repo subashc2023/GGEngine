@@ -287,7 +287,8 @@ impl World {
     ///   at `root` mixes to its ID ([`id::unlinked`]).
     /// - Each inner instance's IDs are mixed again from its root's, like a prefab's text has them.
     /// - Each entity is saved like [`save_scene`](Self::save_scene) saves it, except the root's
-    ///   `Transform` (the instance's own) is the identity, so the prefab sits at its root.
+    ///   `Transform` (the instance's own) is the identity, so the prefab sits at its root, and the
+    ///   root's `Streamed` (its cell's) is left out.
     ///
     /// Fails like `save_scene` (`scene.outside` for a reference outside the subtree), and with:
     ///
@@ -343,6 +344,10 @@ impl World {
         if scratch.get::<crate::Transform>(roots[0]).is_some() {
             let identity = crate::reflect::Reflect::to_value(&crate::Transform::IDENTITY);
             scratch.set_field(roots[0], "Transform", "", &identity)?;
+        }
+        // A cell gives it to its own roots, and its file leaves it out of them.
+        if scratch.get::<crate::Streamed>(roots[0]).is_some() {
+            scratch.remove::<crate::Streamed>(roots[0])?;
         }
         let (text, _) = write::save(&scratch, &roots, true)?;
         self.links_text(root, &text)?;

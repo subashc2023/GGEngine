@@ -1480,9 +1480,22 @@ impl Snapshot {
     /// and the run's own `asset` line, now the snapshot's, keeps what's opaque. An asset whose
     /// file is still in place keeps its path, even if a copy took its ID. A model's images keep
     /// their paths.
+    ///
+    /// A prefab whose path another was saved at goes by its ID as its path, without a name of its
+    /// own. It's repointed, and named, once `catalog` holds that ID for a file again.
     #[cfg(feature = "dev")]
     pub(crate) fn follow(&mut self, catalog: &crate::assets::Catalog) {
-        let moved = moved(self.names.iter(), catalog);
+        let mut moved = moved(self.names.iter(), catalog);
+        let back = self.assets.iter().filter_map(|line| {
+            let Again::Load { asset, .. } = again(line)? else {
+                return None;
+            };
+            let id = asset.name();
+            let now = catalog.path(id.parse().ok().filter(|_| crate::assets::is_id(id))?)?;
+            Some((Arc::from(id), Arc::from(now)))
+        });
+        let back: Vec<(Arc<str>, Arc<str>)> = back.collect();
+        moved.extend(back.iter().cloned());
         if moved.is_empty() {
             return;
         }
@@ -1500,7 +1513,9 @@ impl Snapshot {
             let now = moved.get(&path).cloned().unwrap_or(path);
             (now, name)
         });
-        self.names = names.collect();
+        self.names = names
+            .chain(back.into_iter().map(|(id, now)| (now, id)))
+            .collect();
     }
 
     /// Each layer's commands queued for the next tick of the world as edited, by its name, bottom
