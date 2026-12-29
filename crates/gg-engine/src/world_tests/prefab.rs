@@ -622,6 +622,27 @@ fn a_subtree_saved_as_a_prefab_links_under_its_ids() {
     log.redo(world).expect("linked again");
     assert_eq!(world.save_scene(&roots).expect("saved"), instance);
 
+    // Its undo is an unlink, so what the file has given since stays, as the root's own.
+    let text = world
+        .assets()
+        .prefab_text(stand)
+        .expect("saved")
+        .to_string();
+    let shade = format!("\"00000000000000c7\": (Parent: (\"{}\")),", own[0]);
+    refit(
+        world,
+        stand,
+        text.replacen("entities: {", &format!("entities: {{{shade}"), 1)
+            .into(),
+    );
+    let shade = linked(root_id, id(0xc7)).expect("an ID");
+    log.undo(world).expect("unlinked");
+    let unlinked = world.save_scene(&roots).expect("saved");
+    assert!(unlinked.contains(&format!("\"{shade}\"")), "{unlinked}");
+    check_load(world, &unlinked);
+    log.redo(world).expect("linked again");
+    assert_eq!(world.save_scene(&roots).expect("saved"), instance);
+
     let refused = |world: &World, held: Entity| {
         let error = world.save_prefab(held).expect_err("refused");
         error.code().to_string()
@@ -1645,6 +1666,9 @@ fn an_instance_an_undo_puts_back_takes_what_its_prefab_changed_meanwhile() {
 
 /// Undoing a link takes out what the prefab's file gave the instance since: an entity, one moved
 /// under another, and a component of its root. What the root had of its own stays.
+///
+/// That's a link that spawned the instance. A save as a prefab links what's there, and its undo is
+/// an unlink.
 #[cfg(feature = "dev")]
 #[test]
 fn a_link_undone_takes_out_what_its_prefabs_file_gave_since() {

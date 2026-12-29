@@ -430,10 +430,10 @@
 //!
 //!   Each prefab entity's ID is the one the instance rooted at the entity mixes to the entity's
 //!   ID. So linking changes no entity's ID, and nothing a scene saves except the link. `undo`
-//!   unlinks, and leaves the file. The prefab root's `Transform` is the identity; the instance's
-//!   own `Transform` is the entity's. While a copy plays, it saves the entities as the world as
-//!   edited has them, where it has the entity, and the link passes through to it. Fails, writing
-//!   nothing, with:
+//!   unlinks, and leaves the file. What the file's edits did to the entities meanwhile stays, as
+//!   with an unlink. The prefab root's `Transform` is the identity; the instance's own `Transform`
+//!   is the entity's. While a copy plays, it saves the entities as the world as edited has them,
+//!   where it has the entity, and the link passes through to it. Fails, writing nothing, with:
 //!   - `engine.no_root`: no asset root;
 //!   - `api.no_scene`: a game run from its package or networked, as `scene`'s `save` does;
 //!   - `ecs.no_entity`: an ID or name no living entity has; `ecs.ambiguous_name`: a name several

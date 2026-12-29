@@ -767,7 +767,8 @@ impl World {
     /// A refusal changes neither the world nor `inverse`. Refusals:
     ///
     /// - `ops.other_world`: another world's inverse, such as one from before a restore.
-    /// - If the inverse is an operation, the refusals of that operation.
+    /// - If the inverse is an operation, the refusals of that operation. But it may put an entity
+    ///   back under a model's node, where code had it.
     /// - A link (an unlink's inverse): like a link, such as `ecs.prefab_missing` for a prefab
     ///   entity gone since. One the unlink found gone or moved refuses nothing.
     /// - Taking out what a create made: `ecs.no_entity` for the entity gone since;
@@ -943,9 +944,9 @@ impl World {
                 reparent: operation,
                 ..
             } if exact => self.applied_unasked(operation, fit_models)?,
-            Undo::Apply(operation) => self.applied_inner(operation, fit_models)?,
+            Undo::Apply(operation) => self.applied_back(operation, None, fit_models)?,
             Undo::TakeOut { reparent, root } => {
-                self.applied_out_of(reparent, Some(*root), fit_models)?
+                self.applied_back(reparent, Some(*root), fit_models)?
             }
             Undo::Set {
                 set,
@@ -1466,20 +1467,35 @@ impl World {
     }
 
     fn applied_inner(&mut self, operation: &Operation, fit_models: bool) -> Result<Undo> {
-        self.applied_out_of(operation, None, fit_models)
+        self.applied_as(operation, false, None, fit_models)
     }
 
-    /// Applies `operation`, which may move what the instance rooted at `out_of` gives.
-    fn applied_out_of(
+    /// Applies `operation`, an inverse, which may do what a tool may not, to put back what code did.
+    ///
+    /// It may put an entity under a model's node, and move what the instance rooted at `out_of`
+    /// gives.
+    fn applied_back(
         &mut self,
         operation: &Operation,
         out_of: Option<EntityId>,
         fit_models: bool,
     ) -> Result<Undo> {
+        self.applied_as(operation, true, out_of, fit_models)
+    }
+
+    fn applied_as(
+        &mut self,
+        operation: &Operation,
+        back: bool,
+        out_of: Option<EntityId>,
+        fit_models: bool,
+    ) -> Result<Undo> {
         let refused = |error: Error| operation.refused(error);
-        // A model's nodes belong to the model. They change with their root and take no children.
+        // A model's nodes belong to the model. They change with their root and take no children but
+        // code's.
         let touched = match operation {
             Operation::Create { parent, .. } => [*parent, None],
+            Operation::Reparent { entity, .. } if back => [Some(*entity), None],
             Operation::Reparent { entity, parent }
             | Operation::ReparentInPlace { entity, parent } => [Some(*entity), *parent],
             Operation::Duplicate { entity, .. }

@@ -242,6 +242,71 @@ fn tools_change_a_models_root_and_never_its_nodes() {
     );
 }
 
+/// Tools may take what code attached to a node out from under it. Undone, or refused partway, that
+/// puts it back there, where no tool may put it.
+#[test]
+fn a_tools_move_out_from_under_a_node_undoes() {
+    let (mut cx, _, root) = spawned();
+    let part = r#"(entities: {"0000000000000001": (), "0000000000000002": (Parent: ("0000000000000001"))})"#;
+    let assets = cx.world_mut().assets_mut();
+    let prefab = assets.add_prefab("a.prefab".into(), "a.prefab".into(), Some(part.into()));
+    let world = cx.world_mut();
+    let instance = prefab.spawn(world, Transform::IDENTITY).expect("spawned");
+    let given = world.children(instance).expect("alive").next();
+    let held = world.spawn(Transform::IDENTITY);
+    let node = world.nodes_of(root)[0].1;
+    for attached in [held, given.expect("a part")] {
+        world.set_parent(attached, Some(node)).expect("code may");
+    }
+    let id = |entity| world.id(entity).expect("alive");
+    let [held, given, instance, root] = [held, given.expect("a part"), instance, root].map(id);
+    let up = |world: &World, id| {
+        let entity = world.entity(id).expect("alive");
+        world.parent(entity).expect("alive")
+    };
+    let before = world.hash().content;
+    let refused = Operation::Delete {
+        entity: "00000000000000ff".parse().expect("an ID"),
+    };
+    let moves = [
+        Operation::Reparent {
+            entity: held,
+            parent: None,
+        },
+        Operation::ReparentInPlace {
+            entity: held,
+            parent: Some(root),
+        },
+        // An entity its prefab gives, back under its instance.
+        Operation::Reparent {
+            entity: given,
+            parent: Some(instance),
+        },
+        Operation::Delete { entity: held },
+    ];
+    for operation in moves {
+        let said = operation.to_string();
+        let mut log = Log::default();
+        let both = vec![operation.clone(), refused.clone()];
+        let error = log.apply_all(world, both).map(drop).expect_err(&said);
+        assert_eq!(error.code(), "ecs.no_entity", "{said}: {error:#}");
+        assert_eq!(world.hash().content, before, "{said}");
+        log.apply(world, operation).expect(&said);
+        let after = world.hash().content;
+        assert_ne!(after, before, "{said}");
+        for _ in 0..2 {
+            assert!(log.undo(world).expect(&said));
+            assert_eq!(world.hash().content, before, "{said}");
+            assert_eq!([held, given].map(|id| up(world, id)), [Some(node); 2]);
+            assert!(log.redo(world).expect(&said));
+            assert_eq!(world.hash().content, after, "{said}");
+        }
+        assert!(log.undo(world).expect(&said));
+        log.clear(world);
+        check_ids(world);
+    }
+}
+
 /// A duplicate's given IDs go only to their copies. A node copy whose mixed ID is one of them
 /// draws another ID, like when the mixed ID is taken.
 #[test]
