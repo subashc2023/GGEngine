@@ -410,6 +410,86 @@ fn a_cell_going_out_as_it_came_keeps_nothing() {
     assert_eq!(kept, [0], "kept again");
 }
 
+/// A generated map and a shaped sand grid come back as they were dug. Untouched, their cell keeps
+/// nothing, and its file makes them again.
+#[test]
+fn a_cell_s_dug_map_and_sand_come_back_dug() {
+    use crate::{Sand, SandForm, SandMaterial, SandShape, TileGen, TileMap};
+
+    let dir = Scratch::new("cells-dug");
+    let root = project(&dir.0);
+    // Another seed than the streaming world's, so their IDs differ.
+    let mut cx = Context::seeded(2);
+    let world = cx.world_mut();
+    let generator = TileGen {
+        width: 12,
+        height: 8,
+        surface: 3,
+        ..TileGen::default()
+    };
+    let named = |name: &str| SandMaterial {
+        name: name.to_owned(),
+        ..SandMaterial::default()
+    };
+    let form = SandForm::Rect {
+        x: 0,
+        y: 0,
+        width: 3,
+        height: 2,
+    };
+    let rock = SandShape {
+        material: "rock".to_owned(),
+        form,
+        ..SandShape::default()
+    };
+    let sand = Sand {
+        width: 4,
+        height: 3,
+        materials: vec![named("air"), named("rock")],
+        shapes: vec![rock],
+        ..Sand::default()
+    };
+    let made = [
+        world.spawn((at(5.0), TileMap::default(), generator)),
+        world.spawn((at(5.0), sand)),
+    ];
+    let ids = made.map(|root| world.id(root).expect("alive"));
+    let text = world.save_scene(&made).expect("saved");
+    fs::write(root.join("cells/0_0_0.ron"), text).expect("a cell");
+
+    let (mut cx, source) = streaming(&root, "cells");
+    let fill = |cx: &mut Context| {
+        crate::tile_gen::fill(cx.world_mut());
+        crate::sand::fill(cx.world_mut());
+    };
+    let cross = |cx: &mut Context| {
+        for x in [100.0, 5.0] {
+            move_to(cx, source, x);
+            step(cx);
+            fill(cx);
+        }
+        assert!(found(cx, ids[0]).is_some(), "back in");
+    };
+    step(&mut cx);
+    fill(&mut cx);
+    cross(&mut cx);
+    assert!(state(&cx).kept.is_empty(), "as they came");
+    assert!(state(&cx).came_as.contains_key(&Cell(IVec3::ZERO)));
+
+    let world = cx.world_mut();
+    let [map, grid] = ids.map(|id| world.entity(id).expect("in"));
+    assert!(world.get_mut::<TileMap>(map).expect("a map").set(2, 6, '!'));
+    assert!(world.get_mut::<Sand>(grid).expect("a grid").set(1, 1, 0));
+    cross(&mut cx);
+    let world = cx.world();
+    let [map, grid] = ids.map(|id| world.entity(id).expect("in"));
+    let map = world.get::<TileMap>(map).expect("a map");
+    assert_eq!(map.symbol(2, 6), Some('!'));
+    let sand = world.get::<Sand>(grid).expect("a grid");
+    let cells = [[0, 1], [1, 1]].map(|[x, y]| sand.name_at(x, y));
+    assert_eq!(cells, [Some("rock"), Some("air")]);
+}
+
 /// A cell whose file text the run takes again while in no longer goes out as it came.
 ///
 /// The run takes the text again as a file save applies. The cell then keeps what it holds, so an

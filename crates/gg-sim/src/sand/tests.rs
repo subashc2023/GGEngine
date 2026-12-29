@@ -355,7 +355,7 @@ fn grids_measure_as_pinned() {
     );
 }
 
-/// Shapes make the grid in order, and a scene saves the grid without its cells.
+/// Shapes make the grid in order, and a scene saves the grid without its cells until some change.
 #[test]
 fn shapes_make_the_grid_and_scenes_save_them_alone() {
     let mut sand = Sand {
@@ -407,18 +407,16 @@ fn shapes_make_the_grid_and_scenes_save_them_alone() {
     let mut world = World::seeded(1);
     let entity = world.spawn((sand,));
     let component = world.component::<Sand>().expect("registered");
-    let value = world.get::<Sand>(entity).expect("a grid").to_value();
-    let Value::Struct(fields) = saved(&world, entity, component, value) else {
-        panic!("a struct");
+    let as_saved = |world: &World| {
+        let value = world.get::<Sand>(entity).expect("a grid").to_value();
+        Sand::from_value(&saved(world, entity, component, value)).expect("a grid")
     };
-    let field = |name: &str| {
-        fields
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.clone())
-    };
-    assert_eq!(field("cells"), Some(Value::String(String::new())));
-    assert_eq!(field("made"), Some(Value::UInt(0)));
+    let made = as_saved(&world);
+    assert_eq!((made.cells, made.made), (SandCells::default(), 0));
+    assert!(world.get_mut::<Sand>(entity).expect("a grid").set(1, 0, 1));
+    let mut dug = as_saved(&world);
+    dug.make();
+    assert_eq!(&dug, world.get::<Sand>(entity).expect("a grid"));
 }
 
 /// A shape paints a material given after it, and paints the same one once others move its place in

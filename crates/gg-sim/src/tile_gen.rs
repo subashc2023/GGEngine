@@ -3,6 +3,9 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
+use tracing::warn;
+
+use crate::codes;
 use crate::ecs::{ComponentId, Hooks, Mut, Writable};
 use crate::reflect::Value;
 use crate::terrain::{Slope, TerrainMaker};
@@ -17,6 +20,9 @@ mod tests;
 /// - **When.** An empty map fills, and so does a map whose generator changed since it filled
 ///   (`made`). Ticks fill it before animation steps ([`step_animation`](crate::step_animation)),
 ///   and frames fill it before drawing, so a stopped game shows it too.
+/// - **Drawn and dug tiles.** A map whose tiles aren't those its generator last made
+///   (`made_tiles`) keeps them as its generator changes or comes, warning (`tile_gen.kept`). Empty
+///   its `tiles` to have it made again.
 /// - **Layers.** Each column's surface is at row `surface`, up or down by as many as `hills`
 ///   rows, and topped with grass. Dirt goes `dirt` rows down, give or take 2; stone goes on to the
 ///   bottom. Caves take about `caves` of the ground, and tunnels wind through it, from 3 rows under
@@ -24,9 +30,10 @@ mod tests;
 ///   lava.
 /// - **Characters.** `air`, `grass`, `dirt_tile`, `stone`, `ore_tile`, `lava_tile` and `cave` say
 ///   what each layer is. The map's legend says how they draw and which are solid.
-/// - **Saving.** A scene file holds the generator, not the tiles: a map with a generator saves its
-///   `tiles` empty, and fills again as it loads. So a dug world saves as made. Snapshots, as a
-///   restart takes, keep the tiles as they are. Remove the generator to save the tiles.
+/// - **Saving.** A scene file holds the generator, not the tiles it makes: a map as made saves its
+///   `tiles` empty, and fills again as it loads. A map drawn on or dug since saves its tiles whole,
+///   and so does one that goes out with its cell. Snapshots, as a restart takes, always hold the
+///   tiles.
 /// - **Determinism.** Integer hashes and IEEE arithmetic only: every platform makes the same map,
 ///   bit for bit.
 #[derive(Clone, Debug, PartialEq, Reflect)]
@@ -82,6 +89,9 @@ pub struct TileGen {
     pub cave: String,
     /// The [`digest`](Self::digest) of the generator that last filled the map, 0 before it has.
     pub made: u64,
+    /// A digest of the tiles it last filled the map with, 0 before it has. By it, a map tells them
+    /// from tiles drawn or dug since.
+    pub made_tiles: u64,
 }
 
 impl Default for TileGen {
@@ -104,6 +114,7 @@ impl Default for TileGen {
             lava_tile: "~".to_owned(),
             cave: " ".to_owned(),
             made: 0,
+            made_tiles: 0,
         }
     }
 }
@@ -127,8 +138,8 @@ impl Component for TileGen {
 impl Writable for TileGen {}
 
 /// What maps' generators do beside the ECS, which [`TileGen`] and [`TerrainGen`] bring: a scene
-/// saves a generated map without its tiles ([`saved`]), and a load from another run checks site
-/// examples ([`rebuild`]).
+/// saves a map as its generator made it without its tiles ([`saved`]), and a load from another run
+/// checks site examples ([`rebuild`]).
 pub(crate) static HOOKS: Hooks = Hooks {
     name: "tile_gen",
     saved: Some(saved),
@@ -230,6 +241,15 @@ impl<'g> Generator<'g> {
             Self::Side(generator) => generator.digest(),
             Self::Terrain(generator) => generator.digest(),
         }
+    }
+
+    /// Whether `map`'s tiles are those it last made, or none, so it can make them again.
+    fn made(self, map: &TileMap) -> bool {
+        let (made, made_tiles) = match self {
+            Self::Side(generator) => (generator.made, generator.made_tiles),
+            Self::Terrain(generator) => (generator.made, generator.made_tiles),
+        };
+        map.tiles.is_empty() || made_tiles == tiles_digest(made, &map.tiles)
     }
 
     /// The words [`world_maker`](Self::world_maker) digests to find a maker it keeps: a
@@ -464,7 +484,7 @@ impl SideMaker {
 }
 
 impl TileGen {
-    /// A hash of every field but `made`: the generator's map changes as it does.
+    /// A hash of every field but `made` and `made_tiles`: the generator's map changes as it does.
     pub fn digest(&self) -> u64 {
         let words = [
             self.seed,
@@ -544,7 +564,8 @@ impl TileGen {
         u64::from(width) * u64::from(height)
     }
 
-    /// Whether the next tick's fill will regenerate `map`'s tiles.
+    /// Whether the next tick's fill looks at `map`: it makes its tiles again, unless some were
+    /// drawn or dug.
     #[doc(hidden)]
     pub fn needs_fill(&self, map: &TileMap) -> bool {
         self.fills(map)
@@ -578,6 +599,8 @@ pub fn mark_making(mark: fn(&mut dyn FnMut())) {
 /// Fills each [`TileGen`]'s and [`TerrainGen`]'s map that's empty or whose generator changed
 /// since it filled, within what [`mark_making`] gave.
 ///
+/// A map whose tiles its generator didn't make keeps them, warning (`tile_gen.kept`).
+///
 /// It allocates nothing while no map needs filling. It writes only the maps it fills, so the
 /// others, whose tiles the hash reads whole, aren't marked changed.
 pub fn fill(world: &mut World) {
@@ -586,14 +609,24 @@ pub fn fill(world: &mut World) {
 
 /// [`fill`]'s work.
 fn fill_maps(world: &mut World) {
+    // The maps whose generator changed but that hold tiles it didn't make.
+    let mut kept = Vec::new();
     if world.component::<TileGen>().is_some() {
         let fills =
             (world.query::<(&TileGen, &TileMap)>()).any(|(generator, map)| generator.fills(map));
         if fills {
-            for (mut generator, mut map) in world.query_mut::<(Mut<TileGen>, Mut<TileMap>)>() {
+            for (entity, mut generator, mut map) in
+                world.query_mut::<(Entity, Mut<TileGen>, Mut<TileMap>)>()
+            {
                 if generator.fills(&map) {
-                    map.tiles = generator.generate();
-                    generator.made = generator.digest();
+                    let made = generator.digest();
+                    if Generator::from(&*generator).made(&map) {
+                        map.tiles = generator.generate();
+                        generator.made_tiles = tiles_digest(made, &map.tiles);
+                    } else {
+                        kept.push(entity);
+                    }
+                    generator.made = made;
                 }
             }
         }
@@ -601,36 +634,69 @@ fn fill_maps(world: &mut World) {
     if world.component::<TerrainGen>().is_some() {
         let fills = |generator: &TerrainGen, map: &TileMap| generator.needs_fill(map);
         if (world.query::<(&TerrainGen, &TileMap)>()).any(|(it, map)| fills(it, map)) {
-            for (mut generator, mut map) in world.query_mut::<(Mut<TerrainGen>, Mut<TileMap>)>() {
+            for (entity, mut generator, mut map) in
+                world.query_mut::<(Entity, Mut<TerrainGen>, Mut<TileMap>)>()
+            {
                 if fills(&generator, &map) {
-                    map.tiles = generator.generate();
-                    generator.made = generator.digest();
+                    let made = generator.digest();
+                    if Generator::from(&*generator).made(&map) {
+                        map.tiles = generator.generate();
+                        generator.made_tiles = tiles_digest(made, &map.tiles);
+                    } else {
+                        kept.push(entity);
+                    }
+                    generator.made = made;
                 }
             }
         }
     }
+    for entity in kept {
+        let id = world.id(entity).expect("found alive");
+        warn!(
+            code = codes::TILE_GEN_KEPT.as_str(),
+            entity = %id,
+            "Entity {id}'s generator changed, but its TileMap holds tiles the generator didn't \
+             make, so the map keeps them; empty its `tiles` to have it made again"
+        );
+    }
 }
 
-/// `value`, the value of `entity`'s `component`, as a scene saves it: a generated map's without
-/// its tiles, which its [`TileGen`] or [`TerrainGen`] makes again as the scene loads, and the
-/// generator's `made` 0. So a scene saves alike before and after its map fills
-/// ([`Hooks::saved`]).
+/// A digest of `tiles` as a generator of digest `made` filled a map with them. Never 0.
+fn tiles_digest(made: u64, tiles: &[String]) -> u64 {
+    let rows = tiles.iter().fold(made, |state, row| {
+        let state = mix(state ^ row.len() as u64);
+        row.as_bytes().chunks(8).fold(state, |state, chunk| {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            mix(state ^ u64::from_le_bytes(word))
+        })
+    });
+    rows | 1
+}
+
+/// `value`, the value of `entity`'s `component`, as a scene saves it: a map as its [`TileGen`] or
+/// [`TerrainGen`] made it without its tiles, which the generator makes again as the scene loads,
+/// and the generator's `made` and `made_tiles` 0. So a scene saves alike before and after its map
+/// fills ([`Hooks::saved`]). A map drawn on or dug since saves whole.
 fn saved(world: &World, entity: Entity, component: ComponentId, value: Value) -> Value {
-    let generated = Generator::of(world, entity).is_some();
+    let map = Some(component) == world.component::<TileMap>();
     let generator = Some(component) == world.component::<TileGen>()
         || Some(component) == world.component::<TerrainGen>();
-    let emptied = if Some(component) == world.component::<TileMap>() {
-        ("tiles", Value::List(Vec::new()))
-    } else if generator {
-        ("made", Value::UInt(0))
-    } else {
+    if !map && !generator {
         return value;
+    }
+    let made = || {
+        let generator = Generator::of(world, entity)?;
+        let map = world.get::<TileMap>(entity);
+        Some(map.is_none_or(|map| generator.made(map)))
     };
     match value {
-        Value::Struct(mut fields) if generated => {
+        Value::Struct(mut fields) if made() == Some(true) => {
             for (name, field) in &mut fields {
-                if name == emptied.0 {
-                    *field = emptied.1.clone();
+                match &**name {
+                    "tiles" if map => *field = Value::List(Vec::new()),
+                    "made" | "made_tiles" if generator => *field = Value::UInt(0),
+                    _ => {}
                 }
             }
             Value::Struct(fields)

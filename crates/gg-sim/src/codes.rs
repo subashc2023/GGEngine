@@ -58,6 +58,8 @@ gg_diag::codes! {
     SCHEDULE_UNREACHABLE = "schedule.unreachable";
     /// A tile world's fields' chunk whose values don't read.
     TILE_FIELDS_CELLS = "tile_fields.cells";
+    /// A map's generator changed, but the map holds tiles it didn't make, so it keeps them.
+    TILE_GEN_KEPT = "tile_gen.kept";
     /// A tile world's chunk's edits that don't read.
     TILE_WORLD_EDITS = "tile_world.edits";
 }

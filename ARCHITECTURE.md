@@ -1262,19 +1262,22 @@ lines.
 - **Generated worlds save as their generator.** A `TileGen`, a side view, or a `TerrainGen`, seen
   from above, fills its entity's `TileMap` from a seed, so a scene holds a few numbers, not
   millions of tiles.
-  - A scene saves the map's `tiles` empty, and the map fills again as the scene loads. So a dug
-    world saves as it was made: a scene is where play starts.
+  - A scene saves a map as made with its `tiles` empty, and the map fills again as the scene
+    loads. The generator keeps a digest of the tiles it made, by which a save tells them.
+  - A map drawn on or dug since saves its tiles whole, in a scene and in a streamed cell that goes
+    out. It keeps them as its generator changes, warning (`tile_gen.kept`), until its `tiles` are
+    emptied. So nothing a person drew or a player dug is lost to a generator.
   - Snapshots, as restarts, rollback and recordings take, keep the tiles as they are.
-  - Removing the generator saves the tiles, for a map made by hand from a generated start.
   - Integer hashes, value and gradient noise and IEEE arithmetic make the same map on every
     platform.
-  - A `Sand` grid with `shapes` saves the same way: its cells empty, made again from the shapes
-    as the scene loads. A grid without shapes saves its cells as text of runs, `index*count`, so
-    a settled grid of 512 by 512 cells is about 3 KB.
+  - A `Sand` grid as its `shapes` make it saves the same way: its cells empty, made again from the
+    shapes as the scene loads. Another grid saves its cells as text of runs, `index*count`, so a
+    settled grid of 512 by 512 cells is about 3 KB.
   - Frames of a stopped game show the grid a new size or shape calls for, and the `Sand` keeps the
     cells it holds, so an undo finds them. A step takes the grid as shown.
     - A save of a grid without shapes writes the cells it holds, past a smaller size too.
-    - A save of a grid given its first shape leaves its drawing out, as of any grid with shapes.
+    - A save of a grid given its first shape leaves its drawing out, as of any grid whose shapes
+      changed.
     - A grid whose last shape goes shows the cells its first shape hid, or keeps what its shapes
       painted if it had shapes since it was made.
 - **Worlds without edges are their generator and their edits.** A `TileWorld` beside a `TileGen`

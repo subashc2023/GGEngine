@@ -41,9 +41,9 @@ pub fn raw_cells(cells: &SandCells) -> &[u16] {
 ///   `paused` once, before physics. See [`SandMotion`] and [`SandReaction`].
 /// - **Shapes.** An empty grid, or one whose shapes or size changed since they made it (`made`),
 ///   is made from `shapes`, painted in order over air. So is one whose shapes' names now find other
-///   materials. A scene saves a grid with shapes without its cells, as
-///   [`TileGen`](crate::TileGen)'s maps save: a scene is where play starts. Snapshots keep the
-///   cells.
+///   materials. A scene saves a grid as its shapes make it without its cells, as
+///   [`TileGen`](crate::TileGen)'s maps save. A grid stepped or painted since saves its cells, and
+///   so does one that goes out with its streamed cell. Snapshots always hold the cells.
 /// - **Editing.** A stopped game's frames show the grid that its size and shapes call for, and keep
 ///   the cells it holds. So another size or an undo finds cells that a smaller size or a first
 ///   shape hid. A grid whose last shape goes shows the cells its first shape hid, or keeps what its
@@ -154,7 +154,7 @@ impl Component for Sand {
 
 impl Writable for Sand {}
 
-/// What sand does beside the ECS: a scene saves a grid made from shapes without its cells
+/// What sand does beside the ECS: a scene saves a grid as its shapes make it without its cells
 /// ([`saved`]).
 static HOOKS: Hooks = Hooks {
     name: "sand",
@@ -948,18 +948,22 @@ fn each(world: &mut World, stale: fn(&Sand) -> bool, make: fn(&mut Sand)) {
     }
 }
 
-/// `value`, the value of `entity`'s `component`, as a scene saves it: a grid made from shapes
-/// without its cells, which its shapes make again as the scene loads, and `made` 0. So a scene
-/// saves alike before and after its grid is made ([`Hooks::saved`]).
+/// `value`, the value of `entity`'s `component`, as a scene saves it: a grid as its shapes make it
+/// without its cells, which they make again as the scene loads, and `made` 0. So a scene saves
+/// alike before and after its grid is made ([`Hooks::saved`]). A grid whose cells moved or were
+/// painted since saves whole.
 fn saved(world: &World, entity: Entity, component: ComponentId, value: Value) -> Value {
     if Some(component) != world.component::<Sand>() {
         return value;
     }
-    let shaped = world
-        .get::<Sand>(entity)
-        .is_some_and(|sand| !sand.shapes.is_empty());
+    let as_made = |sand: &Sand| {
+        !sand.shapes.is_empty()
+            && (sand.cells.is_empty()
+                || sand.made != sand.shapes_digest()
+                || sand.cells == sand.painted())
+    };
     match value {
-        Value::Struct(mut fields) if shaped => {
+        Value::Struct(mut fields) if world.get::<Sand>(entity).is_some_and(as_made) => {
             for (name, field) in &mut fields {
                 match &**name {
                     "cells" => *field = Value::String(String::new()),

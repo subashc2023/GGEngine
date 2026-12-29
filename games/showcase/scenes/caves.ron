@@ -76,6 +76,7 @@
                 lava_tile: "~",
                 cave: ".",
                 made: 0,
+                made_tiles: 0,
             ),
             TileLight: (
                 sky: (1.0, 1.0, 1.0),

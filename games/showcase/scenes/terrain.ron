@@ -266,6 +266,7 @@
                     ),
                 ],
                 made: 0,
+                made_tiles: 0,
             ),
             TileWorld: (
                 sheet: Some("8fdf3fdb0b27839b"),

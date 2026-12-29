@@ -48,7 +48,7 @@ use wfc::Model;
 ///   its `chance`, where every tile it builds is on one it may be `on`. Its tiles are made by wave
 ///   function collapse to look like its `example`. Its `keep` character shows the terrain, and
 ///   holds the site's border, so a site meets what's round it.
-/// - **Saving.** As [`TileGen`](crate::TileGen)'s: a scene holds the generator, never the tiles.
+/// - **Drawn and dug tiles, and saving.** As [`TileGen`](crate::TileGen)'s.
 /// - **Determinism.** A tile depends on the seed, the generator and its own column and row alone,
 ///   so chunks made in any order, on any thread or peer, are alike. Integer hashes and IEEE adds
 ///   and multiplies only: every platform makes the same tiles, bit for bit.
@@ -115,6 +115,9 @@ pub struct TerrainGen {
     pub sites: Vec<Site>,
     /// The [`digest`](Self::digest) of the generator that last filled the map, 0 before it has.
     pub made: u64,
+    /// A digest of the tiles it last filled the map with, 0 before it has, as a
+    /// [`TileGen`](crate::TileGen)'s.
+    pub made_tiles: u64,
 }
 
 /// One of [`TerrainGen`]'s biomes: a character for a range of heights and moistures.
@@ -324,6 +327,7 @@ impl Default for TerrainGen {
             deposits: default_deposits(),
             sites: default_sites(),
             made: 0,
+            made_tiles: 0,
         }
     }
 }
@@ -392,7 +396,7 @@ impl TerrainGen {
         self.terraces.len().min(MOST_LEVELS - 1) as u8
     }
 
-    /// A hash of every field but `made`: the generator's tiles change as it does.
+    /// A hash of every field but `made` and `made_tiles`: the generator's tiles change as it does.
     pub fn digest(&self) -> u64 {
         let mut state = 0x510e_527f_ade6_82d1;
         let mut word = |word: u64| state = mix(state ^ word);
@@ -537,7 +541,9 @@ impl TerrainGen {
         u64::from(width) * u64::from(height)
     }
 
-    /// Whether the next tick's fill will regenerate `map`'s tiles.
+    /// Whether the next tick's fill looks at `map`, as [`TileGen::needs_fill`] says.
+    ///
+    /// [`TileGen::needs_fill`]: crate::TileGen::needs_fill
     #[doc(hidden)]
     pub fn needs_fill(&self, map: &crate::TileMap) -> bool {
         map.tiles.is_empty() || self.made != self.digest()
