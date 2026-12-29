@@ -1595,9 +1595,9 @@ The simulation steps in ticks, 64 a second at any frame rate (`Tick::DT`).
   ([rewind.rs](crates/gg-engine/src/rewind.rs)).
   - The copies are rollback's `World::rewind` into a ring, so a full ring reuses its memory. The
     ring counts at most 1 GiB of copies, dropping the oldest past it ([Trust](#trust)).
-  - Players' actions and the tick's input stay the present's, so letting go runs forward. So do
-    authors' edits: an edit drops the copies kept before it, so a log's entries never hold a world
-    that a rewind took back.
+  - Players' actions and the tick's input stay the present's, so letting go runs forward. So do the
+    scripts' saves, as their file holds them. So do authors' edits: an edit drops the copies kept
+    before it, so a log's entries never hold a world that a rewind took back.
   - The ring is a resource the world's copies share, so a SyncTest's rerun and rollback's play
     back alike. Snapshot files and hashes hold none.
   - Copies that never tick let go of the ring: lockstep's to compare and its spares, a server's to

@@ -4,6 +4,7 @@ use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::ecs::Measured;
+use crate::luau::saves::Saves;
 use crate::net::MAX_WORLD;
 use crate::player_input::{Acting, TickInput, WorldInputInternal};
 use crate::{Component, Tick, World, WorldSleep};
@@ -23,8 +24,9 @@ mod tests;
 /// - **Played back.** A tick while any player holds `action` puts the world back as the newest
 ///   kept tick started, and drops it. Holding it with none kept holds the world still.
 /// - **The present stays.** Players' actions and the tick's input aren't taken back, so letting go
-///   runs forward from there. Nor are authors' edits: an edit drops the copies kept before it, so
-///   playing back stops where the edit left the world, and its log still undoes it.
+///   runs forward from there. Nor is what scripts saved, which the player's disk holds. Nor are
+///   authors' edits: an edit drops the copies kept before it, so playing back stops where the edit
+///   left the world, and its log still undoes it.
 /// - **Alike in copies.** A copy of the world shares what it kept, so a SyncTest's rerun and
 ///   rollback's play back as the world did.
 /// - **What it isn't.** Snapshot files, scene files and hashes hold none of the copies. A restored
@@ -580,7 +582,9 @@ pub fn step_rewind(world: &mut World) -> bool {
     }
     let rewound = held && kept.len > 0;
     if rewound {
-        // What's the present's: what players hold and the tick's input.
+        // What's the present's: what players hold, the tick's input and the scripts' saves, which
+        // the player's disk has. The next save writes that file whole.
+        let saves = world.resource_mut::<Saves>().map(mem::take);
         let acting = world.resource_mut::<Acting>().map(mem::take);
         let input = world.resource_mut::<TickInput>().map(mem::take);
         let newest = kept.newest_slot().expect("one kept");
@@ -589,6 +593,7 @@ pub fn step_rewind(world: &mut World) -> bool {
         kept.remove_mesh(kept.meshes[newest], true, false);
         kept.len -= 1;
         kept.rewound = kept.rewound.wrapping_add(1);
+        put(world, saves);
         put(world, acting);
         put(world, input);
     } else if !held {

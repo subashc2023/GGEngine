@@ -123,6 +123,27 @@ fn a_tick_played_back_is_the_world_as_it_was() {
     assert_eq!(oldest_tick(&world), None);
 }
 
+/// The scripts' saves stay the present's, as their file holds them, back past the first of them.
+#[test]
+fn what_scripts_saved_stays_as_time_plays_back() {
+    use crate::luau::saves::{self, Saves};
+    use crate::reflect::Value;
+
+    let (mut world, mover) = rewinding(8);
+    for level in 0..4 {
+        tick(&mut world, mover, None);
+        if level > 1 {
+            world.insert_resource(Saves::of("level", Value::Int(level)));
+        }
+    }
+    let saved = saves::line(&world).expect("saved");
+    for _ in 0..4 {
+        tick(&mut world, mover, Some(true));
+        assert_eq!(saves::line(&world).as_ref(), Some(&saved));
+    }
+    assert_eq!(x(&world, mover), 0.0);
+}
+
 fn remove_rewind(world: &mut World) {
     let (entity, _) = world.query::<(Entity, &Rewind)>().next().expect("a rewind");
     world.despawn(entity).expect("alive");
