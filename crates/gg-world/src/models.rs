@@ -68,6 +68,8 @@ impl Model {
 /// - When the file changes in a development run serving the tool API (neither recorded nor
 ///   lockstep), nodes still the model's keep what code gave them and take what changed of the
 ///   model's. The rest come and go.
+/// - What code attached to a node that goes stays: under the node of the same ID that comes in its
+///   place, or else under the root, warning `ecs.node_left`.
 ///
 /// The world keeps this component, like [`Parent`](crate::Parent). Code reads it but can't change
 /// it, because the nodes would then be another model's.

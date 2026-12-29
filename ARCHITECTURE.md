@@ -1176,6 +1176,9 @@ lines.
     their prefabs' files, in every scene it keeps.
   - Tools can change an instance's fields and give it components and children. They can't remove
     anything its prefab gives (`ecs.prefab_entity`).
+  - What a scene puts under a prefab's entity stays as the instance is given another prefab, or the
+    prefab's file drops that entity. It goes under the new prefab's entity of the same ID, or else
+    to the nearest ancestor that stays (`ecs.prefab_left`).
   - Tools can unlink, link and revert an instance.
   - `save_prefab` links a subtree to a new prefab without changing an ID.
   - Prefabs nest. A cycle is refused, and so is a variant (a root linking another prefab)
@@ -1185,6 +1188,8 @@ lines.
   - Scenes save only the root, and tools edit no node. So the model's file stays the nodes' one
     source.
   - A change code makes to a node lasts for the run ([model.rs](crates/gg-engine/src/model.rs)).
+    What code attaches to a node stays as the model's file drops the node, or an edit gives the root
+    another model. It goes under the node of the same ID, or else the root (`ecs.node_left`).
   - Built-in shapes are models without a file ([shape.rs](crates/gg-engine/src/shape.rs)).
     - Text names them `gg:cube`, `gg:sphere`, `gg:capsule` and `gg:plane`.
     - These are reserved names that find no file.

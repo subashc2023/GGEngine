@@ -216,8 +216,20 @@ struct NamedModel {
     name: Arc<str>,
     path: Arc<str>,
     nodes: Nodes,
+    /// The parts and draws of `nodes` alone, which edits keep for an undo.
+    #[cfg(feature = "dev")]
+    kept: Arc<Nodes>,
     /// See [`Assets::remove_model`].
     removed: bool,
+}
+
+#[cfg(feature = "dev")]
+fn kept(nodes: &Nodes) -> Arc<Nodes> {
+    Arc::new(Nodes {
+        parts: nodes.parts.clone(),
+        draws: nodes.draws.clone(),
+        ..Nodes::default()
+    })
 }
 
 /// A prefab as [`Assets`] holds it, named like a texture, with its file's text as last read.
@@ -597,6 +609,12 @@ impl Assets {
         self.models.get(model.index()).map(|model| &model.nodes)
     }
 
+    /// The parts and draws of [`nodes`](Self::nodes), to keep once the file changes.
+    #[cfg(feature = "dev")]
+    pub(crate) fn kept_nodes(&self, model: Model) -> Option<&Arc<Nodes>> {
+        self.models.get(model.index()).map(|model| &model.kept)
+    }
+
     /// Adds the next model, named `name`, from the file `path` names, whose root spawns `nodes`.
     /// Each of `name` and `path` names it, unless that one names an unremoved model already.
     pub fn add_model(&mut self, path: Arc<str>, name: Arc<str>, nodes: Nodes) -> Model {
@@ -604,6 +622,8 @@ impl Assets {
         self.models.push(NamedModel {
             name: name.clone(),
             path: path.clone(),
+            #[cfg(feature = "dev")]
+            kept: kept(&nodes),
             nodes,
             removed: false,
         });
@@ -626,7 +646,9 @@ impl Assets {
     /// Sets what `model`'s root spawns, from its file read again.
     #[cfg(feature = "dev")]
     pub fn set_nodes(&mut self, model: Model, nodes: Nodes) {
-        self.models[model.index()].nodes = nodes;
+        let named = &mut self.models[model.index()];
+        named.kept = kept(&nodes);
+        named.nodes = nodes;
         self.bump_revision();
     }
 

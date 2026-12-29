@@ -67,13 +67,14 @@ const FIELD_MARK_BASE_BYTES: u64 = 48;
 /// and no tick begun since (`ops.late_append`). So its roll back never takes back what later ticks
 /// did.
 ///
-/// Each log is an author's. The world marks each field an edit sets (a set, revert or reparent)
-/// with the log whose set it holds, and when. It marks each exclusive field the edit makes false
+/// Each log is an author's. The world marks each field an edit sets (a set, revert or reparent, or
+/// what gives or takes an instance's link) with the log whose set it holds, and when. It marks each exclusive field the edit makes false
 /// on other entities the same way. An undo or redo is refused (`ops.overwrites`) where it would
 /// change a field another log set since the entry was applied, undone or redone. It would put its
 /// values back over another author's. That includes:
 ///
 /// - a component it takes away, or entities it takes out, with a field another log set;
+/// - the parent of an entity that stays as an instance's prefab or a root's model changes back;
 /// - an exclusive field it makes false on another entity, like a camera made primary again takes
 ///   another's `primary`.
 ///
@@ -1086,7 +1087,7 @@ fn overwritten(world: &World, log: u64, entry: &Entry) -> Option<(Field, Mark)> 
     let reaches = entry
         .inverses
         .iter()
-        .filter_map(|inverse| world.reach(inverse));
+        .flat_map(|inverse| world.reach(inverse));
     let mut reaches = fields.chain(reaches);
     reaches.find_map(|reach| world.set_since(log, entry.since, &reach))
 }

@@ -1090,7 +1090,7 @@ fn a_map_drawn_on_in_its_prefab_reaches_the_undrawn_instances() {
 }
 
 /// An entity whose prefab's file now puts it under an entity code moved under it stays where it is,
-/// and the refit warns `ecs.parent_cycle`.
+/// and the refit warns `ecs.parent_cycle`. If its parent goes, it moves up.
 #[cfg(feature = "dev")]
 #[test]
 fn a_refit_that_would_make_a_cycle_warns_and_leaves_the_entity() {
@@ -1114,6 +1114,22 @@ fn a_refit_that_would_make_a_cycle_warns_and_leaves_the_entity() {
     assert_eq!(codes, ["ecs.parent_cycle"]);
     assert_eq!(world.parent(bulb).expect("alive"), Some(root));
     assert_eq!(world.parent(shade).expect("alive"), Some(bulb));
+
+    let chain = bare(&[(1, None), (2, Some(1)), (3, Some(2)), (4, Some(1))]);
+    let (mut cx, [prefab]) = with([("chain.prefab", &chain)]);
+    let world = cx.world_mut();
+    let root = prefab.spawn(world, Transform::IDENTITY).expect("spawned");
+    let (third, fourth) = (of(world, root, 3), of(world, root, 4));
+    world.set_parent(fourth, Some(third)).expect("code may");
+    refit(
+        world,
+        prefab,
+        bare(&[(1, None), (3, Some(4)), (4, Some(1))]),
+    );
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["ecs.parent_cycle", "ecs.prefab_left"]);
+    assert_eq!(world.parent(third).ok(), Some(Some(root)));
+    assert_eq!(world.parent(fourth).ok(), Some(Some(third)));
 }
 
 /// A scene edit changing an instance's entity sets its field.
@@ -1302,6 +1318,115 @@ fn a_gestures_sets_of_an_instances_link_undo_whole() {
     check_ids(world);
 }
 
+/// An instance given another prefab, or none, keeps the scene's own entities under its old one's.
+///
+/// Each goes under the entity of its old parent's ID if there's one, or else to the nearest above
+/// it, warning `ecs.prefab_left`. Undo and redo give each the parent it had. They're refused where
+/// another author has moved one since.
+#[test]
+fn a_change_of_an_instances_prefab_keeps_the_scenes_own_entities() {
+    let post = post();
+    let globe = LAMP.replace("(\"bulb\")", "(\"globe\")");
+    let (mut cx, [lamp, post, globe]) = with([
+        ("lamp.prefab", LAMP),
+        ("post.prefab", &post),
+        ("globe.prefab", &globe),
+    ]);
+    let world = cx.world_mut();
+    let root = lamp.spawn(world, Transform::IDENTITY).expect("spawned");
+    let root_id = world.id(root).expect("alive");
+    let bulb_id = world.id(of(world, root, 0xb2)).expect("alive");
+    let (hat, pin) = (id(0x4a7), id(0x914));
+    let mut log = Log::default();
+    for (entity, parent) in [(hat, bulb_id), (pin, hat)] {
+        let create = Operation::Create {
+            entity: Some(entity),
+            parent: Some(parent),
+            components: vec![("Transform".into(), Transform::IDENTITY.to_value())],
+        };
+        log.apply(world, create).expect("tools may");
+    }
+    let handles = [hat, pin].map(|own| world.entity(own));
+    let up = |world: &World, own| {
+        let up = world.parent(world.entity(own)?).expect("alive")?;
+        world.id(up)
+    };
+    let relink = |prefab| Operation::Set {
+        entity: root_id,
+        component: "PrefabRoot".into(),
+        path: "0".to_owned(),
+        value: Value::Prefab(prefab),
+    };
+    let remove = Operation::Remove {
+        entity: root_id,
+        component: "PrefabRoot".into(),
+    };
+    let before = world.dump();
+    let logged = crate::testing::logged();
+    let left = || {
+        let codes = logged.codes.try_iter();
+        codes.filter(|code| code == "ecs.prefab_left").count()
+    };
+    for (change, parent, warned) in [
+        (relink(globe), bulb_id, 0),
+        (relink(post), root_id, 1),
+        (remove, root_id, 1),
+    ] {
+        let said = change.to_string();
+        log.apply(world, change).expect(&said);
+        assert_eq!([hat, pin].map(|own| world.entity(own)), handles, "{said}");
+        assert_eq!([up(world, hat), up(world, pin)], [Some(parent), Some(hat)]);
+        assert_eq!(left(), warned, "{said}");
+        check_ids(world);
+        let after = world.dump();
+        log.undo(world).expect(&said);
+        assert_eq!(world.dump(), before, "{said}");
+        log.redo(world).expect(&said);
+        assert_eq!(world.dump(), after, "{said}");
+        log.undo(world).expect(&said);
+        assert_eq!(left(), 0, "each parent is exactly as it was: {said}");
+    }
+
+    // Another author puts more under the new prefab's, and moves what the change moved.
+    let mut other = Log::default();
+    log.apply(world, relink(post)).expect("relinked");
+    assert_eq!(left(), 1);
+    let inner_id = world.id(of(world, root, 0xd4)).expect("alive");
+    let cap = id(0xca9);
+    let create = Operation::Create {
+        entity: Some(cap),
+        parent: Some(inner_id),
+        components: Vec::new(),
+    };
+    other.apply(world, create).expect("made");
+    let name = Operation::Add {
+        entity: cap,
+        component: "Name".into(),
+        value: Name("cap".to_owned()).to_value(),
+    };
+    other.apply(world, name).expect("named");
+    let away = Operation::Reparent {
+        entity: hat,
+        parent: None,
+    };
+    other.apply(world, away).expect("moved");
+    let refused = log.undo(world).expect_err("the other's to move");
+    assert_eq!(refused.code(), "ops.overwrites", "{refused:#}");
+    assert!(other.undo(world).expect("put back"));
+    log.undo(world).expect("the lamp again");
+    let ups = |world: &World| [hat, cap].map(|own| up(world, own));
+    assert_eq!(ups(world), [Some(bulb_id), Some(root_id)]);
+    assert_eq!(left(), 1, "the cap's, not taken with the post's entities");
+    log.redo(world).expect("the post again");
+    assert_eq!(ups(world), [Some(root_id), Some(inner_id)]);
+    other
+        .apply(world, Operation::Delete { entity: hat })
+        .expect("deleted");
+    log.undo(world).expect("the lamp again, without it");
+    assert_eq!(world.entity(hat), None);
+    check_ids(world);
+}
+
 /// A prefab's text of bare entities, each an ID and its parent's (none for the root).
 #[cfg(feature = "dev")]
 fn bare(entities: &[(u64, Option<u64>)]) -> Arc<str> {
@@ -1452,6 +1577,59 @@ fn an_instance_an_undo_puts_back_takes_what_its_prefab_changed_meanwhile() {
     log.undo(world).expect("the lamp again");
     assert_eq!(world.entity(cap_id), Some(cap), "under its handle");
     world.save_scene(&[root]).expect("saved whole");
+    check_ids(world);
+}
+
+/// Undoing a link takes out what the prefab's file gave the instance since: an entity, one moved
+/// under another, and a component of its root. What the root had of its own stays.
+#[cfg(feature = "dev")]
+#[test]
+fn a_link_undone_takes_out_what_its_prefabs_file_gave_since() {
+    let first = bare(&[(1, None), (2, Some(1)), (3, Some(1))]);
+    let (mut cx, [lamp, prefab]) = with([("lamp.prefab", LAMP), ("bare.prefab", &first)]);
+    let world = cx.world_mut();
+    let swapped = lamp.spawn(world, Transform::IDENTITY).expect("spawned");
+    let plain = world.spawn((Transform::IDENTITY, Name("mine".to_owned())));
+    let [swapped_id, plain_id] = [swapped, plain].map(|root| world.id(root).expect("alive"));
+    let before = world.dump();
+    let mut log = Log::default();
+    let swap = Operation::Set {
+        entity: swapped_id,
+        component: "PrefabRoot".into(),
+        path: "0".to_owned(),
+        value: Value::Prefab(prefab),
+    };
+    let link = Operation::Add {
+        entity: plain_id,
+        component: "PrefabRoot".into(),
+        value: PrefabRoot(prefab).to_value(),
+    };
+    log.apply(world, swap).expect("swapped");
+    log.apply(world, link).expect("linked");
+    // The file gives its root two components, puts an entity under another, and gives a third.
+    let given = r#"Name: ("bare"), Lamp: (color: (1.0, 1.0, 1.0, 1.0), bright: 1.0, aim: None)"#;
+    let more = bare(&[(1, None), (2, Some(1)), (3, Some(2)), (4, Some(1))]);
+    let more = more.replacen(
+        "\"0000000000000001\": ()",
+        &format!("\"0000000000000001\": ({given})"),
+        1,
+    );
+    refit(world, prefab, more.into());
+    for root in [swapped, plain] {
+        assert!(world.get::<Lamp>(root).is_some());
+        assert_eq!(
+            world.parent(of(world, root, 3)).ok(),
+            Some(Some(of(world, root, 2)))
+        );
+    }
+    assert_eq!(world.get::<Name>(plain), Some(&Name("mine".to_owned())));
+    let after = world.dump();
+    for _ in 0..2 {
+        while log.undo(world).expect("undone") {}
+        assert_eq!(world.dump(), before);
+        while log.redo(world).expect("redone") {}
+        assert_eq!(world.dump(), after);
+    }
     check_ids(world);
 }
 

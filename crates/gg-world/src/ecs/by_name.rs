@@ -354,7 +354,6 @@ impl World {
         // A root given another model gets that model's nodes in place of its own.
         if fit_models && Some(id) == self.components.get(TypeId::of::<ModelRoot>()) && old != *value
         {
-            self.despawn_nodes(entity);
             self.fit_nodes(entity, None);
         }
         Ok(old)

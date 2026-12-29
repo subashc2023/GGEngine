@@ -13,6 +13,8 @@ use crate::MeshDraw;
 use crate::ecs::check_ids;
 use crate::ecs::*;
 use crate::model::tests::{added, imported};
+#[cfg(feature = "dev")]
+use crate::models::Nodes;
 use crate::reflect::{Reflect, Value};
 use crate::{Context, Model, ModelNode, ModelRoot, Name, Transform};
 
@@ -273,8 +275,8 @@ fn a_duplicates_given_ids_go_to_their_copies_alone() {
 /// As its model changes, nodes keep what code gave them but take the model's draws and changed
 /// transforms.
 ///
-/// Nodes in other places respawn under the same IDs. Draws a restore left out come back, even
-/// where code took one. A node code despawned stays gone.
+/// Nodes whose parts go, go. Draws a restore left out come back, even where code took one. A node
+/// code despawned stays gone.
 #[cfg(feature = "dev")]
 #[test]
 fn nodes_fit_their_model_as_it_changes_keeping_what_code_gave_them() {
@@ -282,7 +284,6 @@ fn nodes_fit_their_model_as_it_changes_keeping_what_code_gave_them() {
     let was = cx.world().assets().nodes(model).expect("added").clone();
     let world = cx.world_mut();
     let nodes = world.nodes_of(root);
-    let ids = node_ids(world, root);
     let (turned, mirror) = (nodes[0].1, nodes[3].1);
     world
         .insert(turned, Name("turned".to_owned()))
@@ -327,15 +328,151 @@ fn nodes_fit_their_model_as_it_changes_keeping_what_code_gave_them() {
     );
     assert_eq!(world.get::<Transform>(turned), Some(&Transform::IDENTITY));
 
-    // The model's own nodes in other places: spawned again, under the same IDs.
+    // Two parts fewer.
     let mut fewer = now.clone();
     fewer.parts.truncate(2);
     world.assets_mut().set_nodes(model, fewer);
     world.fit_model(model, &now);
-    let respawned = world.nodes_of(root);
-    assert_eq!(respawned.len(), 2);
-    assert_eq!(world.get::<Name>(respawned[0].1), None, "spawned again");
-    assert_eq!(node_ids(world, root), ids[..2]);
+    assert_eq!(world.nodes_of(root), nodes[..2]);
+    assert_eq!(world.get::<Name>(turned), Some(&Name("turned".to_owned())));
+}
+
+/// As its model's file gains or loses a part, what code attached to a node stays under that node,
+/// or goes under the root if the node goes, warning `ecs.node_left`.
+///
+/// A node in the same place stays, with what code gave it.
+#[cfg(feature = "dev")]
+#[test]
+fn what_code_attached_to_a_node_stays_as_its_model_changes() {
+    let (mut cx, model, root) = spawned();
+    let was = cx.world().assets().nodes(model).expect("added").clone();
+    let world = cx.world_mut();
+    let nodes = world.nodes_of(root);
+    let ids = node_ids(world, root);
+    let held = [0, 2, 3].map(|part: usize| {
+        let held = world.spawn(Transform::IDENTITY);
+        world
+            .set_parent(held, Some(nodes[part].1))
+            .expect("code may");
+        held
+    });
+    let under = world.spawn(Transform::IDENTITY);
+    world.set_parent(under, Some(held[2])).expect("code may");
+    world
+        .insert(nodes[0].1, Name("turned".to_owned()))
+        .expect("code may");
+    let logged = crate::testing::logged();
+    let left = || {
+        let codes = logged.codes.try_iter();
+        codes.filter(|code| code == "ecs.node_left").count()
+    };
+    let fit = |world: &mut World, was: &Nodes, now: &Nodes| {
+        world.assets_mut().set_nodes(model, now.clone());
+        world.fit_model(model, was);
+        check_ids(world);
+    };
+    let ups = |world: &World| held.map(|held| world.parent(held).ok().flatten());
+
+    // A part more. Then its third part moves from under the first to the root.
+    let mut more = was.clone();
+    more.parts.push(was.parts[3].clone());
+    fit(world, &was, &more);
+    assert_eq!(world.nodes_of(root)[..4], nodes);
+    assert_eq!(world.nodes_of(root).len(), 5);
+    let mut moved = more.clone();
+    moved.parts[2].parent = None;
+    fit(world, &more, &moved);
+    assert_eq!(node_ids(world, root)[..4], ids);
+    let third = world.nodes_of(root)[2].1;
+    assert_eq!(world.parent(third).ok(), Some(Some(root)));
+    assert_eq!(ups(world), [nodes[0].1, third, nodes[3].1].map(Some));
+    assert_eq!(left(), 0);
+
+    let mut fewer = moved.clone();
+    fewer.parts.truncate(2);
+    fit(world, &moved, &fewer);
+    assert_eq!(world.nodes_of(root), nodes[..2]);
+    assert_eq!(ups(world), [nodes[0].1, root, root].map(Some));
+    assert_eq!(world.parent(under).ok(), Some(Some(held[2])));
+    assert_eq!(left(), 2);
+    let name = world.get::<Name>(nodes[0].1);
+    assert_eq!(name, Some(&Name("turned".to_owned())));
+}
+
+/// An undo that puts a model's nodes back fits them to its file as it is now.
+///
+/// It takes added and moved parts, and keeps a transform code gave.
+#[cfg(feature = "dev")]
+#[test]
+fn nodes_an_undo_puts_back_fit_their_model_as_it_is_now() {
+    let (mut cx, model, root) = spawned();
+    let (other, _) = added(&mut cx, "n", imported());
+    let file = |text: &str| {
+        let root = format!("\"0000000000000001\": (ModelRoot: (\"{text}\"), Transform: ())");
+        Some(format!("(\n    entities: {{\n        {root},\n    }},\n)\n").into())
+    };
+    let assets = cx.world_mut().assets_mut();
+    let [linked, swapped] = [("m", "a.prefab"), ("n", "b.prefab")]
+        .map(|(model, path)| assets.add_prefab(path.into(), path.into(), file(model)));
+    let world = cx.world_mut();
+    let instance = linked.spawn(world, Transform::IDENTITY).expect("spawned");
+    let first = world.assets().nodes(model).expect("added").clone();
+    let set = |root, component: &str, value| Operation::Set {
+        entity: root,
+        component: component.to_owned().into(),
+        path: "0".into(),
+        value,
+    };
+    let [root_id, instance_id] = [root, instance].map(|root| world.id(root).expect("alive"));
+    let edits = [
+        (root, Operation::Delete { entity: root_id }),
+        (root, set(root_id, "ModelRoot", Value::Model(other))),
+        (
+            root,
+            Operation::Remove {
+                entity: root_id,
+                component: "ModelRoot".into(),
+            },
+        ),
+        (
+            instance,
+            set(instance_id, "PrefabRoot", Value::Prefab(swapped)),
+        ),
+    ];
+    let own = Transform {
+        translation: DVec3::new(0.0, 9.0, 0.0),
+        ..Transform::IDENTITY
+    };
+    for (root, edit) in edits {
+        let said = edit.to_string();
+        world.assets_mut().set_nodes(model, first.clone());
+        world.fit_model(model, &first);
+        let turned = world.nodes_of(root)[0].1;
+        world.insert(turned, own).expect("code may");
+        let mut log = Log::default();
+        log.apply(world, edit).expect(&said);
+        let mut now = first.clone();
+        now.parts.push(first.parts[3].clone());
+        now.parts[1].transform = own;
+        now.parts[2].parent = None;
+        world.assets_mut().set_nodes(model, now.clone());
+        world.fit_model(model, &first);
+        for _ in 0..2 {
+            log.undo(world).expect(&said);
+            let nodes = world.nodes_of(root);
+            assert_eq!(nodes.len(), 5, "{said}");
+            assert_eq!(world.parent(nodes[2].1).ok(), Some(Some(root)), "{said}");
+            for moved in [0, 1] {
+                assert_eq!(world.get::<Transform>(nodes[moved].1), Some(&own), "{said}");
+            }
+            check_ids(world);
+            log.redo(world).expect(&said);
+        }
+        log.undo(world).expect(&said);
+        log.clear(world);
+        world.assets_mut().set_nodes(model, first.clone());
+        world.fit_model(model, &now);
+    }
 }
 
 /// A scene edit moving a model's root moves only the root. Its nodes, absent from the file,

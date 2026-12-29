@@ -45,6 +45,8 @@ pub(super) enum Reach<'a> {
     Component(EntityId, &'a str),
     /// All of the entities it takes out.
     Entities(Vec<EntityId>),
+    /// The parents of the entities it moves.
+    Parents(Vec<EntityId>),
 }
 
 /// The fields logs' edits set, and the steps the logs took.
@@ -168,14 +170,17 @@ impl World {
             };
             Some((field, *mark))
         };
+        let any = |entities: &[EntityId], overlaps: &dyn Fn(&str, &str) -> bool| {
+            let mut entities = entities.iter();
+            entities.find_map(|&entity| find(entity, overlaps))
+        };
         match reach {
             Reach::Field(field) => find(field.entity, &|component, path| {
                 *component == *field.component && overlaps(path, &field.path)
             }),
             Reach::Component(entity, taken) => find(*entity, &|component, _| component == *taken),
-            Reach::Entities(entities) => entities
-                .iter()
-                .find_map(|&entity| find(entity, &|_, _| true)),
+            Reach::Entities(entities) => any(entities, &|_, _| true),
+            Reach::Parents(entities) => any(entities, &|component, _| component == "Parent"),
         }
     }
 

@@ -584,12 +584,8 @@ impl World {
     ///   instance's.
     /// - Spawns models' nodes.
     ///
-    /// Returns the component types given the root and the IDs of the spawned children.
-    pub(super) fn spawn_instance(
-        &mut self,
-        root: Entity,
-        instance: &Instance,
-    ) -> (Vec<ComponentId>, Vec<EntityId>) {
+    /// Returns the component types given the root.
+    pub(super) fn spawn_instance(&mut self, root: Entity, instance: &Instance) -> Vec<ComponentId> {
         let template = &instance.template;
         debug_assert!(
             self.ancestor_depth(root.index)
@@ -644,8 +640,6 @@ impl World {
             links.push((instance.ids[part], handles[part], up));
         }
         links.sort_unstable_by_key(|&(id, ..)| id);
-        let children = links.iter().filter(|&&(.., up)| up == root);
-        let children = children.map(|&(id, ..)| id).collect();
         for &(_, child, up) in &links {
             self.append(up.index, child.index);
         }
@@ -658,7 +652,7 @@ impl World {
                 self.fit_nodes(entity, None);
             }
         }
-        (given, children)
+        given
     }
 
     /// [`refits_all`](Self::refits_all) of one prefab, whose file holds `text`.
@@ -931,7 +925,7 @@ impl World {
         let went: Vec<EntityId> = (old.ids[1..].iter().copied())
             .filter(|id| !new_parts.contains(id) && self.entity(*id).is_some())
             .collect();
-        self.move_out_of(&went, &old_parts);
+        self.move_out_of(&went);
         for id in went {
             if let Some(entity) = self.entity(id) {
                 self.despawn(entity).expect("alive");
@@ -963,13 +957,16 @@ impl World {
         }
     }
 
-    /// Moves what an instance's prefab didn't give out from under the live entities `went`, which
-    /// it no longer gives. Each goes to the nearest ancestor that stays. `given` holds the IDs it
-    /// gave.
+    /// Moves what stays out from under the live entities `went`, which an instance's prefab no
+    /// longer gives. Each goes to the nearest ancestor that stays.
+    ///
+    /// Those are what the prefab didn't give, and what it gives under a parent the hierarchy
+    /// refused.
     ///
     /// Nothing undoes a prefab's change, so it warns `ecs.prefab_left` of what moved.
     #[cfg(feature = "dev")]
-    fn move_out_of(&mut self, went: &[EntityId], given: &HashMap<EntityId, usize>) {
+    fn move_out_of(&mut self, went: &[EntityId]) {
+        let gone: HashSet<EntityId> = went.iter().copied().collect();
         for &from in went {
             let entity = self.entity(from).expect("alive");
             // A model's nodes go with their root, so what's under them moves out too.
@@ -979,7 +976,7 @@ impl World {
                 let id = self.id(child).expect("alive");
                 if self.get::<crate::ModelNode>(child).is_some() {
                     next.extend(self.children(child).expect("alive"));
-                } else if !given.contains_key(&id) {
+                } else if !gone.contains(&id) {
                     moved.push((id, child));
                 }
             }
@@ -989,7 +986,7 @@ impl World {
             moved.sort_unstable_by_key(|&(id, _)| id);
             let goes = |world: &World, up: Entity| {
                 world.get::<crate::ModelNode>(up).is_some()
-                    || went.contains(&world.id(up).expect("alive"))
+                    || gone.contains(&world.id(up).expect("alive"))
             };
             let mut stays = self.parent(entity).expect("alive");
             while let Some(up) = stays.filter(|&up| goes(self, up)) {
@@ -1003,18 +1000,14 @@ impl World {
                 || "to the top".to_owned(),
                 |up| format!("under entity {}", self.id(up).expect("alive")),
             );
-            let named: Vec<String> = moved.iter().take(5).map(|(id, _)| id.to_string()).collect();
-            let more = match moved.len() - named.len() {
-                0 => String::new(),
-                more => format!(" and {more} more"),
-            };
+            let named: Vec<EntityId> = moved.iter().map(|&(id, _)| id).collect();
             tracing::warn!(
                 code = codes::ECS_PREFAB_LEFT.as_str(),
                 entity = %from,
                 moved = moved.len(),
-                "The prefab no longer gives entity {from}, so what it didn't give there moved \
-                 {place}: {}{more}. Save the scene, whose file still names the entity that went",
-                named.join(", ")
+                "The prefab no longer gives entity {from}, so what stays of what was under it \
+                 moved {place}: {}. Save the scene, whose file still names the entity that went",
+                super::nodes::listed(&named)
             );
         }
     }

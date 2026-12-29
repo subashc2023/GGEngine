@@ -40,6 +40,8 @@ gg_diag::codes! {
     ECS_NAME_TAKEN = "ecs.name_taken";
     /// An entity's ID that no living entity has.
     ECS_NO_ENTITY = "ecs.no_entity";
+    /// Entities that code attached to a model's node, moved under the root as the node went.
+    ECS_NODE_LEFT = "ecs.node_left";
     /// An entity or component that no instance's prefab gives.
     ECS_NO_PREFAB = "ecs.no_prefab";
     /// A parent that would make an entity its own ancestor.
@@ -48,7 +50,7 @@ gg_diag::codes! {
     ECS_PARENT_TOO_DEEP = "ecs.parent_too_deep";
     /// An edit of what an instance's prefab gives, or a link that would change it.
     ECS_PREFAB_ENTITY = "ecs.prefab_entity";
-    /// Entities moved out from under one that their instance's prefab file no longer gives.
+    /// Entities moved out from under one that their instance's prefab no longer gives.
     ECS_PREFAB_LEFT = "ecs.prefab_left";
     /// A link to a prefab whose entities or components the instance lacks.
     ECS_PREFAB_MISSING = "ecs.prefab_missing";

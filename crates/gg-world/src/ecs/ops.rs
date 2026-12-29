@@ -12,6 +12,7 @@
 //! Only the [`Log`](super::Log) holds inverses, and it releases what they keep.
 
 mod angle;
+mod aside;
 #[cfg(feature = "dev")]
 mod history;
 #[cfg(feature = "dev")]
@@ -31,14 +32,17 @@ use gg_diag::About;
 use super::authored::{Field, Reach};
 use super::measure::{self, ENTITY_BYTES, FIELD_BYTES};
 use super::nodes;
+#[cfg(feature = "dev")]
+use super::nodes::Held;
 use super::prefab::Instance;
 use super::scene::{Expanding, NO_HINTS, Template};
 use super::table::{AnyColumn, ComponentId, Row};
 use super::{Entity, EntityId, MAX_HIERARCHY_DEPTH, Parent, World};
 use crate::codes;
 use crate::reflect::{self, Ident, Reflect, Step, Value};
-use crate::{Model, ModelNode, ModelRoot, Prefab, PrefabRoot};
+use crate::{ModelNode, ModelRoot, Prefab, PrefabRoot};
 use angle::Angle;
+use aside::{Aside, Change, Stayed};
 use unlinked::Unlike;
 
 /// An authoring change to a world by a person or an agent; a [`Log`](super::Log) applies and
@@ -69,9 +73,19 @@ use unlinked::Unlike;
 ///
 /// - Creating a root with a `PrefabRoot`, or adding or setting one, spawns the prefab's entities.
 ///   Undo takes them out.
-/// - A remove or a set takes out the entities the instance had and the components its prefab gave
-///   the root. Undo puts them back as they were. In a development build, each instance takes its
-///   prefab file's changes made since.
+/// - A remove or a set takes out the entities the instance's prefab gave and the components it gave
+///   the root. Undo puts them back as they were.
+/// - The scene's own entities under those stay. Each goes under the entity that has its old
+///   parent's ID after the change, or else to the nearest above it, warning `ecs.prefab_left`. Undo
+///   gives each the parent it had.
+///
+/// In a development build, a file may change between an edit and its undo. The undo then also takes
+/// out what the prefab's file gave its instance since. What it puts back takes what the files of
+/// its prefabs and models hold now.
+///
+/// What code attached to a model's node stays as its root's [`ModelRoot`] changes or goes. It goes
+/// under the node of the same ID, or else under the root, warning `ecs.node_left`. Undo gives it
+/// the parent it had.
 ///
 /// Further refusals:
 ///
@@ -371,16 +385,24 @@ enum Undo {
     },
     /// Takes out what instance root `entity`'s prefab gave it, and puts back what `put` keeps.
     ///
-    /// - It takes out what its prefab gave it: components `given`, entities `spawned` under it
-    ///   with their subtrees, and its `PrefabRoot`. It keeps their slots and IDs like a delete.
+    /// - It takes out what its prefab gave it: components `given`, entities `spawned` under it, its
+    ///   `PrefabRoot`, and what the prefab's file gave it since ([`World::leaving_link`]). It keeps
+    ///   their slots and IDs like a delete.
     /// - It puts back what `put` keeps, which an add, set or remove of its `PrefabRoot` took out.
+    /// - It gives `stayed`, what no prefab gave under those, the parents they had.
     ///
     /// Undoing it restores its prefab's entities as they were.
     Relink {
         entity: EntityId,
         put: Linked,
+        /// The prefab whose instance has `given` and `spawned`, if any.
+        to: Option<Prefab>,
         given: Vec<ComponentId>,
+        /// The components the root had as its prefab gave it `given`. The prefab may give some of
+        /// them too, now or once its file changes.
+        own: Vec<ComponentId>,
         spawned: Vec<EntityId>,
+        stayed: Vec<Stayed>,
     },
     /// Gives instance root `entity` back the `PrefabRoot` an unlink took (a one-row column).
     ///
@@ -404,11 +426,16 @@ enum Undo {
         root: EntityId,
     },
     /// Undoes a [`ModelRoot`] change on `entity` while restoring its vacated [`ModelNode`]
-    /// subtrees `nodes` with their exact handles and IDs.
+    /// subtrees `nodes` with their exact handles and IDs. It gives `stayed`, what code attached to
+    /// those, the parents they had.
     Model {
         entity: EntityId,
         inner: Box<Undo>,
         nodes: Vec<Taken>,
+        stayed: Vec<Stayed>,
+        /// The model `nodes` are of.
+        #[cfg(feature = "dev")]
+        held: Option<Held>,
     },
     /// Refused (`ops.lost`), for this reason: a restart couldn't keep what it applied.
     #[cfg(feature = "dev")]
@@ -440,12 +467,14 @@ impl Undo {
 /// - The root's `PrefabRoot`, if any, as a one-row column.
 /// - The components its prefab gave it.
 /// - The entities its prefab gave under it, each top one's subtree in a delete's order.
-/// - The root's [`ModelNode`] subtrees, if `row` took its `ModelRoot`.
+/// - The root's [`ModelNode`] subtrees, if `row` took its `ModelRoot`, and the model they're of.
 struct Linked {
     link: Option<Box<dyn AnyColumn>>,
     row: Row,
     taken: Vec<Taken>,
     nodes: Vec<Taken>,
+    #[cfg(feature = "dev")]
+    held: Option<Held>,
     /// Its instance and those among the entities ([`World::kept_instances`]); each takes its
     /// prefab file's changes made while it was out.
     #[cfg(feature = "dev")]
@@ -479,6 +508,18 @@ struct Taken {
     parent: Option<Entity>,
     /// Its components, its `Parent` among them.
     row: Row,
+    /// The model it's the root of, which may change its file while it's out.
+    #[cfg(feature = "dev")]
+    held: Option<Held>,
+}
+
+/// The models' roots among `taken`, for [`World::refit_models`].
+#[cfg(feature = "dev")]
+fn held_in(taken: &[Taken]) -> Vec<(Entity, Held)> {
+    let held = taken
+        .iter()
+        .map(|taken| Some((taken.entity, taken.held.clone()?)));
+    held.flatten().collect()
 }
 
 impl World {
@@ -824,19 +865,33 @@ impl World {
             entity,
             inner,
             nodes,
+            stayed,
+            #[cfg(feature = "dev")]
+            held,
         } = undo
         {
             let root = self.living(*entity)?;
-            let replacing = self.model_subtree_ids(root);
-            self.can_restore_replacing(nodes, &replacing)?;
+            let leaving = self.leaving_nodes(root);
+            self.can_restore_replacing(nodes, &leaving.ids)?;
+            #[cfg(feature = "dev")]
+            let holds = self.held(self.model_of(root));
             // Apply the inner ModelRoot change without despawning/respawning nodes so a refusal
             // leaves the world and `nodes` untouched.
             self.revert_inner(inner, exact, false)?;
             // Vacate current ModelNode subtrees into `nodes` for redo (or for `let_go_taken` when
             // `roll_back` callers immediately `release` the inverse; `take_back` keeps them).
+            let aside = self.set_aside(root, &leaving, stayed, Change::Model);
             let replaced = self.vacate_model_nodes(root);
             let to_restore = mem::replace(nodes, replaced);
+            #[cfg(feature = "dev")]
+            let mut models = held_in(&to_restore);
             self.restore(to_restore);
+            *stayed = self.place_aside(root, aside, Change::Model);
+            #[cfg(feature = "dev")]
+            {
+                models.extend(mem::replace(held, holds).map(|held| (root, held)));
+                self.refit_models(models);
+            }
             return Ok(());
         }
         if exact
@@ -969,9 +1024,14 @@ impl World {
                 instances,
             } => {
                 let root = taken.last().expect("a delete takes its entity").entity;
+                #[cfg(feature = "dev")]
+                let models = held_in(&taken);
                 self.restore(taken);
                 #[cfg(feature = "dev")]
-                self.refit_kept(&instances);
+                {
+                    self.refit_models(models);
+                    self.refit_kept(&instances);
+                }
                 if created {
                     *undo = Undo::Uncreate(self.made(root));
                 }
@@ -1029,7 +1089,6 @@ impl World {
         (table.row_mut(column, at.row as usize, tick)).swap_row(at.row as usize, kept);
         self.note_component_write(id);
         if fit_models && Some(id) == self.component::<ModelRoot>() && now != *value {
-            self.despawn_nodes(handle);
             self.fit_nodes(handle, None);
         }
         *value = now;
@@ -1069,7 +1128,6 @@ impl World {
         let kept = self.copy_of(handle, component).expect("its field was read");
         self.swap_field(handle, id, &to.steps, &mut *before.cloned())?;
         if fit_models && Some(id) == self.component::<ModelRoot>() && now != *value {
-            self.despawn_nodes(handle);
             self.fit_nodes(handle, None);
         }
         let before = drops_opaque(value, &now).then(|| kept.cloned());
@@ -1201,6 +1259,9 @@ impl World {
             entity,
             inner: later_inner,
             nodes,
+            stayed,
+            #[cfg(feature = "dev")]
+            held,
         } = inner
         {
             self.let_go_of(world, *later_inner);
@@ -1208,7 +1269,10 @@ impl World {
             while let Undo::Exclusive { undo, .. } = target {
                 target = undo;
             }
-            if matches!(target, Undo::Model { .. }) {
+            if let Undo::Model { stayed: first, .. } = target {
+                let first_had: HashSet<EntityId> = first.iter().map(|had| had.entity).collect();
+                let later = stayed.into_iter();
+                first.extend(later.filter(|had| !first_had.contains(&had.entity)));
                 if world == self.serial {
                     self.let_go_taken(nodes);
                 }
@@ -1217,6 +1281,9 @@ impl World {
                     entity,
                     inner: Box::new(mem::replace(target, Undo::Uncreate(Vec::new()))),
                     nodes,
+                    stayed,
+                    #[cfg(feature = "dev")]
+                    held,
                 };
             }
         } else {
@@ -1494,7 +1561,7 @@ impl World {
                     return self.relink(handle, Some(column)).map_err(refused);
                 }
                 if fit_models && Some(id) == self.component::<ModelRoot>() {
-                    let nodes = self.vacate_model_nodes(handle);
+                    let (nodes, aside) = self.take_nodes(handle);
                     let at = self.location(handle).expect("alive");
                     self.give(handle, at, id, column);
                     self.fit_nodes(handle, None);
@@ -1505,6 +1572,9 @@ impl World {
                             component: component.clone(),
                         })),
                         nodes,
+                        stayed: self.place_aside(handle, aside, Change::Model),
+                        #[cfg(feature = "dev")]
+                        held: None,
                     }
                 } else {
                     self.give(handle, at, id, column);
@@ -1526,7 +1596,9 @@ impl World {
                     return self.relink(handle, None).map_err(refused);
                 }
                 if fit_models && Some(id) == self.component::<ModelRoot>() {
-                    let nodes = self.vacate_model_nodes(handle);
+                    #[cfg(feature = "dev")]
+                    let held = self.held(self.model_of(handle));
+                    let (nodes, aside) = self.take_nodes(handle);
                     let at = self.location(handle).expect("alive");
                     let column = self.take_out(handle, at, id);
                     Undo::Model {
@@ -1537,6 +1609,9 @@ impl World {
                             column,
                         }),
                         nodes,
+                        stayed: self.place_aside(handle, aside, Change::Model),
+                        #[cfg(feature = "dev")]
+                        held,
                     }
                 } else {
                     let column = self.take_out(handle, at, id);
@@ -1563,9 +1638,7 @@ impl World {
                     && self
                         .component::<ModelRoot>()
                         .is_some_and(|model_id| self.components.named(component) == Some(model_id));
-                let before_model: Option<Model> = is_model
-                    .then(|| self.get::<ModelRoot>(handle).map(|&ModelRoot(model)| model))
-                    .flatten();
+                let before_model = is_model.then(|| self.model_of(handle)).flatten();
                 let turned = self.turned_by(handle, component, path);
                 // Writes a link too. The relink below spawns its instance.
                 let old = self.write_field_inner(handle, component, path, value, true, false)?;
@@ -1600,14 +1673,16 @@ impl World {
                     angle,
                 };
                 if is_model {
-                    let after_model = self.get::<ModelRoot>(handle).map(|&ModelRoot(model)| model);
-                    if before_model != after_model {
-                        let nodes = self.vacate_model_nodes(handle);
+                    if before_model != self.model_of(handle) {
+                        let (nodes, aside) = self.take_nodes(handle);
                         self.fit_nodes(handle, None);
                         return Ok(Undo::Model {
                             entity: *entity,
                             inner: Box::new(undo),
                             nodes,
+                            stayed: self.place_aside(handle, aside, Change::Model),
+                            #[cfg(feature = "dev")]
+                            held: self.held(before_model),
                         });
                     }
                     return Ok(undo);
@@ -1915,9 +1990,10 @@ impl World {
     /// `link` is a one-row `PrefabRoot` column. It returns the inverse.
     ///
     /// - First, takes out its `PrefabRoot`, the components its prefab gave it except `Transform`,
-    ///   and the entities its prefab gave under it with their subtrees. It keeps slots and IDs
-    ///   like a delete.
+    ///   and the entities its prefab gave under it. It keeps slots and IDs like a delete.
     /// - Then gives it `link` and its prefab's instance ([`spawn_instance`](Self::spawn_instance)).
+    /// - What the prefab didn't give under its entities stays
+    ///   ([`place_aside`](Self::place_aside)).
     ///
     /// Fails, changing nothing, like the instances' templates. Also fails with `ecs.id_taken` for
     /// an ID of the new instance's entities that a living entity has (not one taken out).
@@ -1934,11 +2010,12 @@ impl World {
             }
             None => None,
         };
-        let tops = self.linked_tops(root, old.as_ref());
+        let given = (old.as_ref()).map_or_else(Vec::new, |old| old.components(self, 0));
+        let entities = old.iter().flat_map(|old| old.ids[1..].iter().copied());
+        let leaving = self.leaving(root, &entities.collect(), &given);
         if let Some(new) = &new {
-            let leaving = self.subtree_ids(&tops);
             let mut ids = new.ids[1..].iter();
-            let taken = ids.find(|&id| self.by_id.contains_key(id) && !leaving.contains(id));
+            let taken = ids.find(|&id| self.by_id.contains_key(id) && !leaving.ids.contains(id));
             if let Some(taken) = taken {
                 return Err(Error::new(
                     codes::ECS_ID_TAKEN,
@@ -1959,8 +2036,9 @@ impl World {
                 ));
             }
         }
-        let given = old.map_or_else(Vec::new, |old| old.components(self, 0));
-        let put = self.take_link(root, &given, &tops);
+        let aside = self.set_aside(root, &leaving, &[], Change::Prefab);
+        let put = self.take_link(root, &given, &leaving.tops);
+        let own = self.types_of(root);
         let (given, spawned) = match (link, new) {
             (Some(link), Some(new)) => {
                 let at = self.location(root).expect("alive");
@@ -1970,15 +2048,18 @@ impl World {
                     self.component::<PrefabRoot>().expect("linked"),
                     link,
                 );
-                self.spawn_instance(root, &new)
+                (self.spawn_instance(root, &new), new.ids[1..].to_vec())
             }
             _ => (Vec::new(), Vec::new()),
         };
         Ok(Undo::Relink {
             entity: id,
             put,
+            to: self.prefab_of(root),
             given,
+            own,
             spawned,
+            stayed: self.place_aside(root, aside, Change::Prefab),
         })
     }
 
@@ -1986,59 +2067,39 @@ impl World {
     ///
     /// A refusal changes neither the world nor `undo`. Refusals:
     ///
-    /// - `ecs.no_entity`: the root is gone since.
+    /// - `ecs.no_entity`: the root is gone since, or was made again.
     /// - `ecs.id_taken`: a living entity has an ID going back since (not those taken out).
     /// - `reflect.has_component`: the root has a component going back since.
     fn relink_back(&mut self, undo: &mut Undo) -> Result<()> {
+        let Undo::Relink { entity, .. } = &*undo else {
+            unreachable!("a relink's");
+        };
+        let root = self.living(*entity)?;
+        let (gives, leaving) = self.leaving_link(root, undo);
         let Undo::Relink {
             entity,
             put,
+            to,
             given,
+            own,
             spawned,
+            stayed,
         } = undo
         else {
             unreachable!("a relink's");
         };
-        let root = self.living(*entity)?;
-        let tops = spawned.iter().filter_map(|&id| self.entity(id));
-        let tops: Vec<Entity> = tops
-            .filter(|&top| self.parent(top).expect("alive") == Some(root))
-            .collect();
-        let mut leaving = self.subtree_ids(&tops);
-        let model = self.component::<ModelRoot>();
-        if model.is_some_and(|m| given.contains(&m)) {
-            leaving.extend(self.model_subtree_ids(root));
-        }
         let refused = |error: Error| {
             let message = format!("can't put entity {entity}'s prefab back: {error}");
             let about = About::default().entity(entity.get());
             crate::about_too(error.with_message(message), about)
         };
-        let mut back = put.taken.iter().map(|taken| taken.id);
-        if let Some(taken) = back.find(|id| self.by_id.contains_key(id) && !leaving.contains(id)) {
-            return Err(refused(Error::new(
-                codes::ECS_ID_TAKEN,
-                format!("entity {taken} is in the world again"),
-            )));
-        }
-        if !put.taken.is_empty() {
-            let root_depth = self.ancestor_depth(root.index);
-            let height = taken_subtree_height(&put.taken);
-            if root_depth.saturating_add(1).saturating_add(height) > MAX_HIERARCHY_DEPTH {
-                return Err(refused(Error::new(
-                    codes::ECS_PARENT_TOO_DEEP,
-                    format!(
-                        "restoring its prefab's entities would make the hierarchy deeper than \
-                         {MAX_HIERARCHY_DEPTH} levels"
-                    ),
-                )));
-            }
-        }
-        self.can_restore_replacing(&put.nodes, &leaving)
+        self.can_restore_replacing(&put.taken, &leaving.ids)
+            .map_err(refused)?;
+        self.can_restore_replacing(&put.nodes, &leaving.ids)
             .map_err(refused)?;
         let at = self.location(root).expect("alive");
         for &(component, _) in &put.row {
-            if self.tables[at.table as usize].has(component) && !given.contains(&component) {
+            if self.tables[at.table as usize].has(component) && !gives.contains(&component) {
                 let name = self.components.name(component);
                 return Err(refused(Error::new(
                     codes::REFLECT_HAS_COMPONENT,
@@ -2046,20 +2107,32 @@ impl World {
                 )));
             }
         }
-        let current = self.take_link(root, given, &tops);
-        // The root's own components and children. What goes back doesn't give them.
-        let at = self.location(root).expect("alive");
-        let own: Vec<ComponentId> = self.tables[at.table as usize].components().to_vec();
-        let own_children: HashSet<Entity> = self.children(root).expect("alive").collect();
+        let aside = self.set_aside(root, &leaving, stayed, Change::Prefab);
+        let current = self.take_link(root, &gives, &leaving.tops);
+        *own = self.types_of(root);
         let Linked {
             link,
             row,
             taken,
             nodes,
             #[cfg(feature = "dev")]
+            held,
+            #[cfg(feature = "dev")]
             instances,
         } = mem::replace(put, current);
+        let model = self.component::<ModelRoot>();
         let fits = row.iter().any(|&(component, _)| Some(component) == model);
+        let node = self.component::<ModelNode>();
+        let is_node = |taken: &&Taken| taken.row.iter().any(|&(of, _)| Some(of) == node);
+        let parts = taken.iter().filter(|taken| !is_node(taken));
+        *spawned = parts.map(|taken| taken.id).collect();
+        #[cfg(feature = "dev")]
+        let models = {
+            let mut models = held_in(&taken);
+            models.extend(held_in(&nodes));
+            models.extend(held.map(|held| (root, held)));
+            models
+        };
         for (component, column) in row {
             let at = self.location(root).expect("alive");
             self.give(root, at, component, column);
@@ -2079,33 +2152,30 @@ impl World {
         } else if fits {
             self.fit_nodes(root, None);
         }
+        *stayed = self.place_aside(root, aside, Change::Prefab);
+        *to = self.prefab_of(root);
         #[cfg(feature = "dev")]
-        self.refit_kept(&instances);
+        {
+            self.refit_models(models);
+            self.refit_kept(&instances);
+        }
         // What its prefab gives it now, which undoing takes out. That is what went back, plus its
         // prefab file's changes while out.
         let link_type = self.component::<PrefabRoot>();
-        let at = self.location(root).expect("alive");
-        let types = self.tables[at.table as usize].components().iter().copied();
-        let types =
-            types.filter(|&component| !own.contains(&component) && Some(component) != link_type);
-        *given = types.collect();
-        // Its model's nodes are left out, because they come and go with its `ModelRoot`.
-        let tops = self.children(root).expect("alive");
-        let tops = tops
-            .filter(|&top| !own_children.contains(&top) && self.get::<ModelNode>(top).is_none());
-        *spawned = tops.map(|top| self.id(top).expect("alive")).collect();
+        *given = self.types_of(root);
+        given.retain(|component| !own.contains(component) && Some(*component) != link_type);
         Ok(())
     }
 
-    /// `root`'s children that `instance`, its instance, if it has one, gives.
-    fn linked_tops(&self, root: Entity, instance: Option<&Instance>) -> Vec<Entity> {
-        let Some(instance) = instance else {
-            return Vec::new();
-        };
-        let given: HashSet<EntityId> = instance.ids[1..].iter().copied().collect();
-        let children = self.children(root).expect("alive");
-        let tops = children.filter(|&child| given.contains(&self.id(child).expect("alive")));
-        tops.collect()
+    fn prefab_of(&self, entity: Entity) -> Option<Prefab> {
+        self.get::<PrefabRoot>(entity)
+            .map(|&PrefabRoot(prefab)| prefab)
+    }
+
+    /// The component types live `entity` has.
+    fn types_of(&self, entity: Entity) -> Vec<ComponentId> {
+        let at = self.location(entity).expect("alive");
+        self.tables[at.table as usize].components().to_vec()
     }
 
     /// The IDs of the live `tops` and their descendants.
@@ -2132,6 +2202,8 @@ impl World {
             let leaving = self.subtree_ids(tops);
             instances.retain(|(id, _)| *id == root_id || leaving.contains(id));
         }
+        #[cfg(feature = "dev")]
+        let held = self.held(self.model_of(root));
         let take = |world: &mut World, component: ComponentId| {
             let at = world.location(root).expect("alive");
             let has = world.tables[at.table as usize].has(component);
@@ -2158,6 +2230,8 @@ impl World {
             link,
             row,
             taken,
+            #[cfg(feature = "dev")]
+            held: held.filter(|_| !nodes.is_empty()),
             nodes,
             #[cfg(feature = "dev")]
             instances,
@@ -2275,6 +2349,8 @@ impl World {
         let mut taken = Vec::new();
         self.take_apart(root, |world, entity, parent| {
             let id = world.id(entity).expect("alive");
+            #[cfg(feature = "dev")]
+            let held = world.held(world.model_of(entity));
             world.going(entity, None, parent);
             let row = world.vacate(entity.index);
             taken.push(Taken {
@@ -2282,6 +2358,8 @@ impl World {
                 id,
                 parent,
                 row,
+                #[cfg(feature = "dev")]
+                held,
             });
         });
         taken
@@ -2296,10 +2374,12 @@ impl World {
         taken
     }
 
-    /// The IDs of `root`'s direct [`ModelNode`] children and all of their descendants.
-    fn model_subtree_ids(&self, root: Entity) -> HashSet<EntityId> {
-        let nodes = self.model_node_children(root);
-        self.subtree_ids(&nodes)
+    /// Vacates `root`'s model's nodes for a change of its `ModelRoot`. What code attached to them
+    /// moves aside, for [`place_aside`](Self::place_aside) to place after the change.
+    fn take_nodes(&mut self, root: Entity) -> (Vec<Taken>, Vec<Aside>) {
+        let leaving = self.leaving_nodes(root);
+        let aside = self.set_aside(root, &leaving, &[], Change::Model);
+        (self.vacate_model_nodes(root), aside)
     }
 
     /// The root of what a create or duplicate made (`made`, root's ID first), if undo can take
@@ -2707,6 +2787,7 @@ impl World {
             id,
             parent,
             row,
+            ..
         } in taken
         {
             self.free_id(id);
@@ -2787,33 +2868,76 @@ impl World {
     /// Another author may have set what it takes away since. It is either:
     ///
     /// - a component an add's undo removes, or
-    /// - the entities a create's undo, a delete's redo or a prefab change's undo takes out, with
-    ///   their subtrees.
+    /// - the entities a create's undo or a delete's redo takes out, with their subtrees, or
+    /// - the entities a prefab change's undo takes out, and the root's components, or
+    /// - the parents that the undo of a prefab's or a model's change sets.
     ///
-    /// `None` for the rest, and for another world's inverse.
-    pub(super) fn reach<'a>(&self, inverse: &'a Inverse) -> Option<Reach<'a>> {
+    /// Nothing for the rest, and for another world's inverse.
+    pub(super) fn reach<'a>(&'a self, inverse: &'a Inverse) -> Vec<Reach<'a>> {
         if inverse.world != self.serial {
-            return None;
+            return Vec::new();
         }
-        let subtrees = |ids: &[EntityId]| {
-            let tops: Vec<Entity> = ids.iter().filter_map(|&id| self.entity(id)).collect();
-            let mut entities: Vec<EntityId> = self.subtree_ids(&tops).into_iter().collect();
+        let sorted = |ids: HashSet<EntityId>| {
+            let mut entities: Vec<EntityId> = ids.into_iter().collect();
             entities.sort_unstable();
             Reach::Entities(entities)
         };
-        match inverse.innermost() {
-            Undo::Apply(Operation::Remove { entity, component }) => {
-                Some(Reach::Component(*entity, component))
-            }
-            Undo::Apply(Operation::Delete { entity }) => Some(subtrees(&[*entity])),
-            Undo::Uncreate(made) => Some(Reach::Entities(made.clone())),
-            Undo::Relink { spawned, .. } => Some(subtrees(spawned)),
-            _ => None,
+        let mut reaches = Vec::new();
+        let mut undo = &inverse.undo;
+        loop {
+            undo = match undo {
+                Undo::Exclusive { undo, .. } => undo,
+                Undo::Model {
+                    entity,
+                    inner,
+                    nodes,
+                    stayed,
+                    ..
+                } => {
+                    if let Some(root) = self.entity(*entity) {
+                        let moves = self.moves(&self.leaving_nodes(root), nodes.iter(), stayed);
+                        reaches.push(Reach::Parents(moves));
+                    }
+                    inner
+                }
+                _ => break,
+            };
         }
+        match undo {
+            Undo::Apply(Operation::Remove { entity, component }) => {
+                reaches.push(Reach::Component(*entity, component));
+            }
+            Undo::Apply(Operation::Delete { entity }) => {
+                let top: Vec<Entity> = self.entity(*entity).into_iter().collect();
+                reaches.push(sorted(self.subtree_ids(&top)));
+            }
+            Undo::Uncreate(made) => reaches.push(Reach::Entities(made.clone())),
+            Undo::Relink {
+                entity,
+                put,
+                stayed,
+                ..
+            } => {
+                let Some(root) = self.entity(*entity) else {
+                    return reaches;
+                };
+                let (gives, leaving) = self.leaving_link(root, undo);
+                let back = put.taken.iter().chain(&put.nodes);
+                reaches.push(Reach::Parents(self.moves(&leaving, back, stayed)));
+                reaches.push(sorted(leaving.ids));
+                for component in gives {
+                    let name = self.components.name(component);
+                    reaches.push(Reach::Component(*entity, name));
+                }
+            }
+            _ => {}
+        }
+        reaches
     }
 }
 
-/// The field an operation sets. Adding a component sets the whole of it.
+/// The field an operation sets. Adding a component sets the whole of it, and so does what gives an
+/// instance's link or takes it.
 pub(super) fn field_of(operation: &Operation) -> Option<Field> {
     match operation {
         Operation::Set {
@@ -2845,6 +2969,16 @@ pub(super) fn field_of(operation: &Operation) -> Option<Field> {
                 path: String::new(),
             })
         }
+        Operation::Remove { entity, component } if *component == *"PrefabRoot" => Some(Field {
+            entity: *entity,
+            component: component.clone(),
+            path: String::new(),
+        }),
+        Operation::Unlink { entity } | Operation::Link { entity, .. } => Some(Field {
+            entity: *entity,
+            component: "PrefabRoot".into(),
+            path: String::new(),
+        }),
         _ => None,
     }
 }
@@ -3062,8 +3196,11 @@ impl Inverse {
                 Undo::Relink {
                     entity,
                     put,
+                    to,
                     given,
+                    own,
                     spawned,
+                    stayed,
                 } => Undo::Relink {
                     entity: *entity,
                     put: Linked {
@@ -3072,10 +3209,15 @@ impl Inverse {
                         taken: copied_taken(&put.taken),
                         nodes: copied_taken(&put.nodes),
                         #[cfg(feature = "dev")]
+                        held: put.held.clone(),
+                        #[cfg(feature = "dev")]
                         instances: put.instances.clone(),
                     },
+                    to: *to,
                     given: given.clone(),
+                    own: own.clone(),
                     spawned: spawned.clone(),
+                    stayed: stayed.clone(),
                 },
                 Undo::Link {
                     entity,
@@ -3094,10 +3236,16 @@ impl Inverse {
                     entity,
                     inner,
                     nodes,
+                    stayed,
+                    #[cfg(feature = "dev")]
+                    held,
                 } => Undo::Model {
                     entity: *entity,
                     inner: Box::new(copied(inner)),
                     nodes: copied_taken(nodes),
+                    stayed: stayed.clone(),
+                    #[cfg(feature = "dev")]
+                    held: held.clone(),
                 },
                 Undo::Exclusive { undo, excluded, to } => Undo::Exclusive {
                     undo: Box::new(copied(undo)),
@@ -3115,6 +3263,8 @@ impl Inverse {
         fn copied_taken(taken: &[Taken]) -> Vec<Taken> {
             let taken = taken.iter().map(|taken| Taken {
                 row: copied_row(&taken.row),
+                #[cfg(feature = "dev")]
+                held: taken.held.clone(),
                 ..*taken
             });
             taken.collect()
@@ -3278,7 +3428,9 @@ pub(super) fn inverse_bytes(inverse: &Inverse, world: &World) -> u64 {
             Undo::Relink {
                 put,
                 given,
+                own,
                 spawned,
+                stayed,
                 ..
             } => {
                 let link = put
@@ -3288,12 +3440,18 @@ pub(super) fn inverse_bytes(inverse: &Inverse, world: &World) -> u64 {
                 link.saturating_add(row_bytes(&put.row, world))
                     .saturating_add(taken_bytes(&put.taken, world))
                     .saturating_add(taken_bytes(&put.nodes, world))
-                    .saturating_add((given.len() as u64).saturating_mul(4))
+                    .saturating_add(((given.len() + own.len()) as u64).saturating_mul(4))
                     .saturating_add((spawned.len() as u64).saturating_mul(8))
+                    .saturating_add((stayed.len() as u64).saturating_mul(ID_PAIR_BYTES))
             }
-            Undo::Model { inner, nodes, .. } => {
-                undo_bytes(inner, world).saturating_add(taken_bytes(nodes, world))
-            }
+            Undo::Model {
+                inner,
+                nodes,
+                stayed,
+                ..
+            } => undo_bytes(inner, world)
+                .saturating_add(taken_bytes(nodes, world))
+                .saturating_add((stayed.len() as u64).saturating_mul(ID_PAIR_BYTES)),
             #[cfg(feature = "dev")]
             Undo::Lost(why) => why.len() as u64,
         }
@@ -3308,22 +3466,6 @@ pub(super) fn inverse_bytes(inverse: &Inverse, world: &World) -> u64 {
         .saturating_add(trues)
         .saturating_add(turned)
         .saturating_add(undo_bytes(&inverse.undo, world))
-}
-
-/// Maximum edge depth from any top in `taken` down to its deepest descendant in `taken`.
-fn taken_subtree_height(taken: &[Taken]) -> u32 {
-    let mut depths: HashMap<Entity, u32> = HashMap::with_capacity(taken.len());
-    let mut max_height = 0u32;
-    // `vacate_subtree` records children before parents, so reverse order visits parents first.
-    for item in taken.iter().rev() {
-        let depth = item
-            .parent
-            .and_then(|parent| depths.get(&parent).copied())
-            .map_or(0, |d| d.saturating_add(1));
-        depths.insert(item.entity, depth);
-        max_height = max_height.max(depth);
-    }
-    max_height
 }
 
 #[cfg(test)]
@@ -3363,10 +3505,11 @@ mod reach_tests {
         let mut inverse = world.apply(&mut delete).expect("deleted");
         world.undo(&mut inverse).expect("restored");
         for _ in 0..16 {
-            let Some(Reach::Entities(ids)) = world.reach(&inverse) else {
+            let reaches = world.reach(&inverse);
+            let [Reach::Entities(ids)] = &reaches[..] else {
                 panic!("expected entity reach for delete redo");
             };
-            assert_eq!(ids, expected);
+            assert_eq!(*ids, expected);
         }
     }
 }
@@ -3377,7 +3520,7 @@ mod model_undo_tests {
     use crate::ecs::id::{check_ids, vacated};
     use crate::ecs::log::Log;
     use crate::models::{Nodes, Part};
-    use crate::{Transform, WorldInternal};
+    use crate::{Model, Transform, WorldInternal};
 
     fn make_nodes(names: &[(&str, Option<usize>)]) -> Nodes {
         Nodes {
@@ -3460,14 +3603,11 @@ mod model_undo_tests {
             world.contains(direct_child),
             "direct non-node child stays alive"
         );
-        assert!(
-            !world.contains(nested_child),
-            "nested child vacated with m1 node"
-        );
         assert_eq!(vacated(&world), log.kept());
-        assert_eq!(vacated(&world), m1_with_nested.len());
+        assert_eq!(vacated(&world), m1_nodes.len());
         let m2_nodes = model_node_tree(&world, root);
-        assert_eq!(m2_nodes.len(), 2);
+        assert_eq!(m2_nodes.len(), 3);
+        assert!(m2_nodes.contains(&(nested_child, nested_id)));
         let hash_after_m2 = world.hash();
         check_ids(&world);
 
@@ -3477,7 +3617,7 @@ mod model_undo_tests {
         assert_eq!(model_node_tree(&world, root), m1_with_nested);
         assert_eq!(world.hash().content, hash_before.content);
         assert_eq!(vacated(&world), log.kept());
-        assert_eq!(vacated(&world), m2_nodes.len());
+        assert_eq!(vacated(&world), m2_nodes.len() - 1);
         check_ids(&world);
 
         // Redo restores exact M2 ModelNode handles.
@@ -3686,19 +3826,188 @@ mod model_undo_tests {
         check_ids(&world);
     }
 
+    /// An instance given another prefab keeps what code attached to its model's nodes: under the
+    /// node of the same ID, or else under its root.
+    #[test]
+    fn a_relink_keeps_what_code_attached_to_its_models_nodes() {
+        let (mut world, _, _) = setup_models();
+        let [a, b] = ["a", "b"].map(|name| {
+            let root = format!("\"0000000000000001\": (ModelRoot: (\"models/{name}.glb\"))");
+            let (path, text) = (
+                format!("{name}.prefab"),
+                format!("(entities: {{{root}}})\n"),
+            );
+            let assets = world.assets_mut();
+            assets.add_prefab((*path).into(), (*path).into(), Some(text.into()))
+        });
+        let root = a.spawn(&mut world, Transform::IDENTITY).expect("spawned");
+        let nodes = world.nodes_of(root);
+        let attached = [1, 2].map(|part: usize| {
+            let attached = world.spawn(Transform::IDENTITY);
+            let up = world.set_parent(attached, Some(nodes[part].1));
+            up.expect("code may");
+            attached
+        });
+        let ups = |world: &World| attached.map(|at| world.parent(at).expect("alive"));
+        let (before, had) = (world.hash().content, ups(&world));
+        let mut log = Log::default();
+        let relink = Operation::Set {
+            entity: world.id(root).expect("alive"),
+            component: "PrefabRoot".into(),
+            path: "0".into(),
+            value: Value::Prefab(b),
+        };
+        log.apply(&mut world, relink).expect("relinked");
+        for _ in 0..2 {
+            // Model `b` has two parts.
+            let head = world.nodes_of(root)[1].1;
+            assert_eq!(ups(&world), [Some(head), Some(root)]);
+            assert!(log.undo(&mut world).expect("undone"));
+            assert_eq!((world.hash().content, ups(&world)), (before, had));
+            assert!(log.redo(&mut world).expect("redone"));
+        }
+        assert_eq!(vacated(&world), log.kept());
+        check_ids(&world);
+    }
+
+    /// An edit of a `ModelRoot` keeps what code attached to the old model's nodes: under the node of
+    /// the same ID, or else under the root, warning `ecs.node_left`.
+    ///
+    /// Undo and redo give each the parent it had. They're refused where another author has moved
+    /// one since.
+    #[test]
+    fn an_edit_of_a_model_keeps_what_code_attached_to_its_nodes() {
+        let (mut world, m1, m2) = setup_models();
+        let root = m1.spawn(&mut world, Transform::IDENTITY);
+        let entity = world.id(root).expect("alive");
+        let nodes = world.nodes_of(root);
+        let attached = [1, 2].map(|part: usize| {
+            let attached = world.spawn(Transform::IDENTITY);
+            let up = world.set_parent(attached, Some(nodes[part].1));
+            up.expect("code may");
+            attached
+        });
+        let ups = |world: &World| attached.map(|at| world.parent(at).expect("alive"));
+        let had = ups(&world);
+        let logged = crate::test_support::logged();
+        let left = || {
+            let codes = logged.codes.try_iter();
+            codes.filter(|code| code == "ecs.node_left").count()
+        };
+        let set = |model| Operation::Set {
+            entity,
+            component: "ModelRoot".into(),
+            path: "0".into(),
+            value: Value::Model(model),
+        };
+        let remove = Operation::Remove {
+            entity,
+            component: "ModelRoot".into(),
+        };
+        let hash = |world: &World| world.hash().content;
+        let before = hash(&world);
+        let mut log = Log::default();
+        // Model `m2` has two parts. A gesture's undo gives back what each of its sets moved.
+        for (edits, warned) in [
+            (vec![set(m2)], 1),
+            (vec![remove], 2),
+            (vec![set(m2), set(m1)], 1),
+        ] {
+            for edit in edits.clone() {
+                log.amend(&mut world, edit).expect("applied");
+            }
+            log.seal();
+            assert_eq!(left(), warned, "{edits:?}");
+            let node = world.nodes_of(root).get(1).map(|&(_, node)| node);
+            assert_eq!(ups(&world), [node.or(Some(root)), Some(root)]);
+            let (after, moved) = (hash(&world), ups(&world));
+            for _ in 0..2 {
+                assert!(log.undo(&mut world).expect("undone"));
+                assert_eq!((hash(&world), ups(&world)), (before, had), "{edits:?}");
+                assert!(log.redo(&mut world).expect("redone"));
+                assert_eq!((hash(&world), ups(&world)), (after, moved), "{edits:?}");
+            }
+            assert_eq!(vacated(&world), log.kept());
+            assert!(log.undo(&mut world).expect("undone"));
+            assert_eq!(left(), 0, "each parent is exactly as it was: {edits:?}");
+        }
+
+        log.apply(&mut world, set(m2)).expect("applied");
+        let mut theirs = Log::default();
+        let away = Operation::Reparent {
+            entity: world.id(attached[0]).expect("alive"),
+            parent: None,
+        };
+        theirs.apply(&mut world, away).expect("moved");
+        let refused = log.undo(&mut world).expect_err("theirs to move");
+        assert_eq!(refused.code(), codes::OPS_OVERWRITES, "{refused}");
+        assert_eq!(world.parent(attached[0]).ok(), Some(None));
+        assert!(log.undo_forced(&mut world).expect("forced"));
+        assert_eq!((hash(&world), ups(&world)), (before, had));
+        check_ids(&world);
+    }
+
+    /// An undo saved for the next run says if a model's file has changed since its nodes were taken
+    /// out, because that run can't tell. It keeps no more of the old file than its nodes.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_saved_undo_says_that_its_nodes_miss_their_files_changes() {
+        let (mut world, m1, m2) = setup_models();
+        let clips = Arc::default();
+        let file = Nodes {
+            clips: Arc::clone(&clips),
+            ..make_nodes(&[("hull", None), ("turret", Some(0))])
+        };
+        world.assets_mut().set_nodes(m1, file);
+        let roots = [0; 2].map(|_| m1.spawn(&mut world, Transform::IDENTITY));
+        let [deleted, swapped] = roots.map(|root| world.id(root).expect("alive"));
+        let mut edits = [
+            Operation::Delete { entity: deleted },
+            Operation::Set {
+                entity: swapped,
+                component: "ModelRoot".into(),
+                path: "0".into(),
+                value: Value::Model(m2),
+            },
+        ];
+        let inverses = edits
+            .each_mut()
+            .map(|edit| world.apply(edit).expect("applied"));
+        let says = |world: &World| {
+            inverses.each_ref().map(|inverse| {
+                let saved = inverse.saved(&Saving {
+                    world,
+                    vacated: &HashMap::new(),
+                    encode: &|_| (String::new(), None),
+                });
+                let saved = serde_json::to_string(&saved).expect("text");
+                saved.contains("without its model's file's changes since")
+            })
+        };
+        assert_eq!(says(&world), [false; 2]);
+        world
+            .assets_mut()
+            .set_nodes(m1, make_nodes(&[("hull", None)]));
+        assert_eq!(says(&world), [true; 2]);
+        assert_eq!(
+            Arc::strong_count(&clips),
+            1,
+            "edits keep only what fits nodes"
+        );
+        for inverse in inverses {
+            world.release(inverse);
+        }
+    }
+
     #[test]
     fn model_undo_rejects_colliding_external_id_cleanly() {
         let (mut world, m1, m2) = setup_models();
         let root = m1.spawn(&mut world, Transform::IDENTITY);
         let root_id = world.id(root).expect("alive");
         let m1_nodes = model_node_tree(&world, root);
-        // Attach a nested non-node child under an M1 node, then swap M1 -> M2 so the nested
-        // child's ID is vacated, then spawn an external entity reusing that exact ID.
-        let nested = world.spawn(Transform::IDENTITY);
-        let nested_id = world.id(nested).expect("alive");
-        world
-            .set_parent(nested, Some(m1_nodes[0].0))
-            .expect("nested");
+        // Swap M1 -> M2 so M1's third node's ID is vacated, then spawn an external entity reusing
+        // that exact ID.
+        let wing_id = m1_nodes[2].1;
 
         let mut set_m2 = Operation::Set {
             entity: root_id,
@@ -3709,9 +4018,9 @@ mod model_undo_tests {
         let mut inv = world.apply(&mut set_m2).expect("swap to m2");
         let m2_nodes = model_node_tree(&world, root);
 
-        // External entity takes the vacated nested child's ID.
+        // External entity takes the vacated node's ID.
         let mut create = Operation::Create {
-            entity: Some(nested_id),
+            entity: Some(wing_id),
             parent: None,
             components: vec![],
         };

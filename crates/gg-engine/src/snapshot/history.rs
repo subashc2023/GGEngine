@@ -503,6 +503,15 @@ mod tests {
         }
         world.remove::<Name>(lamps[3]).expect("alive");
         world.despawn(bulbs[1]).expect("alive");
+        // One loses its prefab, and what the scene has under its bulb stays.
+        let shade = world.spawn(named("shade"));
+        let bulb = world.get::<PointsAt>(lamps[1]).expect("one").target;
+        world.set_parent(shade, Some(bulb)).expect("under it");
+        // And what code attached to the nodes of one that takes another model.
+        for (_, node) in world.nodes_of(root) {
+            let held = world.spawn(named("held"));
+            world.set_parent(held, Some(node)).expect("under it");
+        }
         let draw = MeshDraw::from_parts(0, 0, true, false, &[7]).expect("a draw");
         let drawn = world.spawn((Transform::IDENTITY, draw));
         stack.attach(&mut cx).expect("attached");
@@ -651,10 +660,12 @@ mod tests {
             draw,
         ));
         let undrawn = world.spawn((Transform::IDENTITY, draw));
+        let plain = world.spawn(Transform::IDENTITY);
         let roots = [0; 2].map(|_| model.spawn(world, Transform::IDENTITY));
         let lamps = [0; 2].map(|_| prefab.spawn(world, Transform::IDENTITY).expect("spawned"));
         let id = |entity| world.id(entity).expect("alive");
         let (id, undrawn, roots, lamps) = (id(entity), id(undrawn), roots.map(id), lamps.map(id));
+        let plain = world.id(plain).expect("alive");
         let drawn = |cx: &Context| cx.world().query::<(&ModelNode, &MeshDraw)>().count();
         let nodes = drawn(&cx);
         assert_ne!(nodes, 0);
@@ -665,6 +676,12 @@ mod tests {
             path: "value".into(),
             value: Value::Int(7),
         };
+        let link = apply(Operation::Add {
+            entity: plain,
+            component: "PrefabRoot".into(),
+            value: PrefabRoot(prefab).to_value(),
+        });
+        stack.edit(&mut cx, link).expect("linked");
         stack.edit(&mut cx, set_x("a", id, 1.0)).expect("first");
         let mut mixed = set_x("a", id, 2.0);
         if let Edit::Apply { operations, .. } = &mut mixed {
@@ -704,7 +721,9 @@ mod tests {
         let (mut cx, prefab) = run(2, &["first", "tri"], "saved");
         cx.world_mut().register::<After>().expect("Data");
         stack.restore(&mut cx, &saved, true).expect("restored");
-        cx.reload_prefab(prefab, &path, lamp("saved again"), false);
+        let more = r#""00000000000000c3": (Parent: ("00000000000000a1"))})"#;
+        let more = lamp("saved again").replace("})", more);
+        cx.reload_prefab(prefab, &path, more, false);
         // What this run lacks doesn't keep the next restart from saving it.
         snapshot(&cx);
         let step = |stack: &mut Stack, cx: &mut Context| match stack.edit(cx, undo("a")) {
@@ -752,6 +771,14 @@ mod tests {
         assert_eq!(x(&cx, id), 2.0);
         assert_eq!(step(&mut stack, &mut cx).expect("the first"), "");
         assert_eq!(x(&cx, id), 0.0);
+        // The link's takes out what the prefab's file gave its instance since, in this run too.
+        let under = |cx: &Context| {
+            let plain = cx.world().entity(plain).expect("alive");
+            cx.world().children(plain).expect("alive").count()
+        };
+        assert_eq!(under(&cx), 2);
+        assert_eq!(step(&mut stack, &mut cx).expect("the link"), "");
+        assert_eq!(under(&cx), 0);
         let refused = Snapshot::sent(saved.file, "peer".into(), "Tested")
             .err()
             .expect("local history");

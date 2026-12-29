@@ -13,10 +13,11 @@ use gg_core::{Error, base64};
 use serde::{Deserialize, Serialize};
 
 use super::angle::Angle;
+use super::aside::Stayed;
 use super::unlinked::{How, Unlike};
 use super::{
-    Entity, EntityId, Excluded, Expanding, Inverse, Linked, Operation, Parent, Prefab, PrefabRoot,
-    Row, Taken, Template, Undo, World, holds_opaque,
+    Entity, EntityId, Excluded, Expanding, Held, Inverse, Linked, Operation, Parent, Prefab,
+    PrefabRoot, Row, Taken, Template, Undo, World, holds_opaque,
 };
 use crate::codes;
 use crate::ecs::table::{AnyColumn, ComponentId};
@@ -131,17 +132,48 @@ enum Action {
         entity: u64,
         taken: SavedTaken,
         nodes: usize,
+        /// `entity`'s link to [`Undo::Relink`]'s `to`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Box<Action>>,
         given: Vec<String>,
+        own: Vec<String>,
         spawned: Vec<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stayed: Vec<SavedStayed>,
     },
     /// `nodes`' last row, past its IDs, is the root's `ModelRoot`, which gives nodes their draws.
     Model {
         entity: u64,
         inner: Box<Action>,
         nodes: SavedTaken,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stayed: Vec<SavedStayed>,
     },
     /// What the refusal of an undo or redo says.
     Lost(String),
+}
+
+/// A [`Stayed`]'s entity and parent.
+type SavedStayed = (u64, Option<u64>);
+
+fn saved_stayed(stayed: &[Stayed]) -> Vec<SavedStayed> {
+    let stayed = stayed.iter();
+    let stayed = stayed.map(|had| (had.entity.get(), had.parent.map(EntityId::get)));
+    stayed.collect()
+}
+
+/// `None` for an entity of ID 0.
+fn restored_stayed(stayed: Vec<SavedStayed>) -> Option<Vec<Stayed>> {
+    let id = EntityId::new;
+    let stayed = stayed.into_iter().map(|(entity, parent)| {
+        let entity = id(entity)?;
+        let parent = match parent {
+            Some(parent) => Some(id(parent)?),
+            None => None,
+        };
+        Some(Stayed { entity, parent })
+    });
+    stayed.collect()
 }
 
 /// A [`How`], its component by name and its prefab as a link of the entity to it.
@@ -358,10 +390,14 @@ impl Undo {
                         row,
                         taken,
                         nodes,
+                        held,
                         instances,
                     },
+                to,
                 given,
+                own,
                 spawned,
+                stayed,
             } => {
                 let mut root: Vec<_> = out(row).collect();
                 if let Some(link) = link {
@@ -377,18 +413,28 @@ impl Undo {
                     parent: None,
                     row: root,
                 };
-                let names = given.iter().filter_map(|&id| world.components.name_of(id));
+                let names = |ids: &[ComponentId]| {
+                    let names = ids.iter().filter_map(|&id| world.components.name_of(id));
+                    names.map(str::to_owned).collect()
+                };
+                let taken = taken.iter().chain(nodes);
+                let mut taken = SavedTaken::new(world, taken, instances, Some(root))?;
+                taken.held(world, *entity, held.as_ref());
+                // Without it, the undo takes out what the edit gave, and no more.
+                let to = to.and_then(|prefab| {
+                    let entity = *entity;
+                    let link = saving.operation(&Operation::Link { entity, prefab });
+                    link.ok().map(Box::new)
+                });
                 Action::Relink {
                     entity: entity.get(),
-                    taken: SavedTaken::new(
-                        world,
-                        taken.iter().chain(nodes),
-                        instances,
-                        Some(root),
-                    )?,
+                    taken,
                     nodes: nodes.len(),
-                    given: names.map(str::to_owned).collect(),
+                    to,
+                    given: names(given),
+                    own: names(own),
                     spawned: spawned.iter().map(|id| id.get()).collect(),
+                    stayed: saved_stayed(stayed),
                 }
             }
             Self::Link {
@@ -428,6 +474,8 @@ impl Undo {
                 entity,
                 inner,
                 nodes,
+                stayed,
+                held,
             } => {
                 let model = inner.model().map(|model| vec![ModelRoot(model)]);
                 let id = world.component::<ModelRoot>();
@@ -442,10 +490,13 @@ impl Undo {
                     parent: None,
                     row: row.collect(),
                 };
+                let mut nodes = SavedTaken::new(world, nodes, &[], Some(root))?;
+                nodes.held(world, *entity, held.as_ref());
                 Action::Model {
                     entity: entity.get(),
                     inner: Box::new(inner.saved(saving)?),
-                    nodes: SavedTaken::new(world, nodes, &[], Some(root))?,
+                    nodes,
+                    stayed: saved_stayed(stayed),
                 }
             }
             Self::Exclusive { .. } => unreachable!("the outermost, which `saved` takes apart"),
@@ -510,7 +561,8 @@ impl SavedTaken {
             row: out(&taken.row).collect(),
         });
         let rows: Vec<Out<'_>> = rows.chain(root).collect();
-        // The next run has the prefabs' texts, but not what they said as these were taken.
+        // The next run has the prefabs' and models' files, but not what they held as these were
+        // taken.
         let mut now = Expanding::default();
         let mut changed = Vec::new();
         let links = match instances {
@@ -527,12 +579,26 @@ impl SavedTaken {
                 ));
             }
         }
-        Ok(Self {
-            ids: taken.map(|taken| taken.id.get()).collect(),
+        let mut saved = Self {
+            ids: taken.clone().map(|taken| taken.id.get()).collect(),
             rows: SavedRows::new(world, &rows)?,
             instances: instances.iter().map(|(id, _)| id.get()).collect(),
             changed,
-        })
+        };
+        for taken in taken {
+            saved.held(world, taken.id, taken.held.as_ref());
+        }
+        Ok(saved)
+    }
+
+    /// Says so if the file of the model that `root` had nodes of, `held`, has changed since.
+    fn held(&mut self, world: &World, root: EntityId, held: Option<&Held>) {
+        if held.is_some_and(|held| world.has_changed(held)) {
+            self.changed.push(format!(
+                "entity {root} has its nodes as they were taken, without its model's file's \
+                 changes since"
+            ));
+        }
     }
 
     /// `None` if it doesn't hold together. Fails with why the rows don't load.
@@ -565,6 +631,7 @@ impl SavedTaken {
                     entity: kept.then_some(entity)?,
                     id,
                     parent,
+                    held: world.held(model_of(world, &row)),
                     row,
                 })
             });
@@ -599,6 +666,12 @@ fn prefab_of<'a>(
     let link = world.component::<PrefabRoot>()?;
     let (_, column) = row.find(|&(component, _)| component == link)?;
     Some(column.vec::<PrefabRoot>()[0].0)
+}
+
+fn model_of(world: &World, row: &Row) -> Option<Model> {
+    let root = world.component::<ModelRoot>()?;
+    let (_, column) = row.iter().find(|&&(component, _)| component == root)?;
+    Some(column.vec::<ModelRoot>()[0].0)
 }
 
 /// A row restored: its entity, that entity's parent, and its components.
@@ -953,8 +1026,11 @@ impl Action {
                 entity,
                 taken,
                 nodes,
+                to,
                 given,
+                own,
                 spawned,
+                stayed,
             } => match taken.restore(with, changed)? {
                 Ok(Given {
                     mut taken,
@@ -965,18 +1041,31 @@ impl Action {
                     let mut row = root?;
                     let link = world.component::<PrefabRoot>();
                     let link = row.iter().position(|&(id, _)| Some(id) == link);
-                    let given = given.iter().filter_map(|name| world.components.named(name));
+                    let types = |names: Vec<String>| {
+                        let types = names.iter().map(|name| world.components.named(name));
+                        types.flatten().collect()
+                    };
+                    let to = match to.map(|to| to.restore(with, changed)) {
+                        Some(Some(Undo::Apply(Operation::Link { prefab, .. }))) => Some(prefab),
+                        _ => None,
+                    };
                     Undo::Relink {
                         entity: id(entity)?,
                         put: Linked {
                             link: link.map(|at| row.remove(at).1),
+                            held: world
+                                .held(model_of(world, &row))
+                                .filter(|_| !nodes.is_empty()),
                             row,
                             taken,
                             nodes,
                             instances,
                         },
-                        given: given.collect(),
+                        to,
+                        given: types(given),
+                        own: types(own),
                         spawned: ids(spawned)?,
+                        stayed: restored_stayed(stayed)?,
                     }
                 }
                 Err(why) => return lost(why),
@@ -985,13 +1074,16 @@ impl Action {
                 entity,
                 inner,
                 nodes,
+                stayed,
             } => match nodes.restore(with, changed)? {
                 Ok(Given { taken: nodes, .. }) => match inner.restore(with, changed)? {
                     lost @ Undo::Lost(_) => lost,
                     inner => Undo::Model {
                         entity: id(entity)?,
+                        held: world.held(inner.model()),
                         inner: Box::new(inner),
                         nodes,
+                        stayed: restored_stayed(stayed)?,
                     },
                 },
                 Err(why) => return lost(why),

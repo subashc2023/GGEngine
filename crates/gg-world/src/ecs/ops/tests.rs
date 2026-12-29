@@ -8,7 +8,7 @@ use crate::ecs::hierarchy::tests::check_links;
 use crate::ecs::id::check_ids;
 use crate::ecs::scene::tests::unchanged;
 use crate::reflect::fixtures::{Everything, Handle, everything, same_snapshots, snapshot};
-use crate::{Reflect, Transform};
+use crate::{Name, Reflect, Transform};
 use gg_renderer::Sprite;
 
 /// A component opaque as a whole, like [`MeshDraw`](gg_renderer::MeshDraw).
@@ -1556,4 +1556,246 @@ fn a_duplicate_copies_an_instances_entity_moved_above_its_root() {
         check_ids(&world);
         check_links(&world);
     }
+}
+
+/// Adds the prefab `name` of entities with these local IDs, their parents' and components, the
+/// first the root.
+fn prefab(world: &mut World, name: &str, parts: &[(u32, Option<u32>, &str)]) -> Prefab {
+    let text = parts_text(parts);
+    let assets = world.assets_mut();
+    assets.add_prefab(name.into(), name.into(), Some(text))
+}
+
+fn parts_text(parts: &[(u32, Option<u32>, &str)]) -> Arc<str> {
+    let parts = parts.iter().map(|(n, up, row)| {
+        let up = up.map_or(String::new(), |up| format!("Parent: (\"{up:016x}\"), "));
+        format!("\"{n:016x}\": ({up}{row}),\n")
+    });
+    let parts: String = parts.collect();
+    format!("(entities: {{\n{parts}}})\n").into()
+}
+
+/// A world that holds prefabs' instances, with prefabs `lamp` and `post`.
+fn prefabs() -> (World, [Prefab; 2]) {
+    let mut world = World::seeded(32);
+    world.register::<Transform>().expect("registered");
+    world.register::<Name>().expect("registered");
+    world.register::<PrefabRoot>().expect("registered");
+    let named = "Name: (\"part\")";
+    let lamp = prefab(&mut world, "lamp", &[(1, None, named), (2, Some(1), "")]);
+    let post = prefab(&mut world, "post", &[(1, None, ""), (3, Some(1), named)]);
+    (world, [lamp, post])
+}
+
+/// The operation that gives `entity` a `PrefabRoot`, or sets the one it has.
+fn to_prefab(world: &World, entity: Entity, prefab: Prefab) -> Operation {
+    let id = world.id(entity).expect("alive");
+    let component = "PrefabRoot".into();
+    match world.get::<PrefabRoot>(entity) {
+        None => Operation::Add {
+            entity: id,
+            component,
+            value: PrefabRoot(prefab).to_value(),
+        },
+        Some(_) => Operation::Set {
+            entity: id,
+            component,
+            path: "0".into(),
+            value: Value::Prefab(prefab),
+        },
+    }
+}
+
+/// Creates an entity of the scene's own under `parent`, as an edit of `log`.
+#[cfg(feature = "dev")]
+fn create_under(world: &mut World, log: &mut Log, id: u64, parent: Entity) -> Entity {
+    let id = EntityId::new(id).expect("not zero");
+    let create = Operation::Create {
+        entity: Some(id),
+        parent: world.id(parent),
+        components: Vec::new(),
+    };
+    log.apply(world, create).expect("made");
+    world.entity(id).expect("made")
+}
+
+/// A link or a change of prefab isn't undone over another author's unlink or link of the instance.
+///
+/// Forced, it takes out only what it gave. The scene's own entities stay, though the other author
+/// saved them as a prefab, and each goes back under the parent it had.
+#[cfg(feature = "dev")]
+#[test]
+fn a_link_undone_over_another_authors_takes_out_only_what_it_gave() {
+    for swaps in [false, true] {
+        let (mut world, [lamp, post]) = prefabs();
+        let root = match swaps {
+            true => lamp.spawn(&mut world, Transform::IDENTITY).expect("made"),
+            false => world.spawn(Transform::IDENTITY),
+        };
+        let root_id = world.id(root).expect("alive");
+        let top = world.children(root).expect("alive").next();
+        let (mut mine, mut theirs) = (Log::default(), Log::default());
+        let hat = create_under(&mut world, &mut theirs, 0x777, top.unwrap_or(root));
+        let change = to_prefab(&world, root, post);
+        mine.apply(&mut world, change).expect("linked");
+        let refuses = |world: &mut World, log: &mut Log| {
+            let before = world.dump();
+            let error = log.undo(world).expect_err("theirs since");
+            assert_eq!(error.code(), codes::OPS_OVERWRITES, "{error}");
+            assert_eq!(world.dump(), before);
+        };
+
+        let unlink = Operation::Unlink { entity: root_id };
+        theirs.apply(&mut world, unlink).expect("unlinked");
+        refuses(&mut world, &mut mine);
+        let kid = create_under(&mut world, &mut theirs, 0x888, root);
+        let text = world.save_prefab(root).expect("saved");
+        let assets = world.assets_mut();
+        let saved = assets.add_prefab("saved".into(), "saved".into(), Some(text.into()));
+        let link = Operation::Link {
+            entity: root_id,
+            prefab: saved,
+        };
+        theirs.apply(&mut world, link).expect("linked");
+        refuses(&mut world, &mut mine);
+
+        let after = world.dump();
+        assert!(mine.undo_forced(&mut world).expect("forced"));
+        let link = world.get::<PrefabRoot>(root);
+        assert_eq!(link.copied(), swaps.then_some(PrefabRoot(lamp)));
+        assert_eq!(world.parent(hat).ok(), Some(Some(top.unwrap_or(root))));
+        assert_eq!(world.parent(kid).ok(), Some(Some(root)));
+        refuses(&mut world, &mut theirs);
+        assert!(mine.redo(&mut world).expect("redone"));
+        assert_eq!(world.dump(), after);
+        check_ids(&world);
+        check_links(&world);
+    }
+}
+
+/// A change of prefab isn't undone where another author made its root again. The entities to put
+/// back were under the root that went.
+#[test]
+fn a_change_of_prefab_undone_on_a_root_made_again_is_refused() {
+    let (mut world, [lamp, post]) = prefabs();
+    let root = lamp.spawn(&mut world, Transform::IDENTITY).expect("made");
+    let entity = world.id(root).expect("alive");
+    let (mut mine, mut theirs) = (Log::default(), Log::default());
+    let change = to_prefab(&world, root, post);
+    mine.apply(&mut world, change).expect("changed");
+    let again = [
+        Operation::Delete { entity },
+        Operation::Create {
+            entity: Some(entity),
+            parent: None,
+            components: vec![("PrefabRoot".into(), PrefabRoot(post).to_value())],
+        },
+    ];
+    for edit in again {
+        theirs.apply(&mut world, edit).expect("applied");
+    }
+    let before = world.dump();
+    let error = mine.undo(&mut world).expect_err("another root");
+    assert_eq!(error.code(), codes::ECS_NO_ENTITY, "{error}");
+    assert_eq!(world.dump(), before);
+    check_ids(&world);
+    check_links(&world);
+}
+
+/// Has `prefab`'s file hold `text`, and its instances take it.
+#[cfg(feature = "dev")]
+fn refile(world: &mut World, prefab: Prefab, text: Arc<str>) {
+    let refits = world.refits(prefab, &text).expect("loads");
+    world.refit_prefab(refits);
+    world.assets_mut().set_prefab_text(prefab, text);
+}
+
+/// Undoing a link leaves a component that code or another author gave the root, though the prefab's
+/// file gives one of its type since. It's refused where another author has set one the link gave.
+#[cfg(feature = "dev")]
+#[test]
+fn a_link_undone_leaves_the_components_others_gave_its_root() {
+    let own = || Name("own".to_owned());
+    for by_code in [true, false] {
+        let (mut world, [_, post]) = prefabs();
+        let root = world.spawn(Transform::IDENTITY);
+        let entity = world.id(root).expect("alive");
+        let (mut mine, mut theirs) = (Log::default(), Log::default());
+        let link = to_prefab(&world, root, post);
+        mine.apply(&mut world, link).expect("linked");
+        let add = Operation::Add {
+            entity,
+            component: "Name".into(),
+            value: own().to_value(),
+        };
+        match by_code {
+            true => world.insert(root, own()).expect("alive"),
+            false => theirs.apply(&mut world, add).expect("named"),
+        }
+        let named = parts_text(&[(1, None, "Name: (\"file\")"), (3, Some(1), "")]);
+        refile(&mut world, post, named);
+        assert!(mine.undo(&mut world).expect("undone"));
+        assert_eq!(world.get::<PrefabRoot>(root), None);
+        assert_eq!(world.get::<Name>(root), Some(&own()));
+        assert_eq!(theirs.undo(&mut world).expect("undone"), !by_code);
+    }
+
+    // A component the link gave, which another author has set since.
+    let (mut world, [lamp, _]) = prefabs();
+    let root = world.spawn(Transform::IDENTITY);
+    let entity = world.id(root).expect("alive");
+    let (mut mine, mut theirs) = (Log::default(), Log::default());
+    let link = to_prefab(&world, root, lamp);
+    mine.apply(&mut world, link).expect("linked");
+    let set = Operation::Set {
+        entity,
+        component: "Name".into(),
+        path: "0".into(),
+        value: Value::String("theirs".into()),
+    };
+    theirs.apply(&mut world, set).expect("set");
+    let error = mine.undo(&mut world).expect_err("theirs since");
+    assert_eq!(error.code(), codes::OPS_OVERWRITES, "{error}");
+    assert!(theirs.undo(&mut world).expect("undone"));
+    assert!(mine.undo(&mut world).expect("undone"));
+}
+
+/// Undoing a change of prefab keeps an entity that stayed in the change, though the new prefab's
+/// file has taken it in since.
+#[cfg(feature = "dev")]
+#[test]
+fn a_change_of_prefab_undone_keeps_what_the_prefabs_file_took_in() {
+    let (mut world, [lamp, post]) = prefabs();
+    let root = lamp.spawn(&mut world, Transform::IDENTITY).expect("made");
+    let entity = world.id(root).expect("alive");
+    let head = world.children(root).expect("alive").next().expect("one");
+    let mut mine = Log::default();
+    let hat = create_under(&mut world, &mut mine, 0x777, head);
+    let before = world.dump();
+    let change = to_prefab(&world, root, post);
+    let unlink = Operation::Unlink { entity };
+    for edit in [change, unlink] {
+        mine.apply(&mut world, edit).expect("applied");
+    }
+    let text = world.save_prefab(root).expect("saved");
+    refile(&mut world, post, text.into());
+    let link = Operation::Link {
+        entity,
+        prefab: post,
+    };
+    mine.apply(&mut world, link).expect("linked");
+    let after = world.dump();
+    for _ in 0..2 {
+        for _ in 0..3 {
+            assert!(mine.undo(&mut world).expect("undone"));
+        }
+        assert_eq!(world.dump(), before);
+        assert_eq!(world.parent(hat).ok(), Some(Some(head)));
+        for _ in 0..3 {
+            assert!(mine.redo(&mut world).expect("redone"));
+        }
+        assert_eq!(world.dump(), after);
+    }
+    check_ids(&world);
+    check_links(&world);
 }
