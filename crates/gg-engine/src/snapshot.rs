@@ -1694,7 +1694,8 @@ impl Snapshot {
                 }
             }
         };
-        let restored = loaded.as_ref().ok().map(|_| world.hash());
+        let restored = loaded.as_ref().ok();
+        let restored = restored.map(|changes| world.hash_as_saved(changes));
         #[cfg(feature = "dev")]
         world.share_assets(&own);
         let changes = loaded.map_err(|error| {
@@ -3557,6 +3558,41 @@ mod tests {
     #[derive(Clone, Copy, Debug, PartialEq, crate::Component)]
     struct OuterHolder {
         detail: Option<InnerDetail>,
+    }
+
+    /// A type that's gone, as with its script's file, and that nothing held is restored without a
+    /// word, with every entity in its order. A value changed beside it still warns `snapshot.hash`.
+    #[test]
+    fn a_type_gone_since_that_nothing_held_restores_unwarned() {
+        let mut saved = World::seeded(1);
+        let held = saved.spawn((
+            Mood::Calm,
+            UnusedA {
+                first: 1,
+                second: 2,
+            },
+        ));
+        saved.spawn(Transform::IDENTITY);
+        saved.spawn(Mood::Angry);
+        saved.despawn(held).expect("alive");
+        let text = written(&saved);
+        let restored = |text: &str| {
+            let logged = crate::testing::logged();
+            let mut world = World::seeded(2);
+            world.register::<Transform>().expect("described");
+            world.register::<Mood>().expect("described");
+            let snapshot = Snapshot::parse(text.to_owned(), "gone".to_owned(), "Tested");
+            let restored = snapshot.expect("read").restore(&mut world, &[]);
+            restored.expect("restored");
+            let order = |world: &World| world.query::<crate::Entity>().collect::<Vec<_>>();
+            assert_eq!(order(&world), order(&saved));
+            let codes = logged.codes.try_iter();
+            codes.filter(|code| !code.is_empty()).collect::<Vec<_>>()
+        };
+        assert!(restored(&text).is_empty());
+        let calm = text.replace("Variant(\"Angry\"", "Variant(\"Calm\"");
+        assert_ne!(calm, text);
+        assert_eq!(restored(&calm), ["snapshot.hash"]);
     }
 
     /// Snapshots record shapes only for types reachable from present entities or saved resources

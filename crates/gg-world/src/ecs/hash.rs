@@ -14,6 +14,7 @@
 use std::fmt;
 use std::sync::PoisonError;
 
+use super::file::Changes;
 use super::hashed::{BLOCK as ROWS, HELD, NAMED, Stale};
 use super::id::mix64;
 use super::table::{AnyColumn, ComponentId};
@@ -361,6 +362,11 @@ pub(super) fn block_seed(block: usize) -> u64 {
 /// every build and world, at any type registration order.
 pub(super) fn type_key(name: &str) -> u64 {
     absorb_bytes(TYPE, name.as_bytes())
+}
+
+/// The key of a table of the types `names`, registered or not, like [`World::hash`] takes it.
+pub(super) fn names_key(names: &[&str]) -> u64 {
+    (names.iter()).fold(0, |types, name| types.wrapping_add(type_key(name)))
 }
 
 /// The digest of a cell's kept scene text; platform-independent. The hash reads the digest in the
@@ -823,13 +829,43 @@ impl World {
     /// what [`hash`](Self::hash) gives. Doesn't allocate.
     #[doc(hidden)]
     pub fn hash_afresh(&self, seen: Option<&Seen>) -> WorldHash {
+        self.hash_with(seen, &[])
+    }
+
+    /// The hash this world, just loaded, was saved with, where `changes` is what its load changed
+    /// and is empty.
+    ///
+    /// It's what [`hash`](Self::hash) gives with the empty tables that the load left out in place.
+    #[doc(hidden)]
+    pub fn hash_as_saved(&self, changes: &Changes) -> WorldHash {
+        match &changes.emptied[..] {
+            [] => self.hash(),
+            emptied => self.hash_with(None, emptied),
+        }
+    }
+
+    /// [`hash_afresh`](Self::hash_afresh), with an empty table of each types' key in `emptied` at
+    /// its place among the tables.
+    fn hash_with(&self, seen: Option<&Seen>, emptied: &[(usize, u64)]) -> WorldHash {
         let _zone = gg_core::zone!();
         let hidden = seen.map_or(&[][..], |seen| &seen.hidden[..]);
         let shown = |entity: &&Entity| !self::hidden(hidden, **entity);
         let id = |entity| self.id(entity).map_or(0, EntityId::get);
         let mut content = 0u64;
-        let mut layout = absorb(LAYOUT, self.tables.len() as u64);
+        let mut places = 0..self.tables.len() + emptied.len();
+        let mut layout = absorb(LAYOUT, places.len() as u64);
+        let mut emptied = emptied.iter().peekable();
+        // The next table's place, once the empty ones before it are in.
+        let mut place = |layout: &mut u64| {
+            for at in places.by_ref() {
+                let Some(&(_, key)) = emptied.next_if(|&&(empty, _)| empty == at) else {
+                    return;
+                };
+                *layout = [key, 0, 0].into_iter().fold(*layout, absorb);
+            }
+        };
         for table in &self.tables {
+            place(&mut layout);
             for (&component, column) in table.components().iter().zip(table.columns()) {
                 let key = self.components.key(component);
                 let sum = column.digest(table.entities(), key, self, hidden);
@@ -848,6 +884,7 @@ impl World {
             }
             layout = absorb(layout, digests.wrapping_add(block));
         }
+        place(&mut layout);
         // A view hides an entity with what's under it, so a parent shown has its children.
         let entities = self.tables.iter().flat_map(|table| table.entities());
         let tree = (entities.filter(shown)).fold(0u64, |tree, &entity| {

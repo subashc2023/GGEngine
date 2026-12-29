@@ -18,6 +18,7 @@
 //!   ([`SavedLogs`](super::SavedLogs)).
 //! - When assets change order, only game draws whose handles the run can match survive among
 //!   opaque components. Model nodes take their parts' draws again.
+//! - Empty tables of a type that's gone are left out ([`World::hash_as_saved`]).
 //!
 //! A component whose type changed since is matched to the new type by field names
 //! ([`World::load_whole_within`]).
@@ -71,6 +72,9 @@ pub struct Changes {
     /// Models' nodes whose draws named other assets, given their parts' draws again. They draw as
     /// before, so they aren't warned of. Where the world holds them can differ.
     redrawn: u64,
+    /// The empty tables left out for a type no type has the name of, in order: each one's place
+    /// among the tables saved, and its types' key. Nothing in the world shows that they're gone.
+    pub(super) emptied: Vec<(usize, u64)>,
     /// What each new note is charged to: the load's budget. A note may name what the load read.
     budget: Budget,
     /// Where the load is, which a refusal names: the unit places are counted in, and the place.
@@ -306,7 +310,8 @@ impl Changes {
         Some(self.counts.len() - 1)
     }
 
-    /// Whether the load changed nothing, so the world hashes as it was saved.
+    /// Whether the load changed nothing, so the world hashes as it was saved
+    /// ([`World::hash_as_saved`]).
     pub fn is_empty(&self) -> bool {
         self.noted.is_empty() && self.redrawn == 0
     }
@@ -1292,8 +1297,8 @@ impl World {
                 return Err(bad(line, format!("entity {id} is given twice")));
             }
         }
-        // Makes each table in place, empty ones too, so tables made later (of rows that lost a
-        // component) come after.
+        // Makes each table in place, empty ones of its types too, so tables made later (of rows
+        // that lost a component) come after.
         let mut changes = Changes::within(budget, unit);
         // Opaque state left out, because its indices would name other assets, or its bytes would
         // be misread.
@@ -1306,13 +1311,21 @@ impl World {
             let ids: Vec<Option<ComponentId>> = (table.types.iter())
                 .map(|&name| world.components.named(name))
                 .collect();
+            // No entity can come to a table of a type that's gone. Made without the type, it could
+            // go before a table it's saved after, and queries would find the rows in another order.
+            if table.len() == 0 && ids.contains(&None) {
+                let key = super::hash::names_key(&table.types);
+                changes.emptied.push((mapped.len(), key));
+                mapped.push(None);
+                continue;
+            }
             let mut signature: Vec<ComponentId> = ids.iter().flatten().copied().collect();
             signature.sort_unstable();
             if signature.windows(2).any(|pair| pair[0] == pair[1]) {
                 return Err(bad(table.line, "a table has a type twice".to_owned()));
             }
             let into = world.table(&signature);
-            mapped.push((ids, into));
+            mapped.push(Some((ids, into)));
         }
         let mut built = Built {
             changes: &mut changes,
@@ -1320,7 +1333,10 @@ impl World {
             opaque,
             budget,
         };
-        for (table, (ids, into)) in tables.iter().zip(&mapped) {
+        for (table, mapped) in tables.iter().zip(&mapped) {
+            let Some((ids, into)) = mapped else {
+                continue;
+            };
             // What its rows take in their table before any is placed: their values' room in their
             // chunks too, and room for narrower fallback tables' vectors to double.
             tally.at(table.line);
