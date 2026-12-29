@@ -94,7 +94,10 @@ impl Context {
                 } => self.reload_model(model, &path, imported, recorded),
                 Reloaded::Font { font, path, face } => self.reload_font(font, &path, *face),
                 Reloaded::Prefab { prefab, path, text } => {
-                    self.reload_prefab(prefab, &path, text, recorded);
+                    // One whose path is its ID lost its file, which is another prefab's now.
+                    if !assets::is_id(self.project.assets.prefab_path(prefab)) {
+                        self.reload_prefab(prefab, &path, text, recorded);
+                    }
                 }
                 Reloaded::Ui { ui, text } => self.reload_ui(ui, &text),
                 Reloaded::Sound { sound, path, data } => {
@@ -123,9 +126,11 @@ impl Context {
                         "Music reloaded"
                     );
                 }
-                Reloaded::Scene { author, text } => {
-                    self.scene.scenes.dev.reloaded.push((author, text));
-                }
+                Reloaded::Scene {
+                    author,
+                    text,
+                    began,
+                } => self.take_scene_read(author, text, began),
                 Reloaded::Cells { folder, listed } => {
                     self.scene.scenes.dev.reloaded_cells = Some((folder, listed));
                 }

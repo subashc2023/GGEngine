@@ -249,7 +249,8 @@ impl Context {
     /// `path` is from the asset root, `/` separated. `name` is the prefab's asset ID, else its
     /// path. The prefab is watched, like [`add_prefab`](Self::add_prefab). It's always a new
     /// prefab: a prefab loaded from a file there before and deleted since is named by neither
-    /// `path` nor the file.
+    /// `path` nor the file. That one goes by its ID, as its path too, and keeps its text through
+    /// restarts. If it has no ID, its instances take the new text.
     #[cfg(feature = "dev")]
     pub(crate) fn add_saved_prefab(&mut self, path: &str, name: &str, text: String) -> Prefab {
         // The file holds the text now: a read begun now would give the text.
@@ -261,6 +262,15 @@ impl Context {
         let text: Arc<str> = text.into();
         let (path, name): (Arc<str>, Arc<str>) = (path.into(), name.into());
         let (held, named) = (Arc::clone(&text), name.clone());
+        let assets = &self.project.assets;
+        let gone = assets.prefab(&path).map(|gone| assets.prefab_name(gone));
+        if let (Some(gone), Some(root)) = (gone, &self.project.root) {
+            // A snapshot tells prefabs apart by their paths.
+            let moved = std::collections::HashMap::from([(Arc::clone(&path), gone.into())]);
+            self.project.loaded.follow(assets, &moved, root);
+            let repoint = |line: &str| crate::snapshot::repointed(line, &moved);
+            self.add_assets(|assets| assets.follow_paths(&moved, repoint));
+        }
         let prefab = self.add_assets(|assets| assets.add_saved_prefab(path.clone(), named, held));
         // A scene's file that names `path` loads by this text now.
         self.scene.scenes.changed_under();

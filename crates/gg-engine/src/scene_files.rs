@@ -126,6 +126,12 @@ impl SceneFile {
         self.dev.read = Some(text);
     }
 
+    /// Notes that the run wrote the file by now, so a read begun before may be of what it replaced.
+    #[cfg(feature = "dev")]
+    fn written(&mut self) {
+        self.dev.read_at = SystemTime::now();
+    }
+
     #[cfg(feature = "dev")]
     fn set_applied(&mut self, text: Arc<str>) {
         self.text = text;
@@ -754,6 +760,34 @@ mod watch {
             {
                 self.dev.reload = None;
             }
+        }
+
+        /// Takes the watch's read of the scene file with `author`, begun at `began`, for the next
+        /// [`sync_watch`].
+        ///
+        /// `text` may be older than what the run loaded or saved since, such as its own save before
+        /// the last, which would take back what was edited between the two. Then what the file holds
+        /// now stands for it.
+        pub(crate) fn take_scene_read(
+            &mut self,
+            author: String,
+            text: super::SceneRead,
+            began: SystemTime,
+        ) {
+            let kept = self.dev.kept.iter().map(|kept| kept.file());
+            let newer = watched(&self.scene.scenes, self.dev.edited.as_ref())
+                .chain(kept)
+                .find(|file| file.author == author && file.dev.read_at >= began)
+                .map(|file| file.path.clone());
+            let text = match (text, newer) {
+                (Ok(_), Some(path)) => match crate::ecs::read_scene(&path) {
+                    Ok(text) => Ok(text.into()),
+                    // It changed again since that read, so the watch reads it once more.
+                    Err(_) => return,
+                },
+                (text, _) => text,
+            };
+            self.scene.scenes.dev.reloaded.push((author, text));
         }
 
         /// Offers again each scene file's and prefab's text refused for want of an asset whose name
@@ -1953,8 +1987,9 @@ mod open_scene {
         for (at, (text, gone)) in saves {
             let kept = &mut cx.dev.kept[at];
             let file = kept.file();
-            let saved = SceneFile::new(file.path.clone(), file.author.clone(), text);
+            let mut saved = SceneFile::new(file.path.clone(), file.author.clone(), text);
             crate::ecs::write_scenes(&saved.path, &saved.text, std::iter::empty())?;
+            saved.written();
             for gone in gone {
                 let (component, saved_as) = (&*gone.component, gone.saved_as());
                 warn_gone(&saved.path, gone.entity, component, gone.to, saved_as);
@@ -2092,13 +2127,14 @@ mod open_scene {
         let cells =
             cell_saves(world, (cached, made), cx.project.root.as_deref(), folders)?.into_iter();
         let cells = cells.map(|(cell, save)| save.map(|file| (cell, file)));
-        let cells: Vec<(Cell, SceneFile)> = cells.collect::<Result<_>>()?;
+        let mut cells: Vec<(Cell, SceneFile)> = cells.collect::<Result<_>>()?;
         let (text, gone) = world.save_entities_noting(&owned)?;
         loads(world, &path, &text)?;
         let changes = cells
             .iter()
             .map(|(_, file)| (file.path.as_path(), &*file.text));
         crate::ecs::write_scenes(&path, &text, changes)?;
+        cells.iter_mut().for_each(|(_, file)| file.written());
         for gone in gone {
             warn_gone(
                 &path,

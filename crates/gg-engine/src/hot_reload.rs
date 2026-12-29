@@ -323,10 +323,12 @@ impl Source {
                 Ok((reloaded, vec![path.clone()]))
             }
             Self::Scene { author, path, .. } => {
+                let began = SystemTime::now();
                 let text: Arc<str> = crate::ecs::read_scene(path)?.into();
                 let reloaded = Reloaded::Scene {
                     author: author.clone(),
                     text: Ok(text),
+                    began,
                 };
                 Ok((reloaded, vec![path.clone()]))
             }
@@ -398,9 +400,11 @@ pub(crate) enum Reloaded {
         path: PathBuf,
         encoded: Encoded,
     },
+    /// `began` is when the read of `text` began.
     Scene {
         author: String,
         text: crate::scene_files::SceneRead,
+        began: SystemTime,
     },
     Cells {
         folder: String,
@@ -1038,6 +1042,7 @@ fn read(source: &Source, files: &mut Files, back: &Sender<Reloaded>) {
                     let _ = back.send(Reloaded::Scene {
                         author: author.clone(),
                         text: Err(error.code()),
+                        began,
                     });
                 }
                 Source::Cells { folder, .. } if news => gg_core::log_warn!(

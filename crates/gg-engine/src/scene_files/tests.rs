@@ -1219,6 +1219,52 @@ fn a_kept_scene_takes_its_files_saves() {
     assert!(kept.get::<builds::was::Engine>(level).is_some());
 }
 
+/// The watch may read one of the run's saves and hand it over only after the next. It then takes
+/// nothing back in the open scene, a cell or a kept scene. What someone else saved since applies.
+#[test]
+fn a_read_from_before_the_run_s_last_save_takes_nothing_back() {
+    let late = |cx: &mut Context, stack: &mut Stack, file: &str, id: EntityId| {
+        let path = crate::scene_files::path_of(cx.asset_root(), file);
+        let mut saved = |cx: &mut Context, x: f32| {
+            apply(cx, stack, "gg", vec![set_x(id, x)]);
+            open_scene::save(cx, None, false).expect("saved");
+            // A read begun as the save wrote is older than it too.
+            let wrote = fs::metadata(&path).and_then(|file| file.modified());
+            let cached = &cx.scene.scenes.cached;
+            let cached = cached.iter().find(|cached| cached.author == file);
+            assert!(cached.expect("watched").dev.read_at >= wrote.expect("stamped"));
+            fs::read_to_string(&path).expect("read")
+        };
+        let first = saved(cx, 12.0);
+        let began = SystemTime::now();
+        let last = saved(cx, 13.0);
+        let theirs = last.replace("(13.0,", "(17.0,");
+        assert_ne!(last, theirs);
+        for (now, x_now) in [(last, 13.0), (theirs, 17.0)] {
+            save(&path, &now, 1);
+            cx.take_scene_read(file.to_owned(), Ok(first.as_str().into()), began);
+            sync_watch(cx, stack);
+            assert_eq!(x(cx.world(), id), x_now, "{file}");
+        }
+    };
+    let dir = Scratch::new("scene-files-late-read");
+    world_project(&dir.0);
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    stack.attach(&mut cx).expect("loaded");
+    bring_cells_in(&mut cx);
+    look_now(&mut cx, &mut stack);
+    let own = EntityId::new(OWN).expect("an ID");
+    late(&mut cx, &mut stack, "scenes/main.ron", own);
+    late(&mut cx, &mut stack, "scenes/cells/1_0_0.ron", id_of(1));
+
+    let dir = Scratch::new("scene-files-late-read-kept");
+    let (mut cx, mut stack, _, [level]) = playing_levels(&dir, ["level"]);
+    change(&mut cx, "scenes/level.ron");
+    late(&mut cx, &mut stack, "scenes/level.ron", level);
+    assert_eq!(x(keeping(&cx), level), 17.0);
+}
+
 /// The file of a snapshot of `cx`'s run, as a restart writes it.
 fn snapshot_file(cx: &Context) -> Vec<u8> {
     let edited = cx.dev.edited.as_ref();
@@ -2162,6 +2208,72 @@ fn restarted(
     cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
     stack.restore(&mut cx, &file, true).expect("restored");
     (cx, stack)
+}
+
+/// Instances of a prefab whose file was deleted keep what they hold once another prefab is saved
+/// there, in both worlds and through a restart. The other's instances take what its file holds.
+#[test]
+fn a_prefab_saved_where_one_was_deleted_leaves_its_instances_alone() {
+    let dir = Scratch::new("scene-files-prefab-saved-over");
+    let (_, ids) = project(&dir.0, 2);
+    let mut cx = started(&dir.0);
+    cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
+    let mut stack = Stack::default();
+    stack.attach(&mut cx).expect("attached");
+    stack.play(&mut cx, 0);
+    let path = dir.0.join("holder.prefab");
+    for (&id, x) in ids.iter().zip([3.0, 7.0]) {
+        let at = Transform {
+            translation: DVec3::new(x, 0.0, 0.0),
+            ..Transform::IDENTITY
+        };
+        let child = Operation::Create {
+            entity: None,
+            parent: Some(id),
+            components: vec![("Transform".into(), at.to_value())],
+        };
+        apply(&mut cx, &mut stack, "gg", vec![child]);
+        if path.exists() {
+            fs::remove_file(&path).expect("deleted");
+            fs::remove_file(dir.0.join("holder.prefab.meta")).expect("deleted");
+        }
+        let saved = cx.save_prefab(id, Some(Path::new("holder.prefab")));
+        let prefab = saved.expect("saved").prefab;
+        let link = Operation::Link { entity: id, prefab };
+        apply(&mut cx, &mut stack, "gg", vec![link]);
+    }
+    let children = |world: &World| {
+        let of = |&id: &EntityId| {
+            let children = world.children(world.entity(id).expect("alive"));
+            let children = children.expect("alive");
+            let at = children.map(|child| world.get::<Transform>(child).expect("placed"));
+            at.map(|at| at.translation.x).collect::<Vec<_>>()
+        };
+        ids.iter().map(of).collect::<Vec<_>>()
+    };
+    let looks = |cx: &mut Context, stack: &mut Stack| {
+        let since = SystemTime::now();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while cx.assets_looked().is_none_or(|at| at < since) {
+            assert!(Instant::now() < deadline, "the watch looks");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.take_reloaded(false);
+            sync_watch(cx, stack);
+        }
+        assert_eq!(children(cx.world()), [[3.0], [7.0]]);
+        assert_eq!(children(held(cx)), [[3.0], [7.0]]);
+    };
+    looks(&mut cx, &mut stack);
+    let (mut cx, mut stack) = restarted(&dir, (cx, stack), false);
+    looks(&mut cx, &mut stack);
+    let text = fs::read_to_string(&path).expect("read");
+    save(&path, &text.replace("7.0", "8.0"), 2);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while children(cx.world()) != [[3.0], [8.0]] {
+        assert!(Instant::now() < deadline, "{:?}", children(cx.world()));
+        std::thread::sleep(Duration::from_millis(5));
+        cx.take_reloaded(false);
+    }
 }
 
 /// A host's save writes the scenes edited in play too, each to its own file, for its watch to send
