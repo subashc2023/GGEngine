@@ -116,6 +116,20 @@ pub fn spread(picture: &Path) -> Result<Option<PathBuf>, Failure> {
     Ok(Some(sheet))
 }
 
+/// The files that [`spread`] writes for the picture at `picture`.
+///
+/// # Errors
+///
+/// - As the sheet's description reads.
+pub(crate) fn files(picture: &Path) -> Result<Vec<PathBuf>, Failure> {
+    let Some((sheet, described)) = trimmed(picture)? else {
+        return Ok(Vec::new());
+    };
+    let maps = described.maps.iter().map(|map| file(&sheet, map));
+    let description = sheet.with_added_extension(Sheet::EXTENSION);
+    Ok(maps.chain([description]).collect())
+}
+
 /// A copy of the picture at `path` in `folder` for a program that knows no sheets: a trimmed sheet's
 /// map as its even grid. `None` for any other file, which such a program reads as it is.
 ///

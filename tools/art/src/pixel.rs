@@ -120,10 +120,18 @@ impl Picture {
 ///
 /// - `pixel.write`: it can't be written.
 pub(crate) fn write(path: &Path, data: &[u8]) -> Result<(), Failure> {
-    gg_core::files::write_whole(path, data).map_err(|error| {
-        let message = format!("{}: can't be written: {error}", path.display());
-        Failure::new(codes::PIXEL_WRITE, message)
-    })
+    gg_core::files::write_whole(path, data).map_err(|error| unwritten(path, &error))
+}
+
+/// Fails as [`write()`] does if `path` is a file that's read only, or no file.
+fn writable(path: &Path) -> Result<(), Failure> {
+    let found = gg_core::files::destination(path).map(drop);
+    found.map_err(|error| unwritten(path, &error))
+}
+
+fn unwritten(path: &Path, error: &std::io::Error) -> Failure {
+    let message = format!("{}: can't be written: {error}", path.display());
+    Failure::new(codes::PIXEL_WRITE, message)
 }
 
 /// Sets every alpha to 255 at or above `cut`, else 0.
@@ -627,7 +635,7 @@ pub struct Applied {
 /// - One palette is fitted to the sheet's color map and `pictures` together.
 /// - A [trimmed](trim) sheet is passed over as its even grid, then trimmed again.
 ///
-/// Every file is read before any is written, so what fails to read changes nothing.
+/// A file that doesn't read, or that is read only, fails it before any is written.
 ///
 /// # Errors
 ///
@@ -640,6 +648,20 @@ pub fn apply(
     sheet: Option<&Path>,
     pictures: &[PathBuf],
 ) -> Result<Applied, Failure> {
+    passed(passes, sheet, pictures)?.save()
+}
+
+/// What [`apply`] has made, to write.
+struct Passed {
+    pictures: Vec<(PathBuf, Picture)>,
+    /// The sheet's description, if it changes, and where it goes.
+    described: Option<(PathBuf, Sheet)>,
+    exact: bool,
+    applied: Applied,
+}
+
+/// Runs the passes of [`apply`], which can take seconds, and writes nothing.
+fn passed(passes: &Passes, sheet: Option<&Path>, pictures: &[PathBuf]) -> Result<Passed, Failure> {
     passes.check()?;
     // Each picture: where it goes, and what it is.
     let mut colors: Vec<(PathBuf, Picture)> = Vec::new();
@@ -697,14 +719,6 @@ pub fn apply(
     for path in pictures {
         colors.push((path.clone(), Picture::read(path)?));
     }
-    let paths = colors.iter().chain(&shared).chain(&own);
-    let paths: Vec<PathBuf> = paths.map(|(path, _)| path.clone()).collect();
-    let mut ids = Vec::new();
-    if passes.exact {
-        for path in &paths {
-            ids.push((Meta::path(path), exact(path)?));
-        }
-    }
     let mut applied = Applied::default();
     if let Some(cut) = passes.alpha {
         for (_, picture) in colors.iter_mut().chain(&mut own) {
@@ -734,36 +748,64 @@ pub fn apply(
     if let (Some(count), Some(at)) = (passes.normals, normals) {
         applied.normals = posterize_normals(&mut [&mut shared[at].1], count as usize);
     }
-    let mut spread = Vec::new();
-    let mut save = || {
-        for path in &paths {
-            spread.extend(trim::spread(path)?);
-        }
-        for (path, picture) in colors.iter().chain(&shared).chain(&own) {
-            picture.write(path)?;
-        }
-        if let Some((path, sheet)) = &described {
-            write(path, sheet.text().as_bytes())?;
-        }
-        for (path, text) in &ids {
-            if let Some(text) = text {
-                write(path, text.as_bytes())?;
+    colors.extend(shared);
+    colors.extend(own);
+    Ok(Passed {
+        pictures: colors,
+        described,
+        exact: passes.exact,
+        applied,
+    })
+}
+
+impl Passed {
+    fn save(self) -> Result<Applied, Failure> {
+        let mut applied = self.applied;
+        for (path, _) in &self.pictures {
+            writable(path)?;
+            for file in trim::files(path)? {
+                writable(&file)?;
+            }
+            if self.exact && exact(path)?.is_some() {
+                writable(&Meta::path(path))?;
             }
         }
-        Ok(())
-    };
-    let saved = save();
-    // One left even would differ from what its recipe wrote.
-    let trimmed = spread
-        .iter()
-        .try_for_each(|sheet| trim::trim(sheet).map(drop));
-    saved.and(trimmed)?;
-    applied.written = paths;
-    applied.written.extend(described.map(|(path, _)| path));
-    applied
-        .written
-        .extend(ids.into_iter().map(|(path, _)| path));
-    Ok(applied)
+        if let Some((path, _)) = &self.described {
+            writable(path)?;
+        }
+        let mut spread = Vec::new();
+        let mut save = || {
+            for (path, _) in &self.pictures {
+                spread.extend(trim::spread(path)?);
+            }
+            for (path, picture) in &self.pictures {
+                picture.write(path)?;
+            }
+            if let Some((path, sheet)) = &self.described {
+                write(path, sheet.text().as_bytes())?;
+            }
+            // Read again, as a running game may have just given a picture its ID.
+            for (path, _) in self.pictures.iter().filter(|_| self.exact) {
+                keep_exact(path)?;
+            }
+            Ok(())
+        };
+        let saved = save();
+        // One left even would differ from what its recipe wrote.
+        let trimmed = spread
+            .iter()
+            .try_for_each(|sheet| trim::trim(sheet).map(drop));
+        saved.and(trimmed)?;
+        let paths: Vec<PathBuf> = self.pictures.into_iter().map(|(path, _)| path).collect();
+        let ids: Vec<PathBuf> = match self.exact {
+            true => paths.iter().map(|path| Meta::path(path)).collect(),
+            false => Vec::new(),
+        };
+        applied.written = paths;
+        applied.written.extend(self.described.map(|(path, _)| path));
+        applied.written.extend(ids);
+        Ok(applied)
+    }
 }
 
 #[cfg(test)]
@@ -1044,6 +1086,24 @@ mod tests {
         let failure = apply(&Passes::default(), None, &paths).expect_err("no ID to keep");
         assert_eq!(failure.code, gg_api::codes::ASSET_BAD_META.as_str());
         assert!(bytes() == was, "the pictures have changed");
+        fs::remove_file(Meta::path(&paths[1])).expect("removed");
+
+        let kept = fs::metadata(&paths[1]).expect("there").permissions();
+        let mut locked = kept.clone();
+        locked.set_readonly(true);
+        fs::set_permissions(&paths[1], locked).expect("locked");
+        let failure = apply(&Passes::default(), None, &paths).expect_err("it's read only");
+        assert_eq!(failure.code, codes::PIXEL_WRITE.as_str());
+        assert!(bytes() == was, "the pictures have changed");
+        fs::set_permissions(&paths[1], kept).expect("unlocked");
+
+        // A running game gives a picture its ID while the passes run.
+        let made = passed(&Passes::default(), None, &paths).expect("passed");
+        let id = AssetId::draw();
+        fs::write(Meta::path(&paths[0]), Meta::new(id).text()).expect("written");
+        made.save().expect("saved");
+        let meta = Meta::read(&Meta::path(&paths[0])).expect("reads");
+        assert_eq!((meta.id, meta.exact), (id, true));
         let _ = fs::remove_dir_all(&dir);
     }
 
