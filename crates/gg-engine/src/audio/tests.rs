@@ -900,7 +900,8 @@ fn a_sound_queued_at_a_pitch_of_zero_is_refused() {
 }
 
 /// A sound listened to plays its span, from where the span starts, and ends with it. Looping, it
-/// plays the span over, through the run stopping, until it's stopped.
+/// plays the span over, through the run stopping, until it's stopped. A sound of no frames plays
+/// nothing.
 #[cfg(feature = "dev")]
 #[test]
 fn a_sound_listened_to_plays_its_span_and_loops() {
@@ -925,6 +926,15 @@ fn a_sound_listened_to_plays_its_span_and_loops() {
         let at = audio.listening().expect("looping");
         assert!((0.5..0.56).contains(&at), "{at}");
     }
+    let empty = DecodedSound {
+        data: silence(0),
+        files: Vec::new(),
+    };
+    for looping in [false, true] {
+        audio.listen(&empty, [0.0, 0.0], looping);
+        assert_eq!(audio.listening(), None);
+    }
+    audio.listen(&sound, [0.0, 1.0], true);
     audio.stop_listening();
     assert_eq!(audio.listening(), None);
 }

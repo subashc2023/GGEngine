@@ -1158,13 +1158,17 @@ impl<B: Backend> Audio<B> {
     /// played before ([`Context::listen`]).
     ///
     /// It plays on the main bus, outside the run: neither pausing, stopping nor the time scale
-    /// touch it. Plays nothing while the output isn't open, and warns `audio.not_heard` if the
-    /// mixer is full.
+    /// touch it. Plays nothing while the output isn't open or if `sound` holds no frames, and warns
+    /// `audio.not_heard` if the mixer is full.
     ///
     /// [`Context::listen`]: crate::Context::listen
     #[cfg(feature = "dev")]
     pub(crate) fn listen(&mut self, sound: &DecodedSound, seconds: [f64; 2], looping: bool) {
         self.stop_listening();
+        // `within` gives a span of a frame at least, and kira panics on a slice past the frames.
+        if sound.data.frames.is_empty() {
+            return;
+        }
         let Output::Open(mixer) = &mut self.output else {
             return;
         };

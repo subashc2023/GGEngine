@@ -74,6 +74,9 @@ pub(crate) struct Chunks {
     pub(super) seen: Vec<u32>,
     /// Frames gathered, so a chunk's image knows when it was last seen.
     pub(super) frame: u64,
+    /// How many times every chunk was forgotten, its image with it, so the map takes back the
+    /// images' slots.
+    pub(super) forgotten: u64,
     /// Counts the changes of what every kept quad is drawn from: the origin, the view's rotation,
     /// tile light and fog. A quad of another count is stale. 0 is no count's.
     pub(super) kept_epoch: u64,
@@ -393,6 +396,7 @@ impl Chunks {
 
     /// Forgets every row, for another world.
     fn reset(&mut self) {
+        self.forgotten += 1;
         self.tables.clear();
         self.chunks.clear();
         self.lookup.clear();

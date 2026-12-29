@@ -45,6 +45,8 @@ pub(crate) struct Map {
     pages: Vec<Texture>,
     /// Slots no chunk holds.
     free: Vec<Slot>,
+    /// [`Chunks::forgotten`] as the slots were last given out.
+    forgotten: u64,
     /// Chunks whose images this frame drew, with where their pixels are in `pixels`.
     written: Vec<u32>,
     /// The seen chunks whose images are stale this frame, a flag each.
@@ -132,17 +134,19 @@ impl Map {
                     return;
                 }
             };
-            let index = self.pages.len() as u16;
-            let across = (PAGE as usize / SIDE) as u16;
-            // Taken from the end, so the first slots go first.
-            for at in (0..SLOTS as u16).rev() {
-                self.free.push(Slot {
-                    page: index,
-                    at: [at % across, at / across],
-                });
-            }
+            self.free_page(self.pages.len());
             self.pages.push(page);
         }
+    }
+
+    /// Frees every slot of page `page`.
+    fn free_page(&mut self, page: usize) {
+        let across = (PAGE as usize / SIDE) as u16;
+        // Taken from the end, so the first slots go first.
+        self.free.extend((0..SLOTS as u16).rev().map(|at| Slot {
+            page: page as u16,
+            at: [at % across, at / across],
+        }));
     }
 
     /// Writes into `textures` the images this frame drew.
@@ -173,6 +177,14 @@ impl Map {
         else {
             return;
         };
+        // Chunks forgotten, as for another world, went with the slots they held.
+        if self.forgotten != chunks.forgotten {
+            self.forgotten = chunks.forgotten;
+            self.free.clear();
+            for page in 0..self.pages.len() {
+                self.free_page(page);
+            }
+        }
         let parts = Parts {
             world,
             transform,
@@ -543,6 +555,29 @@ mod tests {
         frame(&world, &mut scratch, &mut textures);
         assert_eq!(scratch.map.written.len(), 1);
         assert_eq!(texel(&scratch, [0, 0], [5, 5]), [0, 255, 0, 255]);
+    }
+
+    /// Another world's chunks take the slots the last world's held, so the map shows each world
+    /// whole, however many come.
+    #[test]
+    fn a_world_after_another_finds_every_slot_free() {
+        let across = 40;
+        let mut world = World::default();
+        for chunk in 0..across * across {
+            let [x, y] = [chunk % across, chunk / across].map(|at| f64::from(at) * 32.0 + 16.0);
+            square(&mut world, DVec3::new(x, y, 0.0), 1.0, Vec4::ONE);
+        }
+        let mut scratch = Scratch::default();
+        let mut textures = Textures::default();
+        // Indexed first, because pages are made for the chunks of the frame before.
+        frame(&World::default(), &mut scratch, &mut textures);
+        for round in 0..4 {
+            let world = world.clone();
+            let draws = frame(&world, &mut scratch, &mut textures);
+            assert_eq!(draws.len(), 1_600, "world {round}");
+            scratch.map.flush(&mut textures, &scratch.chunks);
+        }
+        assert_eq!(scratch.map.pages.len(), 1);
     }
 
     /// A full `Textures` warns `engine.no_map_page` once across repeated frames and resets once a
