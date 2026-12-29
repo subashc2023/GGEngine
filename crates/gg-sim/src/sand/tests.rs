@@ -413,6 +413,15 @@ fn shapes_make_the_grid_and_scenes_save_them_alone() {
     };
     let made = as_saved(&world);
     assert_eq!((made.cells, made.made), (SandCells::default(), 0));
+    // A material put before others moves their places. The shapes find theirs, saved or not.
+    let grid = world.get_mut::<Sand>(entity).expect("a grid");
+    grid.materials.insert(1, SandMaterial::default());
+    let mut moved = as_saved(&world);
+    moved.make();
+    assert_eq!(moved.name_at(0, 3), Some("rock"));
+    let grid = world.get_mut::<Sand>(entity).expect("a grid");
+    grid.make();
+    assert_eq!(grid.name_at(0, 3), Some("rock"));
     assert!(world.get_mut::<Sand>(entity).expect("a grid").set(1, 0, 1));
     let mut dug = as_saved(&world);
     dug.make();

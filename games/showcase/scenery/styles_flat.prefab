@@ -649,6 +649,7 @@
                 sampler: LinearClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (5.0, 2.0, -0.2),
@@ -865,6 +866,7 @@
                 sampler: LinearClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (-11.0, -1.0, 0.0),

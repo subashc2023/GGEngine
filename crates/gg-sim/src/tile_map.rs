@@ -65,6 +65,11 @@ pub struct TileMap {
     /// The groups whose colliders its solid tiles meet, a bit for each: all by default.
     #[reflect(default = u32::MAX, hashed_when_set)]
     pub filter: u32,
+    /// A digest of the tiles a [`TileGen`](crate::TileGen) or a [`TerrainGen`](crate::TerrainGen)
+    /// last filled it with, 0 before one has. By it, a generator tells them from tiles drawn or dug
+    /// since, which it keeps.
+    #[reflect(default = 0, hashed_when_set)]
+    pub made_tiles: u64,
 }
 
 impl Default for TileMap {
@@ -79,6 +84,7 @@ impl Default for TileMap {
             sampler: Sampler::NearestClamp,
             membership: u32::MAX,
             filter: u32::MAX,
+            made_tiles: 0,
         }
     }
 }

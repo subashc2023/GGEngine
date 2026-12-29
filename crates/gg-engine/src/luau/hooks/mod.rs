@@ -1021,6 +1021,12 @@ pub(super) fn terrain_gen_fill(tiles: u64) -> u64 {
     TERRAIN_GEN_FILL.cost(tiles)
 }
 
+/// The interrupts a generator's field write pays for `bytes` of the tiles its `TileMap` holds, at
+/// [`TEXT`]'s rate: the fill reads them to tell whether some were drawn.
+pub(super) fn tiles_read(bytes: u64) -> u64 {
+    TEXT.cost(bytes)
+}
+
 /// The interrupts a call pays for `fields` it compares, at [`FIELD`]'s rate, and `bytes` of names
 /// it copies or compares, at [`TEXT`]'s: `gg.tween`'s tweens, `gg.need`'s needs and a `removed`
 /// hook's fields.

@@ -20,7 +20,7 @@ use super::{
 use crate::codes;
 use crate::ecs::{ComponentId, Kind, declaring_bytes, text_bytes};
 use crate::reflect::{Ident, Reflect, Type, Types, Value};
-use crate::{Entity, SandCells, World};
+use crate::{Entity, Generator, SandCells, World};
 
 /// Light userdata of `bits`: an entity's, a field's handle's, or `gg.entity`'s, which is 0.
 pub(super) fn handle(bits: u64) -> LightUserData {
@@ -751,8 +751,8 @@ pub(super) fn read(lua: &Lua, (entity, key): (LightUserData, Lua_)) -> mlua::Res
 }
 
 /// Charges the refill work `entity` triggers on the next tick when it carries `TileMap` and a
-/// `TileGen` or `TerrainGen` needing fill. When `only` is `Some(id)`, only that generator
-/// component is checked.
+/// `TileGen` or `TerrainGen` needing fill: reading the tiles it holds, and making them again. When
+/// `only` is `Some(id)`, only that generator component is checked.
 pub(super) fn charge_map_refill(
     lua: &Lua,
     world: &World,
@@ -764,22 +764,26 @@ pub(super) fn charge_map_refill(
     };
     let check_tile = only.is_none() || only == world.component::<crate::TileGen>();
     let check_terrain = only.is_none() || only == world.component::<crate::TerrainGen>();
-    if check_tile
-        && let Some(generator) = world.get::<crate::TileGen>(entity)
-        && generator.needs_fill(map)
-    {
-        super::charge(lua, super::hooks::tile_gen_fill(generator.fill_tiles()))?;
-    }
-    if check_terrain && let Some(generator) = world.get::<crate::TerrainGen>(entity) {
-        super::charge(lua, super::hooks::digested(generator.digested()))?;
-        if generator.needs_fill(map) {
-            let (entries, site_pairs) = generator.maker_work();
-            let cost = super::hooks::terrain_gen_fill(generator.fill_tiles())
-                .saturating_add(super::hooks::terrain_maker(entries, site_pairs));
-            super::charge(lua, cost)?;
+    let Some(found) = Generator::of(world, entity) else {
+        return Ok(());
+    };
+    let cost = match found {
+        Generator::Side(generator) if check_tile && found.needs_fill(map) => {
+            super::hooks::tile_gen_fill(generator.fill_tiles())
         }
-    }
-    Ok(())
+        Generator::Terrain(generator) if check_terrain => {
+            super::charge(lua, super::hooks::digested(generator.digested()))?;
+            if !found.needs_fill(map) {
+                return Ok(());
+            }
+            let (entries, site_pairs) = generator.maker_work();
+            super::hooks::terrain_gen_fill(generator.fill_tiles())
+                .saturating_add(super::hooks::terrain_maker(entries, site_pairs))
+        }
+        _ => return Ok(()),
+    };
+    let held = (map.tiles.iter()).fold(0u64, |bytes, row| bytes + 8 + row.len() as u64);
+    super::charge(lua, cost.saturating_add(super::hooks::tiles_read(held)))
 }
 
 /// `entity[key] = value`.

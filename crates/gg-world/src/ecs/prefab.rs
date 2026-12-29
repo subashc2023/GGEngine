@@ -437,6 +437,7 @@ impl World {
                 continue;
             }
             let now = table.column_at(column).value(at.row as usize);
+            let now = self.saved_value(entity, component, now);
             let was = instance
                 .value_with(&handles, part, component)
                 .expect("given");
@@ -1017,6 +1018,9 @@ impl World {
 
     /// Plans how `entity`'s `component` refits from `old` to `new`, field by field for a struct of
     /// named fields; see [`refit_prefab`](Self::refit_prefab).
+    ///
+    /// It compares what `entity` holds as a save writes it, as a prefab's text holds it. So a
+    /// generated map as its generator made it is as given.
     #[cfg(feature = "dev")]
     fn plan_refit_component(
         &self,
@@ -1027,6 +1031,7 @@ impl World {
     ) -> Option<RefitAction> {
         let name = self.components.name(component);
         let now = self.get_field(entity, name, "").ok();
+        let now = now.map(|now| self.saved_value(entity, component, now));
         let same = |a: &Value, b: &Value| super::diff::same(a, self, b, self);
         match (old, new, now) {
             (Some(old), Some(new), Some(now)) => {

@@ -200,6 +200,65 @@ fn a_drawn_map_keeps_its_tiles_through_a_generator_s_edits() {
     }
 }
 
+/// A map nobody drew on is made again by whichever generator it has: one set whole, another in
+/// place of one undone or removed, or the one an undo puts back.
+#[test]
+fn an_undrawn_map_is_made_again_by_any_generator() {
+    use crate::ecs::{Log, Operation};
+    use crate::reflect::Ident;
+
+    let logged = crate::testing::logged();
+    let mut world = maps();
+    let mut log = Log::default();
+    let entity = world.spawn((Transform::IDENTITY, TileMap::default()));
+    let id = world.id(entity).expect("alive");
+    let of = |seed| TileGen { seed, ..small() };
+    let filled = |world: &mut World| {
+        fill(world);
+        world.get::<TileMap>(entity).expect("a map").tiles.clone()
+    };
+    let component = Ident::from("TileGen".to_owned());
+    let add = |seed| Operation::Add {
+        entity: id,
+        component: component.clone(),
+        value: of(seed).to_value(),
+    };
+    log.apply(&mut world, add(7)).expect("added");
+    assert_eq!(filled(&mut world), of(7).generate());
+    assert!(log.undo(&mut world).expect("undone"));
+    log.apply(&mut world, add(8)).expect("added");
+    assert_eq!(filled(&mut world), of(8).generate());
+    let whole = Operation::Set {
+        entity: id,
+        component: component.clone(),
+        path: String::new(),
+        value: of(9).to_value(),
+    };
+    log.apply(&mut world, whole).expect("set");
+    assert_eq!(filled(&mut world), of(9).generate());
+    let text = world.save_scene(&[entity]).expect("saved");
+    assert!(text.contains("tiles: [],"), "{} bytes", text.len());
+    assert!(log.undo(&mut world).expect("undone"));
+    assert_eq!(filled(&mut world), of(8).generate());
+    world.remove::<TileGen>(entity).expect("alive");
+    let terrain = TerrainGen {
+        width: 40,
+        height: 30,
+        ..TerrainGen::default()
+    };
+    let made = terrain.generate();
+    world.insert(entity, terrain).expect("alive");
+    assert_eq!(filled(&mut world), made);
+    // Without one, it saves as a map drawn by hand, which keeps its tiles.
+    world.remove::<TerrainGen>(entity).expect("alive");
+    let text = world.save_scene(&[entity]).expect("saved");
+    let mut loaded = maps();
+    let root = loaded.load_scene(&text).expect("loaded")[0];
+    assert_eq!(loaded.get::<TileMap>(root).expect("a map").made_tiles, 0);
+    assert_eq!(loaded.get::<TileMap>(root).expect("a map").tiles, made);
+    assert!(!logged.codes.try_iter().any(|code| code == "tile_gen.kept"));
+}
+
 /// A scene of generated maps, a drawn map and sand grids, shaped and not, saves these bytes: what
 /// generators and shapes make again left out, with `made` 0, and the rest whole. The scene's hooks
 /// write them ([`crate::ecs::Hooks`]).
@@ -262,7 +321,7 @@ fn a_scene_of_sand_and_generated_tiles_saves_its_bytes() {
     });
     assert_eq!(
         (text.len(), digest),
-        (10357, 0x439c_953c_6a33_0b80),
+        (10388, 0x83c2_0817_ad07_0e51),
         "{text}"
     );
 }

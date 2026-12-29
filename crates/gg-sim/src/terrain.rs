@@ -113,11 +113,9 @@ pub struct TerrainGen {
     /// Places built from examples, over everything else.
     #[reflect(default = default_sites())]
     pub sites: Vec<Site>,
-    /// The [`digest`](Self::digest) of the generator that last filled the map, 0 before it has.
+    /// The [`digest`](Self::digest) of the generator that last filled the map, 0 before one has, as
+    /// [`TileGen::made`](crate::TileGen::made) holds it.
     pub made: u64,
-    /// A digest of the tiles it last filled the map with, 0 before it has, as a
-    /// [`TileGen`](crate::TileGen)'s.
-    pub made_tiles: u64,
 }
 
 /// One of [`TerrainGen`]'s biomes: a character for a range of heights and moistures.
@@ -327,7 +325,6 @@ impl Default for TerrainGen {
             deposits: default_deposits(),
             sites: default_sites(),
             made: 0,
-            made_tiles: 0,
         }
     }
 }
@@ -396,7 +393,7 @@ impl TerrainGen {
         self.terraces.len().min(MOST_LEVELS - 1) as u8
     }
 
-    /// A hash of every field but `made` and `made_tiles`: the generator's tiles change as it does.
+    /// A hash of every field but `made`: the generator's tiles change as it does.
     pub fn digest(&self) -> u64 {
         let mut state = 0x510e_527f_ade6_82d1;
         let mut word = |word: u64| state = mix(state ^ word);
@@ -539,14 +536,6 @@ impl TerrainGen {
     pub fn fill_tiles(&self) -> u64 {
         let (width, height) = map_size(self.width, self.height);
         u64::from(width) * u64::from(height)
-    }
-
-    /// Whether the next tick's fill looks at `map`, as [`TileGen::needs_fill`] says.
-    ///
-    /// [`TileGen::needs_fill`]: crate::TileGen::needs_fill
-    #[doc(hidden)]
-    pub fn needs_fill(&self, map: &crate::TileMap) -> bool {
-        map.tiles.is_empty() || self.made != self.digest()
     }
 
     /// The map's rows, top first, each `width` characters.

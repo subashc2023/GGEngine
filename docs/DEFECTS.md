@@ -314,6 +314,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | On Windows, saving a hard-linked file (scene, dock layout, pipeline cache) leaves the other links with the old content. A save renames a new file over the old one, because stable std can't read a file's link count there | Read it with `GetFileInformationByHandle` and write such files in place, as on Unix | Someone keeps scenes behind hard links on Windows |
 | On Linux, saves and mods kept before 2026-12-01 stay in `~/.local/state/ggengine/<app>`, which runs no longer read. Saves and mods moved to `XDG_DATA_HOME` | Read the old folder when the new one lacks a file, or move it once | A shipped Linux game has players |
 | A file that a game reads by `Context::read_state` isn't replaced by its backup when only the game can tell that it's damaged | Read it by `Context::load_state`, which is given the game's reader | A game keeps such a file |
+| A generated map saves whole once a tile of it is drawn or dug, about a byte a tile, and so does a shaped `Sand` grid once its cells change. Such a map of over 16 MiB, as 4,096 by 4,096 tiles are, stops every save of its scene. In a streamed cell, it stops a joiner from taking the world (`snapshot.too_large`) | Save a changed map as its generator and the tiles that differ, as a `TileWorld`'s `edits` are | A game draws or digs on generated maps of millions of tiles |
 
 ## Shipping
 

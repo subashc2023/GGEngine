@@ -1047,6 +1047,48 @@ fn instances_take_what_their_prefab_changes_and_keep_the_rest() {
     assert_eq!(world.hash(), hash, "nothing changed");
 }
 
+/// Tiles drawn on a prefab's generated map reach the instances nobody drew on, which a save then
+/// leaves to the prefab. A dug instance keeps its own.
+#[cfg(feature = "dev")]
+#[test]
+fn a_map_drawn_on_in_its_prefab_reaches_the_undrawn_instances() {
+    use crate::{TileGen, TileMap};
+
+    let mut drawing = Context::seeded(2);
+    let world = drawing.world_mut();
+    let generator = TileGen {
+        width: 12,
+        height: 8,
+        surface: 3,
+        ..TileGen::default()
+    };
+    let root = world.spawn((Transform::IDENTITY, TileMap::default(), generator));
+    let made = world.save_scene(&[root]).expect("saved");
+    crate::tile_gen::fill(world);
+    let draw = |world: &mut World, root, column, symbol| {
+        let map = world.get_mut::<TileMap>(root).expect("a map");
+        assert!(map.set(column, 6, symbol));
+        map.tiles.clone()
+    };
+    let drawn = draw(world, root, 2, '!');
+    let text = world.save_scene(&[root]).expect("saved");
+
+    let (mut cx, [prefab]) = with([("map.prefab", &made)]);
+    let world = cx.world_mut();
+    let spawned = [0; 2].map(|_| prefab.spawn(world, Transform::IDENTITY).expect("spawned"));
+    crate::tile_gen::fill(world);
+    let [undrawn, dug] = spawned;
+    let own = draw(world, dug, 4, '?');
+    let changed = world.overrides(undrawn).expect("loads").expect("a root");
+    assert_eq!(changed.fields, [], "as the prefab makes it");
+    refit(world, prefab, text.into());
+    crate::tile_gen::fill(world);
+    let tiles = spawned.map(|root| world.get::<TileMap>(root).expect("a map").tiles.clone());
+    assert_eq!(tiles, [drawn, own]);
+    let text = world.save_scene(&[undrawn]).expect("saved");
+    assert!(!text.contains("TileMap"), "{text}");
+}
+
 /// An entity whose prefab's file now puts it under an entity code moved under it stays where it is,
 /// and the refit warns `ecs.parent_cycle`.
 #[cfg(feature = "dev")]

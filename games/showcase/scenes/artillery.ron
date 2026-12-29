@@ -327,6 +327,7 @@
                 sampler: NearestClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (-17.5, 10.0, 0.02),
@@ -1412,6 +1413,7 @@
                 sampler: NearestClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (-17.5, 10.0, -0.01),
@@ -2622,6 +2624,7 @@
                 sampler: NearestClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (-17.5, 10.0, 0.0),

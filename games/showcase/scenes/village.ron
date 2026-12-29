@@ -189,6 +189,7 @@
                 sampler: LinearClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (-3.0, 2.0, -0.3),
@@ -824,6 +825,7 @@
                 sampler: NearestClamp,
                 membership: 1,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (0.0, 0.0, -1.0),
@@ -992,6 +994,7 @@
                 sampler: LinearClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Tint: ((1.0, 1.0, 1.0, 1.0)),
             Transform: (
@@ -8326,6 +8329,7 @@
                 sampler: LinearClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (-3.0, 2.0, -0.3),

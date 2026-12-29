@@ -340,6 +340,7 @@
                 sampler: NearestClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (0.0, 0.0, -0.05),
@@ -800,6 +801,7 @@
                 sampler: NearestClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (0.0, 0.0, 0.0),
@@ -1271,6 +1273,7 @@
                 sampler: NearestClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (0.0, 0.0, -0.09),
@@ -1681,6 +1684,7 @@
                 sampler: NearestClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (-9.0, 9.0, -0.2),
@@ -1876,6 +1880,7 @@
                 sampler: NearestClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (0.0, 0.0, -0.045),
@@ -2160,6 +2165,7 @@
                 sampler: NearestClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                made_tiles: 0,
             ),
             Transform: (
                 translation: (0.0, 0.0, -0.1),

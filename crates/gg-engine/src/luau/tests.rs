@@ -9984,9 +9984,10 @@ fn writing_generator_fields_on_tile_map_charges_for_refill_and_reverts() {
         .expect("change");
         BUDGET - host.shared.budget.get()
     };
+    // It pays for reading the tile the map holds too.
     assert_eq!(
         u64::from(paid_change - paid_noop),
-        hooks::tile_gen_fill(32 * 32)
+        hooks::tile_gen_fill(32 * 32) + hooks::tiles_read(8 + 1)
     );
 
     // 3. TerrainGen numeric (`seed`) and string (`river`) writes on a large TileMap fail and revert.

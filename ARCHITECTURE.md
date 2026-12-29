@@ -1263,11 +1263,13 @@ lines.
   from above, fills its entity's `TileMap` from a seed, so a scene holds a few numbers, not
   millions of tiles.
   - A scene saves a map as made with its `tiles` empty, and the map fills again as the scene
-    loads. The generator keeps a digest of the tiles it made, by which a save tells them.
+    loads. The map keeps a digest of the tiles a generator last made, by which a save and any
+    generator it's given later tell them from tiles drawn or dug.
   - A map drawn on or dug since saves its tiles whole, in a scene and in a streamed cell that goes
     out. It keeps them as its generator changes, warning (`tile_gen.kept`), until its `tiles` are
     emptied. So nothing a person drew or a player dug is lost to a generator.
   - Snapshots, as restarts, rollback and recordings take, keep the tiles as they are.
+  - Removing the generator saves the tiles, for a map made by hand from a generated start.
   - Integer hashes, value and gradient noise and IEEE arithmetic make the same map on every
     platform.
   - A `Sand` grid as its `shapes` make it saves the same way: its cells empty, made again from the
