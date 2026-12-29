@@ -76,6 +76,9 @@ pub struct Sand {
     /// Steps taken, which pick each step's rolls.
     pub steps: u64,
     /// The digest of the shapes and size that last made the grid, 0 before they have.
+    ///
+    /// It's odd while the cells are the shapes' work. It turns even once the grid has no shapes:
+    /// its cells are its own from then on, and come back once later shapes that hide them go.
     pub made: u64,
     /// The cells.
     pub cells: SandCells,
@@ -510,56 +513,71 @@ impl Sand {
         if self.repaints() {
             self.cells = self.painted();
             self.made = self.shapes_digest();
-        } else if (self.cells.width, self.cells.height) != (self.width, self.height) {
+        } else if !self.sized() {
             self.cells = self.cells.resized(self.width, self.height);
         }
-        self.cells.shaped = !self.shapes.is_empty();
+        match self.shapes.is_empty() {
+            true => self.made &= !1,
+            false => self.made |= 1,
+        }
     }
 
     /// Whether its shapes make its cells again: it has none, or the shapes changed since they made
     /// them.
     fn repaints(&self) -> bool {
-        !self.shapes.is_empty() && (self.cells.is_empty() || self.made != self.shapes_digest())
+        !self.shapes.is_empty() && (self.cells.is_empty() || !self.made_by_shapes())
+    }
+
+    /// Whether its shapes, as they are, last made its cells, even if they went and came back since.
+    fn made_by_shapes(&self) -> bool {
+        self.made | 1 == self.shapes_digest()
+    }
+
+    /// Whether its cells are of its size.
+    fn sized(&self) -> bool {
+        (self.cells.width, self.cells.height) == (self.width, self.height)
     }
 
     /// Whether [`make`](Self::make) changes it.
     fn unmade(&self) -> bool {
         self.cells.kept.is_some()
+            || (self.made & 1 == 0) != self.shapes.is_empty()
+            || !self.sized()
             || self.repaints()
-            || (self.cells.width, self.cells.height) != (self.width, self.height)
     }
 
     /// Whether [`show`](Self::show) changes it.
     fn unshown(&self) -> bool {
-        // One whose first shape came or last went says so ([`SandCells::shaped`]).
-        self.cells.shaped == self.shapes.is_empty()
-            || match &self.cells.kept {
-                Some(kept) => kept.shown_for != self.shapes_digest(),
-                None => self.unmade(),
-            }
+        match &self.cells.kept {
+            Some(kept) => kept.shown_for != self.shapes_digest(),
+            None => self.unmade(),
+        }
     }
 
     /// Shows the cells [`make`](Self::make) would make, keeping those it holds
     /// ([`SandCells`]). An empty grid has none to keep, so it's made.
     fn show(&mut self) {
-        let shaped = !self.shapes.is_empty();
-        if !shaped && let Some(kept) = self.cells.kept.take_if(|kept| kept.cells.shaped) {
+        if self.shapes.is_empty() {
             // Its last shapes went: it takes the cells they painted, not those of shapes before.
-            self.made = kept.shown_for;
+            if self.made & 1 == 1
+                && let Some(kept) = self.cells.kept.take()
+            {
+                self.made = kept.shown_for;
+            }
+            self.made &= !1;
         }
         self.cells.take_kept();
-        if !self.unmade() || self.cells.is_empty() {
+        let repaints = self.repaints();
+        if self.cells.is_empty() || (!repaints && self.sized()) {
             return self.make();
         }
-        self.cells.shaped &= shaped;
-        let shown = match self.repaints() {
+        let shown = match repaints {
             true => self.painted(),
             false => self.cells.resized(self.width, self.height),
         };
         let cells = std::mem::replace(&mut self.cells, shown);
         let shown_for = self.shapes_digest();
         self.cells.kept = Some(Box::new(Kept { cells, shown_for }));
-        self.cells.shaped = shaped;
     }
 
     /// Puts material `material` at `x` of row `y`, and returns whether the cell changed. The cell
@@ -610,8 +628,7 @@ impl Sand {
     fn making_work(&self) -> (u64, u64) {
         let mut cells = u64::from(self.width).saturating_mul(u64::from(self.height));
         if !self.repaints() {
-            let sized = (self.cells.width, self.cells.height) == (self.width, self.height);
-            return (if sized { 0 } else { cells }, 0);
+            return (if self.sized() { 0 } else { cells }, 0);
         }
         let named = self.materials.len().min(256) as u64;
         let mut bytes = 0u64;
@@ -805,7 +822,7 @@ impl Sand {
                 }
             }
         }
-        // Never 0, which is a grid not yet made.
+        // Never 0, which is a grid not yet made, nor even ([`Sand::made`]).
         digest.0 | 1
     }
 }
@@ -951,31 +968,28 @@ fn each(world: &mut World, stale: fn(&Sand) -> bool, make: fn(&mut Sand)) {
 
 /// `value`, the value of `entity`'s `component`, as a scene saves it: a grid as its shapes make it
 /// without its cells, which they make again as the scene loads, and `made` 0. So a scene saves
-/// alike before and after its grid is made ([`Hooks::saved`]). A grid whose cells moved or were
-/// painted since saves whole.
-fn saved(world: &World, entity: Entity, component: ComponentId, value: Value) -> Value {
+/// alike before and after its grid is made ([`Hooks::saved`]).
+///
+/// A grid whose cells moved or were painted since saves whole, `made` odd. A file with its shapes
+/// taken out has it so, and a frame turns it even, which a load does too.
+fn saved(world: &World, entity: Entity, component: ComponentId, mut value: Value) -> Value {
     if Some(component) != world.component::<Sand>() {
         return value;
     }
-    let as_made = |sand: &Sand| {
-        !sand.shapes.is_empty()
-            && (sand.cells.is_empty()
-                || sand.made != sand.shapes_digest()
-                || sand.cells == sand.painted())
+    let (Value::Struct(fields), Some(sand)) = (&mut value, world.get::<Sand>(entity)) else {
+        return value;
     };
-    match value {
-        Value::Struct(mut fields) if world.get::<Sand>(entity).is_some_and(as_made) => {
-            for (name, field) in &mut fields {
-                match &**name {
-                    "cells" => *field = Value::String(String::new()),
-                    "made" => *field = Value::UInt(0),
-                    _ => {}
-                }
-            }
-            Value::Struct(fields)
+    let as_made = !sand.shapes.is_empty()
+        && (sand.cells.is_empty() || !sand.made_by_shapes() || sand.cells == sand.painted());
+    for (name, field) in fields {
+        match &**name {
+            "cells" if as_made => *field = Value::String(String::new()),
+            "made" if as_made => *field = Value::UInt(0),
+            "made" if sand.made != 0 => *field = Value::UInt(sand.made | 1),
+            _ => {}
         }
-        value => value,
     }
+    value
 }
 
 /// The grid whose cells reach `at`, in the world, with the cell there: of several, the one of the

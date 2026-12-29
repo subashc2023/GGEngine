@@ -522,7 +522,7 @@ fn a_drawn_grid_keeps_its_cells_until_a_step() {
 
 /// A grid that had shapes since it was made keeps what the last of them painted once they go, not
 /// what earlier shapes did. From then on its cells are its own: a new first shape hides them, and an
-/// undo finds them.
+/// undo finds them. All of it holds with a restart before each edit.
 #[test]
 fn a_grid_keeps_what_its_last_shapes_painted() {
     let row = |material: &str, y: i32| SandShape {
@@ -535,33 +535,55 @@ fn a_grid_keeps_what_its_last_shapes_painted() {
         },
         ..SandShape::default()
     };
-    // As a scene's grid with shapes loads.
-    let mut sand = Sand {
-        cells: SandCells::default(),
-        ..Sand::new(4, 2, materials())
-    };
-    let mut edited = |shapes: &[SandShape], width: u32| {
-        (sand.shapes, sand.width) = (shapes.to_vec(), width);
+    for restarts in [false, true] {
+        // As a scene's grid with shapes loads.
+        let mut sand = Sand {
+            shapes: vec![row("rock", 0)],
+            cells: SandCells::default(),
+            ..Sand::new(4, 2, materials())
+        };
+        let edited = |sand: &mut Sand, shapes: &[SandShape], width: u32| {
+            if restarts {
+                *sand = Sand::from_value(&sand.to_value()).expect("read back");
+            }
+            let mut world = World::seeded(1);
+            let entity = world.spawn((std::mem::take(sand),));
+            // An edit shows the grids before and after it.
+            show(&mut world);
+            let grid = world.get_mut::<Sand>(entity).expect("a grid");
+            (grid.shapes, grid.width) = (shapes.to_vec(), width);
+            show(&mut world);
+            assert!(!world.query::<&Sand>().any(Sand::unshown));
+            *sand = world.get::<Sand>(entity).expect("a grid").clone();
+            rows(sand)
+        };
+        let mut edit = |shapes: &[SandShape], width: u32| edited(&mut sand, shapes, width);
+        assert_eq!(edit(&[row("rock", 0)], 4), ["####", "...."]);
+        assert_eq!(edit(&[row("wood", 1)], 4), ["....", "WWWW"]);
+        assert_eq!(edit(&[row("wood", 1)], 6), ["......", "WWWWWW"]);
+        assert_eq!(edit(&[], 6), ["......", "WWWWWW"], "the shapes went");
+        assert_eq!(edit(&[], 2), ["..", "WW"]);
+        assert_eq!(edit(&[row("rock", 0)], 2), ["##", ".."]);
+        assert_eq!(edit(&[row("rock", 1)], 2), ["..", "##"]);
+        assert_eq!(edit(&[], 6), ["......", "WWWWWW"], "undone");
+        // The undos before that paint the shapes again.
+        assert_eq!(edit(&[row("wood", 1)], 6), ["......", "WWWWWW"]);
+        assert_eq!(edit(&[row("rock", 0)], 4), ["####", "...."]);
+        assert_eq!(edit(&[], 4), ["####", "...."]);
+        assert_eq!(sand.cells.text(), "4x2:1*4,0*4");
+        // What was dug since the shapes made it stays as they go and come back.
+        edited(&mut sand, &[row("rock", 0)], 4);
+        assert!(sand.set(1, 0, 0));
+        assert_eq!(edited(&mut sand, &[], 4), ["#.##", "...."]);
+        assert_eq!(edited(&mut sand, &[row("rock", 0)], 4), ["#.##", "...."]);
+        // A file with its shapes taken out saves alike before and after a frame shows it.
+        sand.shapes.clear();
         let mut world = World::seeded(1);
-        let entity = world.spawn((std::mem::take(&mut sand),));
+        let entity = world.spawn((sand,));
+        let text = world.save_scene(&[entity]).expect("saved");
         show(&mut world);
-        assert!(!world.query::<&Sand>().any(Sand::unshown));
-        sand = world.get::<Sand>(entity).expect("a grid").clone();
-        rows(&sand)
-    };
-    assert_eq!(edited(&[row("rock", 0)], 4), ["####", "...."]);
-    assert_eq!(edited(&[row("wood", 1)], 4), ["....", "WWWW"]);
-    assert_eq!(edited(&[row("wood", 1)], 6), ["......", "WWWWWW"]);
-    assert_eq!(edited(&[], 6), ["......", "WWWWWW"], "the shapes went");
-    assert_eq!(edited(&[], 2), ["..", "WW"]);
-    assert_eq!(edited(&[row("rock", 0)], 2), ["##", ".."]);
-    assert_eq!(edited(&[row("rock", 1)], 2), ["..", "##"]);
-    assert_eq!(edited(&[], 6), ["......", "WWWWWW"], "undone");
-    // The undos before that paint the shapes again.
-    assert_eq!(edited(&[row("wood", 1)], 6), ["......", "WWWWWW"]);
-    assert_eq!(edited(&[row("rock", 0)], 4), ["####", "...."]);
-    assert_eq!(edited(&[], 4), ["####", "...."]);
-    assert_eq!(sand.cells.text(), "4x2:1*4,0*4");
+        assert_eq!(world.save_scene(&[entity]).expect("saved"), text);
+    }
 }
 
 /// Painting pours a circle of a material where a point is in the world, over what it's told, and

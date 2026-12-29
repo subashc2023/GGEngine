@@ -51,9 +51,6 @@ pub struct SandCells {
     pub(crate) materials_seen: u64,
     /// The cells the grid holds, while a frame shows others.
     pub(crate) kept: Option<Box<Kept>>,
-    /// Whether the grid had shapes when last made or shown, so that these are the shapes' work.
-    /// Without, they're the grid's own, which come back once the shapes that hid them go.
-    pub(crate) shaped: bool,
 }
 
 /// The cells a grid holds while a frame shows others.
@@ -82,7 +79,6 @@ impl Clone for SandCells {
             solid_of,
             materials_seen,
             kept,
-            shaped,
         } = source;
         (self.width, self.height) = (*width, *height);
         self.cells.clone_from(cells);
@@ -91,7 +87,6 @@ impl Clone for SandCells {
         self.solid_of = *solid_of;
         self.materials_seen = *materials_seen;
         self.kept.clone_from(kept);
-        self.shaped = *shaped;
     }
 }
 
