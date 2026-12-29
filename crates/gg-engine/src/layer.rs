@@ -999,6 +999,10 @@ pub(crate) struct Dev {
     prefab_folders: Vec<folders::Added>,
     /// The prefabs whose files hold a text that was refused, each once.
     pub(crate) refused_prefabs: Vec<RefusedPrefab>,
+    /// The files that text named and that didn't load, watched for a change.
+    unread: folders::Unread,
+    /// The world's `types_revision` as last seen, which moves as a component type is registered.
+    types_seen: u64,
     /// The world as edited, while a copy plays in its place ([`Stack::play`]).
     pub(crate) edited: Option<Edited>,
     /// The other scenes authors edited as a copy played them, in the order first edited.
@@ -1058,6 +1062,8 @@ impl Dev {
             sound_folders: Vec::new(),
             prefab_folders: Vec::new(),
             refused_prefabs: Vec::new(),
+            unread: folders::Unread::default(),
+            types_seen: 0,
             edited: None,
             kept: Vec::new(),
             authored: crate::edits::Authored::default(),

@@ -1862,6 +1862,27 @@ impl Lockstep {
         }
     }
 
+    /// Takes what this peer offered unanswered that no tick has applied, in their ticks' order: the
+    /// scripts and scene files saved. The rest is answered `net.ended`.
+    #[cfg(feature = "dev")]
+    pub(crate) fn unapplied(&mut self, world: &World) -> Vec<Outside> {
+        let edit = |line: &str| {
+            let read =
+                Text::parse(line, 1).and_then(|text| Edit::from_value(&text.edit_value(world)));
+            read.ok().map(Outside::Edit)
+        };
+        let mut left = Vec::new();
+        for inputs in self.ours.drain_values().chain(self.held.take()) {
+            let edits = inputs.edits.iter().filter(|(ticket, _)| ticket.is_none());
+            left.extend(edits.filter_map(|(_, line)| edit(line)));
+            let scenes = inputs.scenes.iter();
+            left.extend(scenes.filter_map(|(_, line)| scene_saved(line, world)));
+        }
+        let offered = self.offered.drain(..);
+        left.extend(offered.filter_map(|(ticket, input)| ticket.is_none().then_some(input)));
+        left
+    }
+
     /// What tick `tick` runs on: both peers' inputs, the host's first.
     ///
     /// The other's inputs are predicted to hold nothing until they've come. Once they have, it
@@ -1928,23 +1949,7 @@ impl Lockstep {
                     }
                     continue;
                 }
-                let read = Text::parse(&scene, 1).map(|text| text.value(cx.world()));
-                let saved = match &read {
-                    Ok(Value::List(save)) => match &save[..] {
-                        [
-                            Value::String(author),
-                            Value::String(text),
-                            Value::Bool(wrote),
-                        ] => Some(Outside::Scene {
-                            author: author.clone(),
-                            text: text.clone(),
-                            wrote: *wrote,
-                        }),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                match saved {
+                match scene_saved(&scene, cx.world()) {
                     Some(save) => merged.inputs.push((ticket, save)),
                     None => {
                         if let Some(unlogged) = self.bad_commands.log(self.clock.now()) {
@@ -2590,5 +2595,21 @@ impl Lockstep {
             }
             patches.applied = number;
         }
+    }
+}
+
+/// The scene file's save that `line` holds, as [`start_tick`](Lockstep::start_tick) writes it.
+fn scene_saved(line: &str, world: &World) -> Option<Outside> {
+    let Value::List(save) = Text::parse(line, 1).ok()?.value(world) else {
+        return None;
+    };
+    let [author, text, wrote] = <[Value; 3]>::try_from(save).ok()?;
+    match (author, text, wrote) {
+        (Value::String(author), Value::String(text), Value::Bool(wrote)) => Some(Outside::Scene {
+            author,
+            text,
+            wrote,
+        }),
+        _ => None,
     }
 }

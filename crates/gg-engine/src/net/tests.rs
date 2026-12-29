@@ -6255,6 +6255,14 @@ fn a_host_restarted_in_place_takes_its_scripts_from_its_snapshot_and_offers_its_
         assert!(start.elapsed() < PATIENCE, "never applied");
         host.turn();
     }
+
+    // One saved as the host leaves applies too, though no tick of the session's took it.
+    let last = spin("", 3);
+    let (stack, cx) = (&mut host.stack, &mut host.cx);
+    stack.offer_script(cx, name.clone(), last.clone());
+    cx.leave();
+    stack.take_asked(cx);
+    assert_eq!(applied(&host), [hop, (name, last)]);
 }
 
 /// A restart in place keeps the names a host gives the textures it adds.

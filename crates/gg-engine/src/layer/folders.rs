@@ -420,12 +420,15 @@ impl Context {
                     continue;
                 }
                 match self.add_prefab(&name, &path) {
-                    Ok(_) => info!(
-                        code = codes::PREFAB_ADDED.as_str(),
-                        prefab = &*file,
-                        name,
-                        "Added a prefab saved to its folder"
-                    ),
+                    Ok(_) => {
+                        info!(
+                            code = codes::PREFAB_ADDED.as_str(),
+                            prefab = &*file,
+                            name,
+                            "Added a prefab saved to its folder"
+                        );
+                        self.offer_loadable_again();
+                    }
                     Err(error) => {
                         gg_core::log_warn!(
                             error,
@@ -558,6 +561,44 @@ impl Added {
     fn failed(&mut self, path: PathBuf) {
         let then = stamp(&path);
         self.failed.push((path, then));
+    }
+}
+
+/// The files of the assets that text named and that didn't load, in a development build.
+///
+/// Each has the name the text gives, and its modified time and length then. The refused scenes and
+/// prefabs that name it are offered again once those change. A file that isn't there is the asset
+/// scan's to find.
+#[cfg(feature = "dev")]
+#[derive(Debug, Default)]
+pub(super) struct Unread {
+    files: Vec<(String, PathBuf, (SystemTime, u64))>,
+    looked: Option<Instant>,
+}
+
+#[cfg(feature = "dev")]
+impl Unread {
+    /// Watches the file at `path`, named `name`, which didn't load.
+    pub(super) fn failed(&mut self, name: &str, path: PathBuf) {
+        self.files.retain(|(failed, ..)| failed != name);
+        if let Some(then) = stamp(&path) {
+            self.files.push((name.to_owned(), path, then));
+        }
+    }
+
+    /// The names of the files that changed since they failed, if 200 ms have passed since the last
+    /// look. They're watched no longer.
+    pub(super) fn changed(&mut self) -> Vec<String> {
+        let now = Instant::now();
+        if self.files.is_empty() || self.looked.is_some_and(|looked| now - looked < LOOK) {
+            return Vec::new();
+        }
+        self.looked = Some(now);
+        let changed = |(_, path, then): &mut (String, PathBuf, _)| {
+            stamp(path).is_some_and(|now| now != *then)
+        };
+        let changed = self.files.extract_if(.., changed);
+        changed.map(|(name, ..)| name).collect()
     }
 }
 

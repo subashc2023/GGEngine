@@ -693,11 +693,21 @@ mod watch {
         /// A pull brings files with the assets they name, and the watch may read them before a scan
         /// finds the assets. No later look offers a text again.
         pub(crate) fn offer_refused_again(&mut self, came: impl Fn(&str) -> bool) {
-            let world = self.world();
-            let waits = |text: &str| {
+            self.offer_again(|world, text| {
                 let names = world.scene_assets(text);
                 names.is_ok_and(|names| names.iter().any(|asset| came(asset.name())))
-            };
+            });
+        }
+
+        /// Like [`offer_refused_again`](Self::offer_refused_again), for each text refused that
+        /// loads now, as once a prefab it links or a component type it names changed.
+        pub(crate) fn offer_loadable_again(&mut self) {
+            self.offer_again(|world, text| world.scene_loads(text).is_ok());
+        }
+
+        fn offer_again(&mut self, due: impl Fn(&World, &str) -> bool) {
+            let world = self.world();
+            let waits = |text: &str| due(world, text);
             let kept = self.dev.kept.iter().map(|kept| kept.file());
             let files = watched(&self.scene.scenes, self.dev.edited.as_ref()).chain(kept);
             let mut again: Vec<(String, Arc<str>)> = Vec::new();
@@ -751,6 +761,11 @@ mod watch {
     /// Applies `.ron` scene and cells-folder reloads sent back by `gg-watch` and synchronizes the
     /// watched scene files and cells folder with `gg-watch`, at a frame's start, between ticks.
     pub(crate) fn sync_watch(cx: &mut Context, stack: &mut Stack) {
+        // A joiner's files are its host's once the host's world comes. Until then its own saves
+        // wait, for the run may leave without that world.
+        if !stack.watches_files() && !cx.session.took_world {
+            return;
+        }
         let reloaded = mem::take(&mut cx.scene.scenes.dev.reloaded);
         let reloaded_cells = cx.scene.scenes.dev.reloaded_cells.take();
         if !stack.watches_files() || cx.reads_package() {

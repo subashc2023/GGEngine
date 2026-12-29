@@ -124,7 +124,13 @@ impl Context {
                     (Err(error), Asset::Prefab(_)) if stand_in => {
                         self.stand_in_prefab(name, path.as_deref(), &error);
                     }
-                    (Err(error), _) => failed.push((name, error)),
+                    (Err(error), _) => {
+                        #[cfg(feature = "dev")]
+                        if let (Some(path), Some(root)) = (&path, &self.project.root) {
+                            self.dev.unread.failed(name, root.join(&**path));
+                        }
+                        failed.push((name, error));
+                    }
                 }
             }
             if !tried.is_empty() {

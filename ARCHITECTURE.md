@@ -1226,6 +1226,7 @@ lines.
   - A scene file saved while the game runs applies as operations, from what the file held to what
     it holds. Changes the game made that the file doesn't make are kept
     ([scene_files.rs](crates/gg-engine/src/scene_files.rs)).
+  - A scene or prefab file refused because something it names doesn't load applies once that does.
 - **The open scene.** A project's game has one scene open.
   - The tool API's `scene` opens, saves and empties it.
   - The open scene owns its file's entities and the edits the authors above made in it. It never
@@ -1681,7 +1682,7 @@ A game can also host and join sessions from its own UI, so its players need no f
   - They are the tool API's and the game's own Inspector's edits, scene files' and scripts' saves,
     `gg run`'s patches, and commands of a queue that edits (`Commands::edits`).
   - Each applies once, at a tick run on both peers' inputs. So the authors' logs undo through a
-    world taken back.
+    world taken back. A file's save that no tick had applied applies as the host leaves.
   - Only the host watches scene files and scripts, and the host picks each patch's tick.
   - So both peers refuse a joiner's edit of a script or a scene file's text, its scene file's save
     and its renewal (`net.bad_command`). A joiner's text never runs as its host's game code.

@@ -671,8 +671,9 @@ impl World {
     ///
     /// An instance of another prefab, whose text doesn't load as it is, takes nothing.
     ///
-    /// Fails like `Expanding::template` for a prefab as it was or as `texts` hold it. An example
-    /// is `scene.prefab_cycle` for a text that links its own prefab.
+    /// Fails like `Expanding::template` for a prefab as it was or as `texts` hold it, with
+    /// instances here or without. An example is `scene.prefab_cycle` for a text that links its own
+    /// prefab.
     #[cfg(feature = "dev")]
     #[doc(hidden)]
     pub fn refits_all(&self, texts: &[(Prefab, Arc<str>)]) -> Result<Refits> {
@@ -709,6 +710,9 @@ impl World {
             };
             claimed.extend(old.ids[1..].iter().copied());
             instances.push((old, new));
+        }
+        for &(prefab, _) in texts {
+            now.template(self, prefab)?;
         }
         Ok(Refits {
             world: self.serial,

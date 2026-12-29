@@ -492,7 +492,7 @@ impl Stack {
                     if matches!(net, Session::Client(_)) {
                         cx.drop_asks(|_| true);
                     }
-                    net.ended();
+                    self.end(cx, net);
                 }
                 let player = session.player();
                 info!(player, "Started the session the game asked for");
@@ -505,12 +505,41 @@ impl Stack {
                         Session::Peer(peer) => peer.carry_actions(cx, self.ticking.tickers.len()),
                         Session::Server(_) => {}
                     }
-                    net.ended();
+                    self.end(cx, net);
                     info!("Left the session, as the game asked");
                 }
             }
         }
         self.tell_session(cx);
+    }
+
+    /// Ends `net`, the session the run left.
+    ///
+    /// The scripts and scene files saved in it that no tick had applied apply now, as those saved
+    /// in a run alone do. The watches have read them, so they'd offer none of them again.
+    fn end(&mut self, cx: &mut Context, net: Session) {
+        net.ended();
+        #[cfg(feature = "dev")]
+        if let Session::Peer(mut peer) = net {
+            for saved in peer.unapplied(cx.world()) {
+                match saved {
+                    Outside::Edit(edit) => {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "`Hosts::reload` warns of a script that fails"
+                        )]
+                        let _ = self.edit(cx, edit);
+                    }
+                    Outside::Scene {
+                        author,
+                        text,
+                        wrote,
+                    } => self.offer_save(cx, author, text, wrote),
+                }
+            }
+        }
+        #[cfg(not(feature = "dev"))]
+        let _ = cx;
     }
 
     /// The session's [`Session::status`] after this frame's turn.
@@ -1884,7 +1913,7 @@ impl Stack {
             if let Session::Peer(peer) = &net {
                 peer.carry_actions(cx, self.ticking.tickers.len());
             }
-            net.ended();
+            self.end(cx, net);
         }
         let mods = crate::reflect::list(off);
         error!(

@@ -1980,6 +1980,78 @@ fn a_file_put_back_before_its_save_applies_applies_as_put_back() {
     assert_eq!(&*cx.scene.scenes.files[0].text, old);
 }
 
+/// A scene file saved in a lockstep session that ends before the save's tick applies as the run
+/// leaves, to both worlds. The host's own save of its scene still sets back nothing of the copy's.
+#[test]
+fn a_file_saved_as_a_session_ends_applies_as_the_run_leaves() {
+    // Offered alone, and gone into the inputs of a tick to come.
+    for ticks in [0, 1] {
+        let dir = Scratch::new("scene-files-session-ends");
+        let (mut cx, mut stack, main) = playing(&dir);
+        let net = Net::Host(crate::args::Listen::at("127.0.0.1:0"));
+        let code = crate::net::TESTED;
+        let hosts = |cx: &mut Context, stack: &mut Stack| {
+            let net = Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]);
+            stack.lockstep(net.expect("hosting"));
+            look_now(cx, stack);
+        };
+        let leaves = |cx: &mut Context, stack: &mut Stack| {
+            for number in 0..ticks {
+                assert!(stack.tick(cx, Tick { number }), "{number}");
+            }
+            cx.session.asked = Some(crate::layer::Asked::Leave);
+            stack.take_asked(cx);
+        };
+        let path = dir.0.join("scenes/main.ron");
+        let mut file = load_transforms(&fs::read_to_string(&path).expect("read"));
+        let entity = file.entity(main).expect("one");
+        file.insert(entity, Transform::from_translation(DVec3::X))
+            .expect("alive");
+        hosts(&mut cx, &mut stack);
+        save(&path, &file.save_scene(&[entity]).expect("saved"), 2);
+        look_now(&mut cx, &mut stack);
+        assert_eq!(x(cx.world(), main), 0.0, "at a tick to come");
+        leaves(&mut cx, &mut stack);
+        assert_eq!((x(cx.world(), main), x(held(&cx), main)), (1.0, 1.0));
+
+        apply(&mut cx, &mut stack, "gg", vec![set_x(main, 2.0)]);
+        hosts(&mut cx, &mut stack);
+        open_scene::save(&mut cx, None, true).expect("saved");
+        look_now(&mut cx, &mut stack);
+        let copied = cx.world().entity(main).expect("alive");
+        let moved = Transform::from_translation(DVec3::X * 5.0);
+        cx.world_mut().insert(copied, moved).expect("alive");
+        leaves(&mut cx, &mut stack);
+        assert_eq!((x(cx.world(), main), x(held(&cx), main)), (5.0, 2.0));
+        assert!(!open_scene::unsaved(&mut cx, 0));
+        open_scene::save(&mut cx, None, false).expect("the file as last applied");
+    }
+}
+
+/// A scene file saved while the run waits to join a session applies once the run leaves unjoined.
+#[test]
+fn a_file_saved_while_a_run_waits_to_join_applies_once_it_leaves() {
+    let dir = Scratch::new("scene-files-unjoined");
+    let (mut cx, mut stack, main) = playing(&dir);
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bound");
+    let address = silent.local_addr().expect("bound").to_string();
+    let net = Net::Join(crate::args::Endpoint::Address(address));
+    let code = crate::net::TESTED;
+    stack.lockstep(Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]).expect("joining"));
+    let mut file = load_transforms(&fs::read_to_string(dir.0.join("scenes/main.ron")).unwrap());
+    let entity = file.entity(main).expect("one");
+    file.insert(entity, Transform::from_translation(DVec3::X))
+        .expect("alive");
+    let text = file.save_scene(&[entity]).expect("saved");
+    let read = ("scenes/main.ron".to_owned(), Ok(text.into()));
+    cx.scene.scenes.dev.reloaded.push(read);
+    sync_watch(&mut cx, &mut stack);
+    cx.session.asked = Some(crate::layer::Asked::Leave);
+    stack.take_asked(&mut cx);
+    sync_watch(&mut cx, &mut stack);
+    assert_eq!((x(cx.world(), main), x(held(&cx), main)), (1.0, 1.0));
+}
+
 /// The open scene owns its file's entities and those clients make into it.
 ///
 /// It doesn't own the game's, nor another scene file's. An entity its file's save deleted stays
@@ -2671,6 +2743,86 @@ fn a_file_naming_an_asset_by_id_before_a_scan_finds_it_applies_after() {
     check_holds(&cx, &scene);
     stack.stop(&mut cx);
     check_holds(&cx, &scene);
+}
+
+/// A scene's and a prefab's files, refused as a prefab they link doesn't load, apply once its file
+/// is fixed, in the copy and the world as edited.
+///
+/// The prefab's text reads and names what isn't there, or doesn't read. A look at a folder of
+/// prefabs may load the file before anything else sees it fixed.
+#[test]
+fn files_refused_for_a_prefab_they_link_apply_once_its_file_is_fixed() {
+    let lamp = prefab(&[(0xa1, None), (0xb2, Some(0xa1))]);
+    let of_a = "\"0000000000000030\": (PrefabRoot: (\"a.prefab\"), Transform: ()),\n";
+    let (unknown, cut) = (lamp.replace("Transform", "Lantern"), lamp.replace("})", ""));
+    for (name, broken, folder) in [
+        ("prefab-unknown", &unknown, false),
+        ("prefab-cut", &cut, false),
+        ("prefab-cut-folder", &cut, true),
+    ] {
+        let (dir, path, mut cx, mut stack) = lamps(name, &lamp_scene("b.prefab", of_a));
+        stack.play(&mut cx, 0);
+        cx.take_reloaded(false);
+        let file = dir.0.join("c/c.prefab");
+        fs::create_dir(dir.0.join("c")).expect("a directory");
+        if folder {
+            cx.add_prefabs(dir.0.join("c")).expect("none yet");
+        }
+        save(&file, broken, 0);
+        let a = cx.world().assets().prefab("a.prefab").expect("loaded");
+        let grown = "(entities: {\n\"00000000000000a1\": (Transform: ()),\n\"00000000000000b7\": \
+                     (Parent: (\"00000000000000a1\"), PrefabRoot: (\"c/c.prefab\"), Transform: \
+                     ()),\n})\n";
+        cx.reload_prefab(a, &dir.0.join("a.prefab"), grown.to_owned(), false);
+        let scene = lamp_scene("c/c.prefab", of_a);
+        save(&path, &scene, 2);
+        look_now(&mut cx, &mut stack);
+        let refused = cx.dev.reload.as_ref().expect("a refusal");
+        assert!(refused.error.is_some(), "{name}");
+
+        save(&file, &lamp, 2);
+        // The watch reads a loaded prefab again.
+        if let Some(c) = cx.world().assets().prefab("c/c.prefab") {
+            cx.reload_prefab(c, &file, lamp.clone(), false);
+        }
+        cx.look_folders(false);
+        cx.take_reloaded(false);
+        sync_watch(&mut cx, &mut stack);
+        assert_eq!(cx.dev.reload.as_ref().expect("applied").error, None);
+        for world in [cx.world(), held(&cx)] {
+            assert!(world.entity(part(0x30, 0xb7)).is_some(), "{name}");
+        }
+        check_holds(&cx, &scene);
+        stack.stop(&mut cx);
+        check_holds(&cx, &scene);
+    }
+}
+
+/// A prefab without an instance keeps the text that loads as its file is saved with one that
+/// doesn't, and takes that once the component it names is registered.
+#[test]
+fn a_prefab_without_instances_keeps_the_text_that_loads() {
+    #[derive(Clone, Debug, Default, crate::Component)]
+    struct Lantern;
+
+    let (dir, _, mut cx, _) = lamps("prefab-alone", &lamp_scene("b.prefab", ""));
+    let file = dir.0.join("a.prefab");
+    let a = cx.add_prefab("a", &file).expect("loaded");
+    let text = |cx: &Context| {
+        cx.world()
+            .assets()
+            .prefab_text(a)
+            .expect("read")
+            .to_string()
+    };
+    let was = text(&cx);
+    let lantern = was.replace("Transform: ()", "Transform: (), Lantern: ()");
+    cx.reload_prefab(a, &file, lantern.clone(), false);
+    cx.take_reloaded(false);
+    assert_eq!(text(&cx), was);
+    cx.world_mut().register::<Lantern>().expect("registered");
+    cx.take_reloaded(false);
+    assert_eq!(text(&cx), lantern);
 }
 
 /// Unlinking an instance puts its entities into the open scene, which a save then writes.

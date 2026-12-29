@@ -41,8 +41,10 @@ impl Context {
     /// It sends the reload thread the shaders added since. It puts each asset the thread read
     /// again in place of the one loaded, under the same handle
     /// ([`reload_texture`](Self::reload_texture), [`reload_model`](Self::reload_model),
-    /// [`reload_font`](Self::reload_font)). First it reloads the refused prefabs due again
-    /// ([`offer_refused_again`](Self::offer_refused_again)).
+    /// [`reload_font`](Self::reload_font)). It also has the texts refused that may load now offered
+    /// again ([`offer_refused_again`](Self::offer_refused_again)): those naming an asset that
+    /// didn't load and whose file changed since, or a component type registered since. It reloads
+    /// the prefabs due again before the assets read and after them.
     ///
     /// - The next frame handed off draws a reloaded texture, model or font.
     /// - A sound's next play plays the new sound (`Sound reloaded`).
@@ -53,11 +55,15 @@ impl Context {
     /// rereads are all in place ([`assets_looked`](Self::assets_looked)).
     #[cfg(feature = "dev")]
     pub(crate) fn take_reloaded(&mut self, recorded: bool) {
-        let refused = &mut self.dev.refused_prefabs;
-        let due: Vec<_> = refused.extract_if(.., |refused| refused.again).collect();
-        for due in due {
-            self.reload_prefab(due.prefab, &due.path, due.text, recorded);
+        let types = self.world.types_revision();
+        if std::mem::replace(&mut self.dev.types_seen, types) != types {
+            self.offer_loadable_again();
         }
+        let changed = self.dev.unread.changed();
+        if !changed.is_empty() {
+            self.offer_refused_again(|name| changed.iter().any(|changed| changed == name));
+        }
+        self.reload_refused(recorded);
         let Some(hot_reload) = &mut self.dev.hot_reload else {
             return;
         };
@@ -126,8 +132,20 @@ impl Context {
                 }
             }
         }
+        self.reload_refused(recorded);
         if let Some(hot_reload) = &mut self.dev.hot_reload {
             hot_reload.taken_up_to(seen);
+        }
+    }
+
+    /// Reloads each refused prefab due again, and those that one of them lets load.
+    #[cfg(feature = "dev")]
+    fn reload_refused(&mut self, recorded: bool) {
+        let refused = |cx: &Self| (cx.dev.refused_prefabs.iter()).position(|refused| refused.again);
+        // It ends: only a prefab that takes its text makes others due, and it's refused no more.
+        while let Some(at) = refused(self) {
+            let due = self.dev.refused_prefabs.remove(at);
+            self.reload_prefab(due.prefab, &due.path, due.text, recorded);
         }
     }
 
@@ -385,8 +403,8 @@ impl Context {
     /// - What the text names is loaded first.
     /// - Text that doesn't load into the world (an unknown type, a prefab that links it) warns
     ///   with its error's code. The prefab and its instances stay as they were. The text is kept
-    ///   for once the database gains an asset it names
-    ///   ([`offer_refused_again`](Self::offer_refused_again)).
+    ///   for once it may load ([`offer_refused_again`](Self::offer_refused_again)).
+    /// - Once it takes the text, scene files and prefabs refused for it are offered again.
     #[cfg(feature = "dev")]
     pub(crate) fn reload_prefab(
         &mut self,
@@ -475,6 +493,7 @@ impl Context {
             }
         });
         self.dev.advance_edit(true);
+        self.offer_loadable_again();
         Ok(())
     }
 
