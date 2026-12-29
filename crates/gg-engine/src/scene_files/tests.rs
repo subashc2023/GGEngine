@@ -2532,7 +2532,8 @@ fn the_open_scene_lets_go_of_gone_entities_as_the_log_does() {
         [kept],
         "no log of a restored run undoes the delete"
     );
-    // A create undone keeps its ID for the redo, until the next edit drops the redo.
+    // A create undone keeps its ID for the redo, until the author's step after the edit that
+    // replaces the redo.
     let undo = Edit::Undo {
         author: "agent".to_owned(),
         force: false,
@@ -2546,6 +2547,7 @@ fn the_open_scene_lets_go_of_gone_entities_as_the_log_does() {
     );
     assert!(made.iter().all(|&id| cx.world().entity(id).is_none()));
     apply(&mut cx, &mut stack, "agent", vec![set_x(ids[0], 1.0)]);
+    apply(&mut cx, &mut stack, "agent", vec![set_x(ids[0], 2.0)]);
     assert!(cx.scene.scenes.open.made.is_empty(), "let go with the redo");
 }
 
@@ -3661,4 +3663,50 @@ fn local_snapshot_preserves_external_scene_paths_while_sent_and_took_root_them()
         PathBuf::new(),
         "took snapshot clears external scene path in held edited world"
     );
+}
+
+/// A scene file's save refused after its first round leaves the edits undone from that file's
+/// history to redo. While a copy plays, it does in the world as edited too.
+///
+/// The round makes an entity. The rest puts `b` under `a`, which another author put under `b`.
+#[test]
+fn a_save_refused_after_its_first_round_keeps_what_its_file_can_redo() {
+    for plays in [false, true] {
+        let dir = Scratch::new(&format!("scene-refused-round-{plays}"));
+        let (mut file, ids) = project(&dir.0, 2);
+        let mut cx = started(&dir.0);
+        let mut stack = Stack::default();
+        look_now(&mut cx, &mut stack);
+        let main = dir.0.join("scenes").join("main.ron");
+        let [a, b] = [0, 1].map(|at| file.entity(ids[at]).expect("alive"));
+        file.get_mut::<Transform>(a).expect("placed").translation.x = 3.0;
+        save(&main, &file.save_scene(&[a, b]).expect("saved"), 2);
+        look_now(&mut cx, &mut stack);
+        client(&mut cx, &mut stack, step("scenes/main.ron", true));
+        assert_eq!(x(cx.world(), ids[0]), 0.0);
+        if plays {
+            stack.play(&mut cx, 0);
+        }
+        let under = Operation::Reparent {
+            entity: ids[0],
+            parent: Some(ids[1]),
+        };
+        apply(&mut cx, &mut stack, "agent", vec![under]);
+        let made = file.spawn(Transform::IDENTITY);
+        file.set_parent(b, Some(a)).expect("no cycle");
+        save(&main, &file.save_scene(&[a, made]).expect("saved"), 4);
+        look_now(&mut cx, &mut stack);
+        let refused = cx.dev.reload.as_ref().expect("a refusal");
+        assert_eq!(refused.error.as_deref(), Some("ecs.parent_cycle"));
+        let made = file.id(made).expect("alive");
+        assert!(cx.world().entity(made).is_none(), "rolled back");
+        client(&mut cx, &mut stack, step("scenes/main.ron", false));
+        assert!(stack.take_not_kept().is_none());
+        assert_eq!(x(cx.world(), ids[0]), 3.0, "redone");
+        if plays {
+            stack.stop(&mut cx);
+            assert_eq!(x(cx.world(), ids[0]), 3.0, "in the world as edited too");
+            assert!(cx.world().entity(made).is_none(), "rolled back");
+        }
+    }
 }

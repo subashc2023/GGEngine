@@ -279,8 +279,20 @@ impl Authors {
         &mut self.logs[at]
     }
 
-    /// How many edits the logs hold, done and undone. None if the logs are another world's.
+    /// How many edits the logs hold, done, undone and replaced ([`Log::replaced`]). None if the
+    /// logs are another world's.
+    ///
+    /// Those replaced count so that a refused append, which gives them back as it drops its edit,
+    /// leaves one fewer.
+    #[cfg(feature = "dev")]
     pub(crate) fn entries(&self, world: &World) -> usize {
+        let logs = self.logs.iter().map(|author| author.log.replaced());
+        let current = self.world == Some(world.serial());
+        self.steppable(world) + logs.filter(|_| current).sum::<usize>()
+    }
+
+    /// How many edits the authors could undo or redo. None if the logs are another world's.
+    pub(crate) fn steppable(&self, world: &World) -> usize {
         let current = self.world == Some(world.serial());
         let logs = self.logs.iter().filter(|_| current);
         logs.map(|author| author.log.edits().len() + author.log.undone().len())

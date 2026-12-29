@@ -736,7 +736,7 @@ impl Context {
             // so nothing is freed twice. A rewind's copies go too, as the joiner starts with none.
             // Physics is made again from the components, as the joiner makes its own.
             Edit::Renew => {
-                let dropped = self.scene.authors.entries(&self.world);
+                let dropped = self.scene.authors.steppable(&self.world);
                 let kept = self.scene.scenes.open.kept_gone(&self.world);
                 self.scene.authors.clear(&mut self.world);
                 self.world.renew();

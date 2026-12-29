@@ -318,7 +318,7 @@ mod tests {
     use crate::reflect::Reflect;
     use crate::scene_files::SceneFile;
     use crate::snapshot::{Of, Playback, write_paused};
-    use crate::{Entity, MeshDraw, ModelNode, Name, Transform};
+    use crate::{Entity, MeshDraw, ModelNode, Name, PrefabRoot, Transform};
 
     fn snapshot(cx: &Context) -> Snapshot {
         let run = match &cx.dev.edited {
@@ -490,10 +490,17 @@ mod tests {
         world.insert(kids[1], back).expect("alive");
         let root = model.spawn(world, Transform::IDENTITY);
         let copies = [0; 3].map(|_| model.spawn(world, Transform::IDENTITY));
-        let lamps = [0; 3].map(|_| {
+        let lamps = [0; 6].map(|_| {
             let lamp = lamp.spawn(world, Transform::IDENTITY);
             lamp.expect("spawned")
         });
+        // Code has changed the last three's entities.
+        let bulbs = [3, 4, 5].map(|at| world.get::<PointsAt>(lamps[at]).expect("one").target);
+        for bulb in [bulbs[0], bulbs[2]] {
+            world.set_parent(bulb, None).expect("no cycle");
+        }
+        world.remove::<Name>(lamps[3]).expect("alive");
+        world.despawn(bulbs[1]).expect("alive");
         let draw = MeshDraw::from_parts(0, 0, true, false, &[7]).expect("a draw");
         let drawn = world.spawn((Transform::IDENTITY, draw));
         stack.attach(&mut cx).expect("attached");
@@ -531,6 +538,21 @@ mod tests {
             },
             remove(lamps[1], "PrefabRoot"),
             delete(lamps[2]),
+            Operation::Add {
+                entity: id(bulbs[0]),
+                component: "PrefabRoot".into(),
+                value: PrefabRoot(lamp).to_value(),
+            },
+            Operation::Unlink {
+                entity: id(lamps[3]),
+            },
+            Operation::Unlink {
+                entity: id(lamps[4]),
+            },
+            Operation::Reparent {
+                entity: id(bulbs[2]),
+                parent: Some(id(lamps[5])),
+            },
             delete(top),
             delete(outside[0]),
         ];

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use gg_core::{Error, base64};
 use serde::{Deserialize, Serialize};
 
+use super::unlinked::{How, Unlike};
 use super::{
     Entity, EntityId, Excluded, Expanding, Inverse, Linked, Operation, Parent, Prefab, PrefabRoot,
     Row, Taken, Template, Undo, World, holds_opaque,
@@ -100,6 +101,16 @@ enum Action {
         row: SavedRows,
     },
     Uncreate(Vec<u64>),
+    /// An unlink's undo: `link`, and how the unlink found the instance's entities.
+    Link {
+        link: Box<Action>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        unlike: Vec<(u64, SavedHow)>,
+    },
+    TakeOut {
+        reparent: Box<Action>,
+        root: u64,
+    },
     Restore {
         taken: SavedTaken,
         created: bool,
@@ -121,6 +132,15 @@ enum Action {
     },
     /// What the refusal of an undo or redo says.
     Lost(String),
+}
+
+/// A [`How`], its component by name and its prefab as a link of the entity to it.
+#[derive(Serialize, Deserialize)]
+enum SavedHow {
+    Gone,
+    Under(Option<u64>),
+    Lacks(String),
+    Links(Box<Action>),
 }
 
 /// Entities an edit took out, in its order.
@@ -229,6 +249,7 @@ impl Inverse {
                 }
                 Undo::Exclusive { undo, .. } => each(undo, taken),
                 Undo::Apply(_)
+                | Undo::TakeOut { .. }
                 | Undo::Set { .. }
                 | Undo::Put { .. }
                 | Undo::Uncreate(_)
@@ -349,13 +370,39 @@ impl Undo {
                     spawned: spawned.iter().map(|id| id.get()).collect(),
                 }
             }
-            Self::Link { entity, column } => {
+            Self::Link {
+                entity,
+                column,
+                unlike,
+            } => {
                 let &PrefabRoot(prefab) = column.vec::<PrefabRoot>().first().expect("an unlink's");
-                saving.operation(&Operation::Link {
-                    entity: *entity,
-                    prefab,
-                })?
+                let link = |entity, prefab| {
+                    let link = saving.operation(&Operation::Link { entity, prefab })?;
+                    Ok::<_, String>(Box::new(link))
+                };
+                let mut saved = Vec::with_capacity(unlike.len());
+                for &Unlike { entity, how } in unlike {
+                    let how = match how {
+                        How::Gone => SavedHow::Gone,
+                        How::Under(up) => SavedHow::Under(up.map(EntityId::get)),
+                        How::Lacks(component) => match world.components.name_of(component) {
+                            Some(name) => SavedHow::Lacks(name.to_owned()),
+                            // No prefab gives a type that's gone.
+                            None => continue,
+                        },
+                        How::Links(prefab) => SavedHow::Links(link(entity, prefab)?),
+                    };
+                    saved.push((entity.get(), how));
+                }
+                Action::Link {
+                    link: link(*entity, prefab)?,
+                    unlike: saved,
+                }
             }
+            Self::TakeOut { reparent, root } => Action::TakeOut {
+                reparent: Box::new(saving.operation(reparent)?),
+                root: root.get(),
+            },
             Self::Model {
                 entity,
                 inner,
@@ -693,9 +740,12 @@ impl SavedInverse {
                     rows.push(&taken.rows);
                     break;
                 }
-                Action::Apply(_) | Action::Naming(..) | Action::Uncreate(_) | Action::Lost(_) => {
-                    break;
-                }
+                Action::Apply(_)
+                | Action::Naming(..)
+                | Action::Uncreate(_)
+                | Action::Link { .. }
+                | Action::TakeOut { .. }
+                | Action::Lost(_) => break,
             };
         }
         rows.into_iter().flat_map(SavedRows::named)
@@ -806,6 +856,45 @@ impl Action {
                 }
                 Undo::Uncreate(made)
             }
+            Self::Link { link, unlike } => {
+                let (entity, prefab) = match link.restore(with, changed)? {
+                    Undo::Apply(Operation::Link { entity, prefab }) => (entity, prefab),
+                    lost @ Undo::Lost(_) => return Some(lost),
+                    _ => return None,
+                };
+                let mut found = Vec::with_capacity(unlike.len());
+                for (entity, how) in unlike {
+                    let how = match how {
+                        SavedHow::Gone => How::Gone,
+                        SavedHow::Under(None) => How::Under(None),
+                        SavedHow::Under(Some(up)) => How::Under(Some(id(up)?)),
+                        SavedHow::Lacks(name) => match world.components.named(&name) {
+                            Some(component) => How::Lacks(component),
+                            None => continue,
+                        },
+                        SavedHow::Links(link) => match link.restore(with, changed)? {
+                            Undo::Apply(Operation::Link { prefab, .. }) => How::Links(prefab),
+                            lost @ Undo::Lost(_) => return Some(lost),
+                            _ => return None,
+                        },
+                    };
+                    let entity = id(entity)?;
+                    found.push(Unlike { entity, how });
+                }
+                Undo::Link {
+                    entity,
+                    column: Box::new(vec![PrefabRoot(prefab)]),
+                    unlike: found,
+                }
+            }
+            Self::TakeOut { reparent, root } => match reparent.restore(with, changed)? {
+                Undo::Apply(reparent @ Operation::Reparent { .. }) => Undo::TakeOut {
+                    reparent,
+                    root: id(root)?,
+                },
+                lost @ Undo::Lost(_) => lost,
+                _ => return None,
+            },
             Self::Restore { taken, created } => match taken.restore(with, changed)? {
                 Ok(given) if given.taken.is_empty() => return None,
                 Ok(given) => Undo::Restore {

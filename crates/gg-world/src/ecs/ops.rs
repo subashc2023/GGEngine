@@ -17,6 +17,7 @@ mod history;
 pub(super) use history::{
     Decoded, Handle, Handles, Restoring, SavedInverse, SavedRows, Saving, handle,
 };
+mod unlinked;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -35,6 +36,7 @@ use super::{Entity, EntityId, MAX_HIERARCHY_DEPTH, Parent, World};
 use crate::codes;
 use crate::reflect::{self, Ident, Reflect, Step, Value};
 use crate::{Model, ModelNode, ModelRoot, Prefab, PrefabRoot};
+use unlinked::Unlike;
 
 /// An authoring change to a world by a person or an agent; a [`Log`](super::Log) applies and
 /// undoes it.
@@ -143,7 +145,7 @@ pub enum Operation {
     /// It removes the root's `PrefabRoot`. The instance's entities keep their IDs and become the
     /// root's own.
     Unlink { entity: EntityId },
-    /// Links `entity` to `prefab`, like an unlink's undo.
+    /// Links `entity` to `prefab`, as it was before an unlink.
     ///
     /// It gives `entity` a `PrefabRoot` and spawns nothing. The subtree already holds the prefab's
     /// entities under the IDs the instance mixes. Each has the components the prefab gives it, as
@@ -364,12 +366,24 @@ enum Undo {
     },
     /// Gives instance root `entity` back the `PrefabRoot` an unlink took (a one-row column).
     ///
-    /// It is checked like a link of its prefab, because the world may have changed. A
+    /// It is checked ([`World::can_link_back`]), because the world may have changed. A
     /// [roll back](World::roll_back) skips the check, because it finds the world as the unlink
     /// left it.
     Link {
         entity: EntityId,
         column: Box<dyn AnyColumn>,
+        /// How the unlink found the instance's entities otherwise than the prefab gives them, as
+        /// code had changed them. Mostly empty.
+        unlike: Vec<Unlike>,
+    },
+    /// Applies `reparent`, which takes its entity back out of the instance rooted at `root`.
+    ///
+    /// Code had taken the entity out, and the reparent this undoes put it back under the instance,
+    /// whose prefab gives it. Every other operation that takes such an entity out is refused. So
+    /// is this one where another instance gives the entity since.
+    TakeOut {
+        reparent: Operation,
+        root: EntityId,
     },
     /// Undoes a [`ModelRoot`] change on `entity` while restoring its vacated [`ModelNode`]
     /// subtrees `nodes` with their exact handles and IDs.
@@ -657,7 +671,7 @@ impl World {
     /// - `ops.other_world`: another world's inverse, such as one from before a restore.
     /// - If the inverse is an operation, the refusals of that operation.
     /// - A link (an unlink's inverse): like a link, such as `ecs.prefab_missing` for a prefab
-    ///   entity gone since.
+    ///   entity gone since. One the unlink found gone or moved refuses nothing.
     /// - Taking out what a create made: `ecs.no_entity` for the entity gone since;
     ///   `ecs.has_children` for children since that the create didn't make.
     /// - Giving back what a remove or delete took: `ecs.no_entity` for an entity gone since or a
@@ -807,32 +821,31 @@ impl World {
         if let Undo::Relink { .. } = undo {
             return self.relink_back(undo);
         }
-        // Checked like a link, because the subtree may differ from the prefab's since the unlink
-        // (another author took away an entity).
-        if !exact && let Undo::Link { entity, column } = undo {
-            let &PrefabRoot(prefab) = column.vec::<PrefabRoot>().first().expect("an unlink's");
-            let link = Operation::Link {
-                entity: *entity,
-                prefab,
-            };
-            *undo = self.applied_inner(&link, fit_models)?;
-            return Ok(());
-        }
         let redo = match &*undo {
             Undo::Exclusive { .. } | Undo::Model { .. } | Undo::Relink { .. } => {
                 unreachable!("reverted above")
             }
             #[cfg(feature = "dev")]
             Undo::Lost(why) => return Err(history::lost(why)),
-            // Rolled back, as the unlink left it.
-            Undo::Link { entity, .. } => {
-                let id = self
-                    .component::<PrefabRoot>()
-                    .expect("a `PrefabRoot` was taken");
-                self.can_put(*entity, id)?;
+            Undo::Link {
+                entity,
+                column,
+                unlike,
+            } => {
+                if exact {
+                    let id = self.component::<PrefabRoot>();
+                    self.can_put(*entity, id.expect("a `PrefabRoot` was taken"))?;
+                } else {
+                    let &PrefabRoot(prefab) =
+                        column.vec::<PrefabRoot>().first().expect("an unlink's");
+                    self.can_link_back(*entity, prefab, unlike)?;
+                }
                 Undo::Apply(Operation::Unlink { entity: *entity })
             }
             Undo::Apply(operation) => self.applied_inner(operation, fit_models)?,
+            Undo::TakeOut { reparent, root } => {
+                self.applied_out_of(reparent, Some(*root), fit_models)?
+            }
             Undo::Set { set, before, .. } => match self.applied_inner(set, fit_models) {
                 Err(error) if error.code() == codes::REFLECT_OPAQUE => match before {
                     Some(before) => self.set_back_from(set, &**before, fit_models)?,
@@ -878,7 +891,7 @@ impl World {
             }
             #[cfg(feature = "dev")]
             Undo::Lost(_) => unreachable!("refused above"),
-            Undo::Apply(_) | Undo::Set { .. } | Undo::Uncreate(_) => {}
+            Undo::Apply(_) | Undo::TakeOut { .. } | Undo::Set { .. } | Undo::Uncreate(_) => {}
             Undo::Put {
                 entity,
                 component,
@@ -891,7 +904,7 @@ impl World {
                     self.fit_root(entity, component);
                 }
             }
-            Undo::Link { entity, column } => {
+            Undo::Link { entity, column, .. } => {
                 let entity = self.entity(entity).expect("checked alive");
                 let at = self.location(entity).expect("alive");
                 let id = self
@@ -1155,6 +1168,7 @@ impl World {
             }
             Undo::Exclusive { undo, .. } => self.let_go(*undo),
             Undo::Apply(_)
+            | Undo::TakeOut { .. }
             | Undo::Set { .. }
             | Undo::Put { .. }
             | Undo::Uncreate(_)
@@ -1277,6 +1291,16 @@ impl World {
     }
 
     fn applied_inner(&mut self, operation: &Operation, fit_models: bool) -> Result<Undo> {
+        self.applied_out_of(operation, None, fit_models)
+    }
+
+    /// Applies `operation`, which may move what the instance rooted at `out_of` gives.
+    fn applied_out_of(
+        &mut self,
+        operation: &Operation,
+        out_of: Option<EntityId>,
+        fit_models: bool,
+    ) -> Result<Undo> {
         // A duplicate is about the entity it copies, not its copies, which aren't yet.
         let subject = match operation {
             Operation::Duplicate { entity, .. } => Some(*entity),
@@ -1308,7 +1332,7 @@ impl World {
             self.not_a_node(touched).map_err(refused)?;
         }
         // Tools change an instance's prefab's entities and components, but never take them away.
-        self.prefabs_kept(operation).map_err(refused)?;
+        self.prefabs_kept(operation, out_of).map_err(refused)?;
         let linked = self.component::<PrefabRoot>();
         let link_name = linked.map(|id| self.components.name(id).to_owned());
         let links = |name: &str| link_name.as_deref() == Some(name);
@@ -1500,8 +1524,12 @@ impl World {
                         "it has no `PrefabRoot`: it's no instance's root",
                     )));
                 };
+                // A prefab that doesn't load now links nothing again.
+                let instance = self.instance(handle, &mut Expanding::default());
+                let instance = instance.ok().flatten();
                 Undo::Link {
                     entity: *entity,
+                    unlike: instance.map_or_else(Vec::new, |instance| self.unlike(&instance)),
                     column: self.take_out(handle, at, id),
                 }
             }
@@ -1534,10 +1562,19 @@ impl World {
                 let parent = parent.transpose().map_err(refused)?;
                 let old = self.set_parent(child, parent)?;
                 let old = old.map(|old| self.id(old).expect("a parent is alive"));
-                Undo::Apply(Operation::Reparent {
+                let reparent = Operation::Reparent {
                     entity: *entity,
                     parent: old,
-                })
+                };
+                // No instance had it before, or the reparent would have been refused.
+                let into = self.claimer(child, &mut Expanding::default());
+                match into.ok().flatten() {
+                    Some((root, ..)) => Undo::TakeOut {
+                        reparent,
+                        root: self.id(root).expect("alive"),
+                    },
+                    None => Undo::Apply(reparent),
+                }
             }
         })
     }
@@ -1663,11 +1700,12 @@ impl World {
     /// Fails with `ecs.prefab_entity` if `operation` would take away what an instance's prefab
     /// gives.
     ///
-    /// - Deleting, moving or unlinking its entities.
+    /// - Deleting, moving or unlinking its entities, except those of the instance rooted at
+    ///   `out_of`, which a reparent's undo takes back out.
     /// - Adding, changing or removing a `PrefabRoot` on one. Nested instances' `PrefabRoot`s
     ///   belong to the outer prefab.
     /// - Removing a component the prefab gives an entity or the root.
-    fn prefabs_kept(&self, operation: &Operation) -> Result<()> {
+    fn prefabs_kept(&self, operation: &Operation, out_of: Option<EntityId>) -> Result<()> {
         let linked = self.component::<PrefabRoot>();
         let links = |name: &str| linked.is_some() && self.components.named(name) == linked;
         let (id, component) = match operation {
@@ -1689,13 +1727,18 @@ impl World {
         let Some(entity) = self.entity(id) else {
             return Ok(());
         };
+        let mut expanding = Expanding::default();
         let Some(component) = component else {
-            return self.not_a_prefabs(entity);
+            return match self.claimer(entity, &mut expanding)? {
+                Some((root, ..)) if self.id(root) != out_of => {
+                    Err(self.prefabs_own(entity, root, "it"))
+                }
+                _ => Ok(()),
+            };
         };
         let Some(of) = self.components.named(component) else {
             return Ok(());
         };
-        let mut expanding = Expanding::default();
         let (root, instance, part) = match self.claimer(entity, &mut expanding)? {
             Some(claimed) => claimed,
             None => match self.instance(entity, &mut expanding)? {
@@ -2689,6 +2732,7 @@ impl Inverse {
                 Undo::Exclusive { undo, .. } => settle(undo),
                 Undo::Model { inner, .. } => settle(inner),
                 Undo::Apply(_)
+                | Undo::TakeOut { .. }
                 | Undo::Put { .. }
                 | Undo::Uncreate(_)
                 | Undo::Restore { .. }
@@ -2754,9 +2798,18 @@ impl Inverse {
                     given: given.clone(),
                     spawned: spawned.clone(),
                 },
-                Undo::Link { entity, column } => Undo::Link {
+                Undo::Link {
+                    entity,
+                    column,
+                    unlike,
+                } => Undo::Link {
                     entity: *entity,
                     column: column.cloned(),
+                    unlike: unlike.clone(),
+                },
+                Undo::TakeOut { reparent, root } => Undo::TakeOut {
+                    reparent: reparent.clone(),
+                    root: *root,
                 },
                 Undo::Model {
                     entity,
@@ -2859,6 +2912,7 @@ const INVERSE_BASE_BYTES: u64 = 64;
 const ID_PAIR_BYTES: u64 = 16;
 const COLUMN_ROW_BASE_BYTES: u64 = 32;
 const EXCLUDED_BASE_BYTES: u64 = 32;
+const UNLIKE_BYTES: u64 = 32;
 
 /// Deterministic content-only byte estimate for `operation`, reading no capacities or host sizes.
 pub(super) fn operation_bytes(operation: &Operation) -> u64 {
@@ -2925,7 +2979,10 @@ pub(super) fn inverse_bytes(inverse: &Inverse, world: &World) -> u64 {
                     .saturating_add(kept)
                     .saturating_add(before)
             }
-            Undo::Put { column, .. } | Undo::Link { column, .. } => column_bytes(&**column, world),
+            Undo::TakeOut { reparent, .. } => operation_bytes(reparent).saturating_add(8),
+            Undo::Put { column, .. } => column_bytes(&**column, world),
+            Undo::Link { column, unlike, .. } => column_bytes(&**column, world)
+                .saturating_add((unlike.len() as u64).saturating_mul(UNLIKE_BYTES)),
             Undo::Uncreate(ids) => (ids.len() as u64).saturating_mul(8),
             Undo::Restore { taken, .. } => taken_bytes(taken, world),
             Undo::Exclusive { undo, excluded, .. } => {
@@ -3001,6 +3058,7 @@ impl Inverse {
                 Undo::Model { inner, nodes, .. } => kept(inner) + nodes.len(),
                 Undo::Exclusive { undo, .. } => kept(undo),
                 Undo::Apply(_)
+                | Undo::TakeOut { .. }
                 | Undo::Set { .. }
                 | Undo::Put { .. }
                 | Undo::Uncreate(_)

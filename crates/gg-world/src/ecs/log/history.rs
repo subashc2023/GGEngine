@@ -201,10 +201,12 @@ impl Entry {
 }
 
 impl Log {
-    /// Includes redo entries as they are now. An undone create can keep more than it applied.
+    /// Includes redo entries as they are now, those the last edit replaced too. An undone create
+    /// can keep more than it applied.
     #[doc(hidden)]
     pub fn history_bytes(&self, world: &World) -> u64 {
-        self.undone.iter().fold(self.done_bytes, |sum, entry| {
+        let undone = self.undone.iter().chain(&self.replaced);
+        undone.fold(self.done_bytes, |sum, entry| {
             sum.saturating_add(entry.retained_bytes(world))
         })
     }
@@ -217,6 +219,8 @@ impl SavedLogs {
     /// the world they're restored to is made of this one's text, so it holds the entities in other
     /// slots. `encode` writes an operation, and says why another run can't read it as it is, if it
     /// can't.
+    ///
+    /// What each log's last edit replaced is left out, because no append joins it after a restart.
     #[doc(hidden)]
     pub fn capture<'a>(
         world: &World,

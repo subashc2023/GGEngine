@@ -7,8 +7,8 @@ mod history;
 pub use history::{RestoredLogs, SavedLogs};
 
 use std::collections::VecDeque;
-use std::iter;
 use std::sync::Arc;
+use std::{iter, mem};
 
 use gg_core::{Error, Result};
 use tracing::field::display;
@@ -45,7 +45,8 @@ const FIELD_MARK_BASE_BYTES: u64 = 48;
 /// keeps the entities' typed components, slots and IDs, which no draw gives out meanwhile.
 /// It gives each entity back under its handle and ID. It does so until the entry is dropped by:
 ///
-/// - an edit applied after an undo (drops what was undone);
+/// - the log's next step after an edit applied after an undo (that edit replaces what was undone,
+///   and a refused append to it gives that back);
 /// - an undo or redo the world refuses;
 /// - an edit applied past the last 1,000 done (drops the oldest done);
 /// - [`clear`](Self::clear).
@@ -89,6 +90,13 @@ pub struct Log {
     most_bytes: u64,
     /// Undone, the last undone last.
     undone: Vec<Entry>,
+    /// What was undone as the last edit applied, which replaced it, the last undone last.
+    ///
+    /// They keep their slots and IDs, because a refused append rolls that edit back and gives them
+    /// back to `undone`. The log's next step lets them go, as no append joins the edit past it.
+    /// So peers that step their logs alike free those slots at the same step. While it holds any,
+    /// `undone` is empty.
+    replaced: Vec<Entry>,
     /// Whether the last entry done is a gesture still going. [`amend`](Self::amend) merges sets
     /// into such an entry.
     open: bool,
@@ -111,6 +119,7 @@ impl Default for Log {
             done_bytes: 0,
             most_bytes: MOST_DONE_BYTES,
             undone: Vec::new(),
+            replaced: Vec::new(),
             open: false,
             id: authored::next_log(),
             name: None,
@@ -144,6 +153,11 @@ struct Entry {
 }
 
 impl Entry {
+    /// Whether an append may join it, as the last done: no log's step and no tick begun since.
+    fn joins(&self, world: &World) -> bool {
+        self.since == world.author_steps() && self.ticks == world.ticks_begun()
+    }
+
     /// Deterministic content-only byte estimate for this entry, reading no capacities or host sizes.
     fn retained_bytes(&self, world: &World) -> u64 {
         let ops = self
@@ -195,6 +209,7 @@ impl Log {
             done_bytes: 0,
             most_bytes: self.most_bytes,
             undone: Vec::new(),
+            replaced: Vec::new(),
             open: false,
             id: self.id,
             name: self.name.clone(),
@@ -203,7 +218,7 @@ impl Log {
         }
     }
 
-    /// Applies `operation` and logs it as its own edit, dropping what was undone.
+    /// Applies `operation` and logs it as its own edit, which replaces what was undone.
     ///
     /// A create without an ID is logged with the ID it drew. A refused operation changes and logs
     /// nothing ([`Operation`]).
@@ -293,9 +308,8 @@ impl Log {
                 "Applied an operation"
             );
         }
-        for dropped in self.undone.drain(..) {
-            release(world, dropped);
-        }
+        self.let_go_replaced(world);
+        self.replaced = mem::take(&mut self.undone);
         let since = world.author_step();
         let fields = self.mark(world, fields, since);
         self.push_done(
@@ -319,9 +333,10 @@ impl Log {
     ///
     /// It's for operations whose values hold entities that edit made. Those entities have handles
     /// once the edit is applied. If refused, the operations change nothing, and that edit is
-    /// rolled back exactly and dropped. So the two are all or nothing. If the world has moved on
-    /// since and refuses that roll back, the edit stays applied and logged. With nothing applied
-    /// and not undone, the operations apply as an edit of their own.
+    /// rolled back exactly and dropped. What it replaced can be redone again. So the two are all
+    /// or nothing. If the world has moved on since and refuses that roll back, the edit stays
+    /// applied and logged. With nothing applied and not undone, the operations apply as an edit
+    /// of their own.
     ///
     /// The edit must be the last thing done to the world: applied, appended to or redone, with no
     /// log's step and no tick begun since. Otherwise the append is refused (`ops.late_append`), changing
@@ -333,17 +348,17 @@ impl Log {
         let Some(last) = self.done.back() else {
             return self.apply_all(world, operations);
         };
-        if last.since != world.author_steps() || last.ticks != world.ticks_begun() {
+        if !last.joins(world) {
             let operation = &last.operations[0];
             let message = format!(
                 "can't append to the edit of {operation}, because the world has moved on since \
                  it applied: an append comes just after its edit, with no tick or other edit \
                  between"
             );
+            self.let_go_replaced(world);
             return Err(Error::new(codes::OPS_LATE_APPEND, message));
         }
-        let mut last = self.done.pop_back().expect("an entry, as above");
-        self.done_bytes = self.done_bytes.saturating_sub(last.bytes);
+        let mut last = self.pop_done().expect("an entry, as above");
         let mut rest = self.sibling();
         match rest.apply_all(world, operations) {
             Ok(()) => {
@@ -364,29 +379,51 @@ impl Log {
                 Ok(())
             }
             Err(error) => {
-                let order: Vec<usize> = (0..last.inverses.len()).rev().collect();
-                match turn(world, &mut last.inverses, &order, World::roll_back) {
-                    Ok(()) => {
-                        unmark(world, &last.fields);
-                        release(world, last);
-                    }
-                    Err((i, refused)) => {
-                        let operation = &last.operations[last.of[i]];
-                        warn!(
-                            code = codes::OPS_KEPT.as_str(),
-                            refused = refused.code().as_str(),
-                            entity = operation.entity().map(display),
-                            operation = %operation,
-                            "can't roll back {operation} as an append to its edit is refused: \
-                             {refused:#}; the edit stays applied and logged"
-                        );
-                        last.bytes = last.retained_bytes(world);
-                        self.done_bytes = self.done_bytes.saturating_add(last.bytes);
-                        self.done.push_back(last);
-                    }
-                }
+                self.roll_back(world, last);
                 Err(error)
             }
+        }
+    }
+
+    /// Rolls back `last`, the last entry done, taken off the log, and gives back what it replaced.
+    ///
+    /// If the world refuses, `last` is done again.
+    fn roll_back(&mut self, world: &mut World, mut last: Entry) {
+        let order: Vec<usize> = (0..last.inverses.len()).rev().collect();
+        match turn(world, &mut last.inverses, &order, World::roll_back) {
+            Ok(()) => {
+                unmark(world, &last.fields);
+                release(world, last);
+                self.undone.append(&mut self.replaced);
+            }
+            Err((i, refused)) => {
+                let operation = &last.operations[last.of[i]];
+                warn!(
+                    code = codes::OPS_KEPT.as_str(),
+                    refused = refused.code().as_str(),
+                    entity = operation.entity().map(display),
+                    operation = %operation,
+                    "can't roll back {operation} as an append to its edit is refused: \
+                     {refused:#}; the edit stays applied and logged"
+                );
+                last.bytes = last.retained_bytes(world);
+                self.done_bytes = self.done_bytes.saturating_add(last.bytes);
+                self.done.push_back(last);
+            }
+        }
+    }
+
+    /// Takes the last entry done off the log.
+    fn pop_done(&mut self) -> Option<Entry> {
+        let last = self.done.pop_back()?;
+        self.done_bytes = self.done_bytes.saturating_sub(last.bytes);
+        Some(last)
+    }
+
+    /// Releases what the last edit [`replaced`](Self::replaced), once nothing rolls it back.
+    fn let_go_replaced(&mut self, world: &mut World) {
+        for dropped in self.replaced.drain(..) {
+            release(world, dropped);
         }
     }
 
@@ -499,6 +536,7 @@ impl Log {
         entry.bytes = updated;
         self.done_bytes = self.done_bytes.saturating_sub(prev).saturating_add(updated);
         self.trim_done(world);
+        self.let_go_replaced(world);
         Ok(())
     }
 
@@ -601,6 +639,13 @@ impl Log {
         self.done.iter().map(|entry| entry.operations.as_slice())
     }
 
+    /// How many entries it keeps for a refused [`append`](Self::append) to give back to
+    /// [`undone`](Self::undone).
+    #[doc(hidden)]
+    pub fn replaced(&self) -> usize {
+        self.replaced.len()
+    }
+
     /// The operations of each edit undone, the last undone last (redone first).
     pub fn undone(&self) -> impl ExactSizeIterator<Item = &[Operation]> {
         self.undone.iter().map(|entry| entry.operations.as_slice())
@@ -630,6 +675,7 @@ impl Log {
             done_bytes: self.done_bytes,
             most_bytes: self.most_bytes,
             undone: self.undone.iter().map(copy_entry).collect(),
+            replaced: self.replaced.iter().map(copy_entry).collect(),
             open: self.open,
             id: self.id,
             name: self.name.clone(),
@@ -643,7 +689,8 @@ impl Log {
     #[cfg(any(feature = "dev", test))]
     #[doc(hidden)]
     pub fn rebind(&mut self, from: u64, to: u64) {
-        for entry in self.done.iter_mut().chain(&mut self.undone) {
+        let undone = self.undone.iter_mut().chain(&mut self.replaced);
+        for entry in self.done.iter_mut().chain(undone) {
             for inverse in &mut entry.inverses {
                 inverse.rebind(from, to);
             }
@@ -656,6 +703,7 @@ impl Log {
         for dropped in self.done.drain(..).chain(self.undone.drain(..)) {
             release(world, dropped);
         }
+        self.let_go_replaced(world);
         self.open = false;
     }
 
@@ -692,11 +740,7 @@ impl Log {
             return Err(overwrites(world, doing, &entry.operations[0], &field, mark));
         }
         let mut entry = match step {
-            Step::Undo => {
-                let entry = self.done.pop_back().expect("an entry, as above");
-                self.done_bytes = self.done_bytes.saturating_sub(entry.bytes);
-                entry
-            }
+            Step::Undo => self.pop_done().expect("an entry, as above"),
             Step::Redo => self.undone.pop().expect("an entry, as above"),
         };
         // Inverses are undone last first and redone first first. So each finds the world as the
@@ -716,6 +760,7 @@ impl Log {
                 "{message}; dropped its edit from the log"
             );
             release(world, entry);
+            self.let_go_replaced(world);
             return Err(error.with_message(message));
         }
         // The exclusive fields it made false on other entities, like a camera made primary again
@@ -767,6 +812,7 @@ impl Log {
                 self.changed.join("; ")
             );
         }
+        self.let_go_replaced(world);
         let at = world.author_step();
         let mark = Mark {
             log: self.id,
@@ -1018,7 +1064,7 @@ enum Step {
 impl Log {
     /// How many slots its entries keep.
     pub(super) fn kept(&self) -> usize {
-        let entries = self.done.iter().chain(&self.undone);
+        let entries = self.done.iter().chain(&self.undone).chain(&self.replaced);
         let inverses = entries.flat_map(|entry| &entry.inverses);
         inverses.map(Inverse::kept).sum()
     }
@@ -1151,6 +1197,8 @@ pub(super) mod tests {
         assert_eq!((log.kept(), vacated(&x.world)), (1, 1));
         log.apply(&mut x.world, count(f, 2)).expect("set");
         assert_eq!(log.redoable(), None);
+        // The next step frees the slot, once no append can roll that edit back.
+        log.apply(&mut x.world, count(f, 3)).expect("set");
         assert_eq!((log.kept(), vacated(&x.world)), (0, 0));
         let next = x.world.spawn(());
         assert_eq!(next.index, created.index, "its slot, freed");
@@ -1237,7 +1285,7 @@ pub(super) mod tests {
         let delete = Operation::Delete { entity: id };
         log.apply(&mut world, delete).expect("deleted");
         // A create gives the ID to another entity, and an undo takes that entity out again. Two
-        // slots keep the ID, and an operation after the undo drops the create, freeing one.
+        // slots keep the ID, and the operations after the undo drop the create, freeing one.
         let create = Operation::Create {
             entity: Some(id),
             parent: None,
@@ -1252,6 +1300,7 @@ pub(super) mod tests {
             path: "translation.x".to_owned(),
             value: Value::F64(1.0),
         };
+        log.apply(&mut world, set.clone()).expect("set");
         log.apply(&mut world, set).expect("set");
         assert_eq!((log.kept(), vacated(&world)), (1, 1));
         // The stream's next draw is the ID kept: the draw reseeds instead.
@@ -1262,7 +1311,9 @@ pub(super) mod tests {
         stream.reseed();
         assert_eq!(world.id(spawned), Some(stream.draw()));
         // So the undo the log offers isn't refused.
-        assert!(log.undo(&mut world).expect("the set undone"));
+        for _ in 0..2 {
+            assert!(log.undo(&mut world).expect("a set undone"));
+        }
         assert!(log.undo(&mut world).expect("the delete undone"));
         assert_eq!(world.entity(id), Some(loaded));
         assert_eq!((log.kept(), vacated(&world)), (0, 0));
@@ -1661,6 +1712,70 @@ pub(super) mod tests {
         assert!(rotated(&x.world, x.r, Quat::IDENTITY));
         assert_eq!(log.undoable(), Some(edit.as_slice()), "kept");
         assert_eq!((log.kept(), vacated(&x.world)), (1, 1));
+        check_ids(&x.world);
+        check_links(&x.world);
+    }
+
+    /// A refused append gives back what the edit it rolls back had replaced: the redos, with their
+    /// slots, IDs and handles. Otherwise the log's next step lets those go.
+    #[test]
+    fn an_append_refused_gives_back_what_its_edit_replaced() {
+        let mut x = fixture();
+        let mut log = Log::default();
+        let f = x.id(x.f);
+        let before = sorted(&x.world);
+        log.apply(&mut x.world, EMPTY).expect("created");
+        let made = log.undoable().expect("a create")[0].entity();
+        let made = made.expect("its ID");
+        let handle = x.world.entity(made).expect("alive");
+        log.apply(&mut x.world, count(f, 1)).expect("set");
+        let after = sorted(&x.world);
+        let undo_both = |log: &mut Log, world: &mut World| {
+            assert!(log.undo(world).expect("undone"));
+            assert!(log.undo(world).expect("undone"));
+        };
+        undo_both(&mut log, &mut x.world);
+        // Two rounds, then one refused.
+        log.apply(&mut x.world, EMPTY).expect("created");
+        assert_eq!(log.redoable(), None);
+        assert_eq!((log.kept(), vacated(&x.world)), (1, 1), "held");
+        log.append(&mut x.world, vec![count(f, 2)])
+            .expect("appended");
+        let refused = log.append(&mut x.world, vec![count(f, 101)]);
+        refused.expect_err("above its max");
+        assert!(same_snapshots(&sorted(&x.world), &before));
+        assert_eq!((log.edits().len(), log.undone().len()), (0, 2));
+        assert_eq!((log.kept(), vacated(&x.world)), (1, 1));
+        assert!(log.redo(&mut x.world).expect("the create redone"));
+        assert_eq!(x.world.entity(made), Some(handle));
+        assert!(log.redo(&mut x.world).expect("the set redone"));
+        assert!(same_snapshots(&sorted(&x.world), &after));
+        // The log's next step lets them go, whichever it is, and so does a late append.
+        type Step = fn(&mut Log, &mut World, EntityId);
+        let steps: [Step; 5] = [
+            |log, world, f| log.apply(world, count(f, 4)).expect("set"),
+            |log, world, f| log.amend(world, count(f, 4)).expect("joined"),
+            |log, world, _| assert!(log.undo(world).expect("undone")),
+            |log, world, f| {
+                world.begin_tick();
+                let late = log.append(world, vec![count(f, 4)]);
+                assert_eq!(late.expect_err("late").code(), codes::OPS_LATE_APPEND);
+            },
+            |log, world, _| log.clear(world),
+        ];
+        for step in steps {
+            log.apply(&mut x.world, EMPTY).expect("created");
+            log.apply(&mut x.world, EMPTY).expect("created");
+            undo_both(&mut log, &mut x.world);
+            log.amend(&mut x.world, count(f, 3)).expect("set");
+            assert_eq!((log.kept(), vacated(&x.world)), (2, 2), "held");
+            // A refused edit changes nothing, and an append may still come.
+            let refused = log.apply(&mut x.world, count(f, 101));
+            refused.expect_err("above its max");
+            assert_eq!((log.kept(), vacated(&x.world)), (2, 2), "held");
+            step(&mut log, &mut x.world, f);
+            assert_eq!((log.kept(), vacated(&x.world)), (0, 0), "let go");
+        }
         check_ids(&x.world);
         check_links(&x.world);
     }
@@ -2094,11 +2209,21 @@ pub(super) mod tests {
         let mut unbound = log.copied();
         let mut copied = log.copied();
         copied.rebind(world.serial(), copy.serial());
-        let mut stepped = 0;
-        for step in 0..300 {
-            let (ours, theirs) = match rng.below(3) {
+        let (mut stepped, mut given_back) = (0, 0);
+        for step in 0..400 {
+            let (ours, theirs) = match rng.below(4) {
                 0 => (log.undo(world), copied.undo(&mut copy)),
                 1 => (log.redo(world), copied.redo(&mut copy)),
+                2 => {
+                    let operation = vec![random(world, &mut rng, 1000 + step)];
+                    let replaced = log.replaced();
+                    let theirs = copied.append(&mut copy, operation.clone());
+                    let ours = log.append(world, operation);
+                    if ours.is_err() && replaced > 0 && log.undone().len() == replaced {
+                        given_back += 1;
+                    }
+                    (ours.map(|()| true), theirs.map(|()| true))
+                }
                 _ => {
                     let operation = random(world, &mut rng, 1000 + step);
                     let theirs = copied.apply(&mut copy, operation.clone());
@@ -2117,6 +2242,7 @@ pub(super) mod tests {
             assert_eq!(vacated(&copy), copied.kept(), "step {step}");
         }
         assert!(stepped > 100, "{stepped} steps taken");
+        assert!(given_back > 0, "a refused append gave back redos");
         assert!(log.kept() > 0, "slots kept, which the copy keeps too");
         let hash = copy.hash();
         let refused = unbound.undo(&mut copy).map_err(|error| error.code());

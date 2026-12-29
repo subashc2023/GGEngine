@@ -3,6 +3,7 @@ use gg_renderer::{Mipmaps, Texture, Textures};
 
 use super::*;
 use crate::WorldInternal;
+use crate::ecs::Log;
 use crate::ecs::hierarchy::tests::check_links;
 use crate::ecs::id::check_ids;
 use crate::ecs::scene::tests::unchanged;
@@ -1263,4 +1264,108 @@ fn an_undo_from_the_component_kept_puts_back_its_field_alone() {
     let list = vec![slot(1, 10), slot(2, 20), slot(3, 30)];
     let set_to = list.with_value(&same(&[slot(1, 0), slot(9, 0)]));
     assert_eq!(set_to.expect("set"), [slot(1, 10), slot(9, 20)]);
+}
+
+/// A world with an instance of a prefab: its root, then its entities `b`, `c` and `d`, `d` under
+/// `b`. Each has a `Transform`.
+fn instance() -> (World, Prefab, [Entity; 4]) {
+    let mut world = World::seeded(31);
+    world.register::<Transform>().expect("registered");
+    let part = |n: u32, up: &str| format!("\"{n:016x}\": ({up}Transform: ()),\n");
+    let under = |n: u32| format!("Parent: (\"{n:016x}\"), ");
+    let parts = [
+        (1, String::new()),
+        (2, under(1)),
+        (3, under(1)),
+        (4, under(2)),
+    ];
+    let parts = parts.map(|(n, up)| part(n, &up)).concat();
+    let (path, text) = ("parts.prefab", format!("(entities: {{\n{parts}}})\n"));
+    let assets = world.assets_mut();
+    let prefab = assets.add_prefab(path.into(), path.into(), Some(text.into()));
+    let root = prefab.spawn(&mut world, Transform::IDENTITY).expect("made");
+    let root_id = world.id(root).expect("alive");
+    let of = |n| crate::ecs::linked(root_id, EntityId::new(n).expect("not zero")).expect("an ID");
+    let [b, c, d] = [2, 3, 4].map(|n| world.entity(of(n)).expect("spawned"));
+    (world, prefab, [root, b, c, d])
+}
+
+/// An unlink undoes with the instance's entities as code had them when it ran: moved out, gone or
+/// without a component. What changes after it still refuses the undo.
+#[test]
+fn an_unlink_undone_takes_the_entities_as_the_unlink_found_them() {
+    type Change = fn(&mut World, [Entity; 4]);
+    let moved: Change = |world, [_, b, ..]| {
+        world.set_parent(b, None).expect("no cycle");
+    };
+    let gone: Change = |world, [_, b, ..]| world.despawn(b).expect("alive");
+    let stripped: Change = |world, [root, _, c, _]| {
+        for entity in [root, c] {
+            world.remove::<Transform>(entity).expect("alive");
+        }
+    };
+    let moved_on: Change = |world, [_, b, c, _]| {
+        world.set_parent(b, Some(c)).expect("no cycle");
+    };
+    for (before, after, refused) in [
+        (moved, moved_on, codes::ECS_PREFAB_PARENT),
+        (moved, gone, codes::ECS_PREFAB_MISSING),
+        (gone, stripped, codes::ECS_PREFAB_MISSING),
+        (stripped, moved, codes::ECS_PREFAB_PARENT),
+    ] {
+        let (mut world, prefab, all) = instance();
+        let root = all[0];
+        before(&mut world, all);
+        let content = world.hash().content;
+        let mut log = Log::default();
+        let unlink = Operation::Unlink {
+            entity: world.id(root).expect("alive"),
+        };
+        log.apply(&mut world, unlink).expect("unlinked");
+        for _ in 0..2 {
+            assert!(log.undo(&mut world).expect("linked again"));
+            assert_eq!(world.get::<PrefabRoot>(root), Some(&PrefabRoot(prefab)));
+            assert_eq!(world.hash().content, content);
+            assert!(log.redo(&mut world).expect("unlinked again"));
+            assert_eq!(world.get::<PrefabRoot>(root), None);
+        }
+        after(&mut world, all);
+        let content = world.hash().content;
+        let error = log.undo(&mut world).expect_err("changed since");
+        assert_eq!(error.code(), refused, "{error}");
+        assert_eq!(world.hash().content, content, "nothing changed");
+    }
+}
+
+/// An edit that puts a prefab's entity back under its instance undoes, as code had moved it out.
+/// It doesn't once another author's link took the entity into an instance.
+#[test]
+fn a_reparent_into_an_instance_is_undone_unless_another_author_linked_it_since() {
+    let (mut world, prefab, [root, b, ..]) = instance();
+    let [root_id, b_id] = [root, b].map(|entity| world.id(entity).expect("alive"));
+    let (mut mine, mut theirs) = (Log::default(), Log::default());
+    let into = Operation::Reparent {
+        entity: b_id,
+        parent: Some(root_id),
+    };
+    world.set_parent(b, None).expect("no cycle");
+    mine.apply(&mut world, into.clone()).expect("put back");
+    for _ in 0..2 {
+        assert!(mine.undo(&mut world).expect("moved out again"));
+        assert_eq!(world.parent(b).expect("alive"), None);
+        assert!(mine.redo(&mut world).expect("put back again"));
+        assert_eq!(world.parent(b).expect("alive"), Some(root));
+    }
+    mine.undo(&mut world).expect("moved out again");
+    let unlink = Operation::Unlink { entity: root_id };
+    theirs.apply(&mut world, unlink).expect("unlinked");
+    mine.apply(&mut world, into).expect("of its own");
+    let link = Operation::Link {
+        entity: root_id,
+        prefab,
+    };
+    theirs.apply(&mut world, link).expect("linked");
+    let error = mine.undo(&mut world).expect_err("the instance's since");
+    assert_eq!(error.code(), codes::ECS_PREFAB_ENTITY, "{error}");
+    assert_eq!(world.parent(b).expect("alive"), Some(root));
 }
