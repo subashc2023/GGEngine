@@ -617,6 +617,9 @@ them through these calls and fields.
   ([the sandbox](#the-sandbox), `mod.spawns`).
 - A machine's, a line's, a job's and a network's other values are fields: `entity[Machine.made]`,
   `entity[Belt.wakes]`, `entity[Job.claimant]`, `network[PowerNetwork.satisfied]`.
+- A machine set to another `entity[Machine.recipe]` drops the items it holds and its craft under
+  way, and starts on the new recipe at the next tick. One set to `""` keeps them for the recipe it
+  had, and starts at the next tick once it has a recipe again.
 - Items are fields too: a stock's `entity[Stock.count]` and `entity[Stock.kind]`, a haul's
   `job[Haul.from]` and `job[Haul.count]`, and what a worker carries, `entity[Worker.load]` of
   `entity[Worker.load_kind]`. A worker that lets a haul go while it carries puts its load down

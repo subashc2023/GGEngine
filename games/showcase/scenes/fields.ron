@@ -342,6 +342,7 @@
                     0,
                     0,
                 ],
+                held_for: 0,
                 done_at: None,
                 put: 0,
                 made: 0,

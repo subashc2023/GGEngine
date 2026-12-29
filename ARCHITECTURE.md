@@ -2687,6 +2687,10 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-sim/src/chunk_index.rs),
     peers agree.
   - Recipes take and make at most 4 kinds of items, so a machine's held items are a fixed array
     and its ticks don't allocate.
+  - Held items are counts by the recipe's input, so a digest beside them says which recipe and
+    inputs they're for. A machine set to another drops them and its craft under way, and starts on
+    the new one at the next tick. One without a recipe it can craft keeps them for the recipe it
+    had, and starts at the next tick once it has one.
 - **A world counts its own memory** (`World::memory`), by table and component, beside what it keeps
   for them ([memory.rs](crates/gg-world/src/ecs/memory.rs)). `engine.perf` logs its total as
   `world_bytes`, and the scale probes print it by part.

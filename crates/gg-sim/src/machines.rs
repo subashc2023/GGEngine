@@ -10,6 +10,7 @@ use tracing::warn;
 use crate::codes;
 use crate::ecs::{ComponentId, Writable, marked_since};
 use crate::happenings::{Happening, WorldHappenings};
+use crate::sand::Digester;
 use crate::sleep::{Due, Wheel};
 use crate::{
     Asleep, Belt, Component, Data, DataValue, Entity, EntityId, ItemLooks, Power, PowerNetwork,
@@ -48,8 +49,12 @@ const PARALLEL_MIN: usize = 512;
 ///   With its output full, it tries again 8 ticks on. Its rest is a field, not an [`Asleep`]
 ///   component, so resting moves no row between tables. [`World::wake`](crate::WorldSleep::wake)
 ///   wakes it, and an [`Asleep`] component holds it asleep besides, as on any entity.
+/// - **Another recipe.** A machine set to another `recipe` drops what it holds and its craft under
+///   way, and starts on the new one at the next tick. So does one whose recipe's inputs become
+///   other items as mods load again.
 /// - **Errors.** A machine whose kind or recipe isn't in the data, or whose kind doesn't craft its
-///   recipe, warns (`machine.unknown`) and rests until woken.
+///   recipe, warns (`machine.unknown`) and rests. It starts at the next tick once an edit or mods
+///   loading again give it a recipe to craft, and goes on with what it held if that's the one it had.
 /// - **Hooks.** A finished craft is heard by the machine's scripts' `crafted` hook in the next tick
 ///   (docs/LUAU.md).
 #[derive(Debug, PartialEq, Reflect)]
@@ -65,6 +70,10 @@ pub struct Machine {
     /// The items it holds toward a craft: a count for each of its recipe's inputs, in item name
     /// order.
     pub held: [u32; MACHINE_SLOTS],
+    /// The digest of the recipe and inputs that `held`, `done_at` and `put` are for, which is odd.
+    /// 0 takes them as for the recipe it has. While the machine rests without a recipe it can
+    /// craft, it's even: the digest less 1, or 2 for 0.
+    pub held_for: u64,
     /// The tick its craft is done at, while it crafts or puts what it made.
     pub done_at: Option<u64>,
     /// How many of its craft's outputs it has put, once the craft is done.
@@ -91,6 +100,7 @@ impl Clone for Machine {
             input,
             output,
             held,
+            held_for,
             done_at,
             put,
             made,
@@ -101,6 +111,7 @@ impl Clone for Machine {
         self.input = *input;
         self.output = *output;
         self.held = *held;
+        self.held_for = *held_for;
         self.done_at = *done_at;
         self.put = *put;
         self.made = *made;
@@ -116,6 +127,7 @@ impl Default for Machine {
             input: None,
             output: None,
             held: [0; MACHINE_SLOTS],
+            held_for: 0,
             done_at: None,
             put: 0,
             made: 0,
@@ -139,6 +151,8 @@ impl Writable for Machine {}
 /// What a machine's prototype and recipe say, copied out of the data for one visit.
 #[derive(Clone, Copy)]
 struct Plan {
+    /// The digest of its recipe's name and inputs' names ([`Machine::held_for`]).
+    digest: u64,
     /// Its inputs' kinds and counts, in name order: `inputs` of them.
     takes: [(u32, u32); MACHINE_SLOTS],
     inputs: usize,
@@ -178,6 +192,7 @@ impl Plan {
             return Err("its kind's speed");
         }
         let mut plan = Self {
+            digest: 0,
             takes: [(0, 0); MACHINE_SLOTS],
             inputs: 0,
             makes: [(0, 0); MACHINE_SLOTS],
@@ -201,7 +216,31 @@ impl Plan {
         };
         plan.inputs = side("inputs", &mut plan.takes)?;
         plan.outputs = side("outputs", &mut plan.makes)?;
+        let mut digest = Digester::default();
+        digest.text(&machine.recipe);
+        let inputs = recipe.get("inputs").and_then(DataValue::table);
+        for item in inputs.into_iter().flat_map(|items| items.keys()) {
+            digest.text(item);
+        }
+        // Odd, as [`Machine::held_for`] says.
+        plan.digest = digest.0 | 1;
         Ok(plan)
+    }
+
+    /// Whether `machine` last had another recipe, or none it could craft: a rest it began then is
+    /// over.
+    fn starts(&self, machine: &Machine) -> bool {
+        machine.held_for != 0 && machine.held_for != self.digest
+    }
+
+    /// What `machine` holds, when its craft is done and how many outputs it has put: none if
+    /// they're another recipe's.
+    fn kept(&self, machine: &Machine) -> ([u32; MACHINE_SLOTS], Option<u64>, u32) {
+        let ours = matches!(machine.held_for, 0 | 2) || machine.held_for | 1 == self.digest;
+        match ours {
+            true => (machine.held, machine.done_at, machine.put),
+            false => ([0; MACHINE_SLOTS], None, 0),
+        }
     }
 
     /// The kind of its `at`th output item, counting each kind's count in name order.
@@ -253,15 +292,17 @@ impl Clone for Busy {
 
 impl Busy {
     /// Queues the machines of `world` that joined a table or changed since it last looked, or all
-    /// of them for another world or an earlier tick than the last.
-    fn update(&mut self, world: &World, machine: ComponentId, tick: u64) {
+    /// of them for another world, other `data` or an earlier tick than the last. One that starts on
+    /// a recipe ([`Plan::starts`]) is due now, whatever its rest.
+    fn update(&mut self, world: &World, machine: ComponentId, tick: u64, data: &Data) {
+        let reloaded = self.plans.sync_digest(data);
         let mut since = match self.seen {
-            Some((serial, seen)) if serial == world.serial() => Some(seen),
+            Some((serial, seen)) if serial == world.serial() && !reloaded => Some(seen),
             _ => None,
         };
         // Stale entries pile up as machines rest again; past twice the machines, start again.
         let machines = world.rows_of(machine) as usize;
-        let wheel = &mut self.wheel;
+        let (wheel, plans) = (&mut self.wheel, &mut self.plans);
         if wheel.queued() > 2 * machines + 1024
             || wheel
                 .next()
@@ -280,8 +321,12 @@ impl Busy {
             let machines = rows.column::<Machine>(machine).expect("it has them");
             let entities = rows.entities();
             let queue = |row: usize| {
-                let until = match machines[row].asleep {
+                let machine = &machines[row];
+                let starts = machine.held_for != 0
+                    && (plans.of(data, machine)).is_ok_and(|plan| plan.starts(machine));
+                let until = match machine.asleep {
                     None => 0,
+                    Some(_) if starts => 0,
                     Some(Asleep { until: Some(until) }) => until,
                     Some(Asleep { until: None }) => return,
                 };
@@ -297,7 +342,8 @@ impl Busy {
     }
 
     /// Takes the machines due a visit at tick `now` into `visits`, by ID, each once: those awake,
-    /// and those resting until `now` or before, without an [`Asleep`] component.
+    /// those that start on a recipe, and those resting until `now` or before, without an [`Asleep`]
+    /// component.
     fn take_due(&mut self, world: &World, now: u64) {
         self.ready.clear();
         self.wheel.take_due(now, &mut self.ready);
@@ -309,6 +355,8 @@ impl Busy {
             };
             let due_now = match machine.asleep {
                 None => true,
+                // Queued this tick, to start on a recipe.
+                Some(_) if due.until == 0 => true,
                 Some(Asleep { until }) => until == Some(due.until),
             };
             if due_now
@@ -336,13 +384,15 @@ struct Plans {
 }
 
 impl Plans {
-    /// Invalidates cached entries if `data`'s digest changed.
-    fn sync_digest(&mut self, data: &Data) {
-        let digest = data.digest();
-        if self.digest != Some(digest) {
+    /// Invalidates cached entries if `data`'s digest changed, and returns whether it did.
+    fn sync_digest(&mut self, data: &Data) -> bool {
+        let digest = Some(data.digest());
+        let changed = self.digest != digest;
+        if changed {
             self.used = 0;
-            self.digest = Some(digest);
+            self.digest = digest;
         }
+        changed
     }
 
     /// Read-only lookup for parallel evaluation.
@@ -462,9 +512,10 @@ struct Outcome {
     take_input: bool,
     checked_output: bool,
     insert_output: Option<u32>,
-    /// New `Power.consume` watts to write via [`draw`], or `None` when untouched (early wake).
+    /// New `Power.consume` watts to write via [`draw`], or `None` when untouched.
     power: Option<u32>,
     held: [u32; MACHINE_SLOTS],
+    held_for: u64,
     done_at: Option<u64>,
     put: u32,
     finished: bool,
@@ -489,9 +540,8 @@ pub fn step_machines(world: &mut World, tick: Tick, data: &Data) -> usize {
         world.insert_resource(Busy::default());
     }
     let finished = world.resource_scope(|world, busy: &mut Busy| {
-        busy.update(world, machine, tick.number);
+        busy.update(world, machine, tick.number, data);
         busy.take_due(world, tick.number);
-        busy.plans.sync_digest(data);
         let mut finished = 0;
         if busy.visits.len() < PARALLEL_MIN {
             for at in 0..busy.visits.len() {
@@ -546,10 +596,7 @@ pub fn step_machines(world: &mut World, tick: Tick, data: &Data) -> usize {
                     continue;
                 }
                 if let Some(what) = outcome.unknown {
-                    warn_unknown(world, entity, what);
-                    draw(world, entity, 0);
-                    world.get_mut::<Machine>(entity).expect("due").asleep =
-                        Some(Asleep { until: None });
+                    rest_unknown(world, entity, what);
                     continue;
                 }
                 if outcome.take_input
@@ -576,6 +623,7 @@ pub fn step_machines(world: &mut World, tick: Tick, data: &Data) -> usize {
                 }
                 let machine = world.get_mut::<Machine>(entity).expect("due");
                 machine.held = outcome.held;
+                machine.held_for = outcome.held_for;
                 machine.done_at = outcome.done_at;
                 machine.put = outcome.put;
                 machine.made = machine.made.saturating_add(u32::from(outcome.finished));
@@ -641,7 +689,7 @@ fn eval_one(world: &World, data: &Data, plans: &Plans, entity: Entity, now: u64)
         }
     };
     let (input, output) = (machine.input, machine.output);
-    let (mut held, mut done_at, mut put) = (machine.held, machine.done_at, machine.put);
+    let (mut held, mut done_at, mut put) = plan.kept(machine);
     let mut finished = false;
     let mut take_input = false;
     let mut checked_output = false;
@@ -667,7 +715,9 @@ fn eval_one(world: &World, data: &Data, plans: &Plans, entity: Entity, now: u64)
                 input,
                 output,
                 take_input,
+                power: Some(plan.power),
                 held,
+                held_for: plan.digest,
                 done_at,
                 put,
                 asleep: Some(Asleep { until: Some(done) }),
@@ -712,6 +762,7 @@ fn eval_one(world: &World, data: &Data, plans: &Plans, entity: Entity, now: u64)
                 insert_output,
                 power: Some(0),
                 held,
+                held_for: plan.digest,
                 done_at,
                 put,
                 finished: false,
@@ -751,6 +802,7 @@ fn eval_one(world: &World, data: &Data, plans: &Plans, entity: Entity, now: u64)
         insert_output,
         power,
         held,
+        held_for: plan.digest,
         done_at,
         put,
         finished,
@@ -759,8 +811,9 @@ fn eval_one(world: &World, data: &Data, plans: &Plans, entity: Entity, now: u64)
     }
 }
 
-/// Logs `machine.unknown` for `entity`.
-fn warn_unknown(world: &World, entity: Entity, what: &'static str) {
+/// Logs `machine.unknown` for `entity`, and rests its machine until it has a recipe it can craft or
+/// is woken.
+fn rest_unknown(world: &mut World, entity: Entity, what: &'static str) {
     let id = world.id(entity).expect("due");
     let machine = world.get::<Machine>(entity).expect("due");
     let (kind, recipe) = (&machine.kind, &machine.recipe);
@@ -770,8 +823,12 @@ fn warn_unknown(world: &World, entity: Entity, what: &'static str) {
         kind = %kind,
         recipe = %recipe,
         "Entity {id}'s Machine of kind `{kind}` crafting `{recipe}` names what the mods' \
-         data doesn't hold ({what}), so it rests until woken"
+         data doesn't hold ({what}), so it rests until that changes"
     );
+    draw(world, entity, 0);
+    let machine = world.get_mut::<Machine>(entity).expect("due");
+    machine.held_for = (machine.held_for & !1).max(2);
+    machine.asleep = Some(Asleep { until: None });
 }
 
 /// One due machine's tick at tick `now`, by its `plan`. Returns whether a craft finished.
@@ -802,14 +859,12 @@ fn visit_machine(
     let plan = match plan {
         Ok(plan) => plan,
         Err(what) => {
-            warn_unknown(world, entity, what);
-            draw(world, entity, 0);
-            world.get_mut::<Machine>(entity).expect("due").asleep = Some(Asleep { until: None });
+            rest_unknown(world, entity, what);
             return false;
         }
     };
     let (input, output) = (machine.input, machine.output);
-    let (mut held, mut done_at, mut put) = (machine.held, machine.done_at, machine.put);
+    let (mut held, mut done_at, mut put) = plan.kept(machine);
     let mut finished = false;
     // One input a tick, from the front, if the recipe still needs it: while it crafts too, for the
     // next craft.
@@ -832,9 +887,10 @@ fn visit_machine(
     }
     if let Some(done) = done_at {
         if done > now {
-            // Woken early, as by an item arriving: it rests on.
+            // Woken early, as by an item arriving or its recipe back: it rests on.
+            draw(world, entity, plan.power);
             let machine = world.get_mut::<Machine>(entity).expect("due");
-            machine.held = held;
+            (machine.held, machine.held_for) = (held, plan.digest);
             machine.asleep = Some(Asleep { until: Some(done) });
             return false;
         }
@@ -863,7 +919,7 @@ fn visit_machine(
         if put < made {
             draw(world, entity, 0);
             let machine = world.get_mut::<Machine>(entity).expect("due");
-            (machine.held, machine.put) = (held, put);
+            (machine.held, machine.held_for, machine.put) = (held, plan.digest, put);
             machine.asleep = Some(Asleep {
                 until: Some(now.saturating_add(RETRY)),
             });
@@ -889,7 +945,8 @@ fn visit_machine(
         (wakes != Some(entity)).then_some(now.saturating_add(RETRY))
     };
     let machine = world.get_mut::<Machine>(entity).expect("due");
-    (machine.held, machine.done_at, machine.put) = (held, done_at, put);
+    (machine.held, machine.held_for) = (held, plan.digest);
+    (machine.done_at, machine.put) = (done_at, put);
     machine.made = machine.made.saturating_add(u32::from(finished));
     machine.asleep = Some(Asleep { until });
     if finished {
@@ -1201,9 +1258,8 @@ mod tests {
             world.insert_resource(Busy::default());
         }
         let finished = world.resource_scope(|world, busy: &mut Busy| {
-            busy.update(world, machine, tick.number);
+            busy.update(world, machine, tick.number, data);
             busy.take_due(world, tick.number);
-            busy.plans.sync_digest(data);
             let mut finished = 0;
             for at in 0..busy.visits.len() {
                 let (id, entity) = busy.visits[at];
@@ -1266,6 +1322,14 @@ mod tests {
                 ("time", DataValue::Number(0.03125)),
                 ("inputs", counts(&[("ore", 1.0)])),
                 ("outputs", counts(&[("ore", 1.0)])),
+            ],
+        );
+        put(
+            "recipe",
+            "gear",
+            &[
+                ("inputs", counts(&[("plate", 1.0)])),
+                ("outputs", counts(&[("slag", 1.0)])),
             ],
         );
         put(
@@ -1547,6 +1611,155 @@ mod tests {
             parallel_ticks >= 10,
             "exercised steady-state parallel path: {parallel_ticks} ticks"
         );
+    }
+
+    /// Set to another recipe, a machine drops what it held and its craft under way, and starts on
+    /// the new one at the next tick. So an ore is no plate, and a cheap craft ends as no costly
+    /// item, whether few machines are visited or many at once.
+    #[test]
+    fn another_recipe_starts_empty() {
+        let data = stress_data(0.5);
+        let [plate, slag] = ["plate", "slag"].map(|item| data.item_kind(item).expect("an item"));
+        for machines in [1, PARALLEL_MIN] {
+            let mut world = World::seeded(1);
+            let registered = world.register_all::<(Machine, Belt, Asleep, Power)>();
+            registered.expect("described");
+            let spawn = |world: &mut World| {
+                let line = || Belt {
+                    length: 256,
+                    ..Belt::default()
+                };
+                let (mut input, output) = (line(), world.spawn(line()));
+                assert!(input.insert(256, plate));
+                let input = world.spawn(input);
+                let machine = world.spawn(Machine {
+                    kind: "miner".to_owned(),
+                    recipe: "plate".to_owned(),
+                    input: Some(input),
+                    output: Some(output),
+                    held: [2, 0, 0, 0],
+                    ..Machine::default()
+                });
+                world.get_mut::<Belt>(input).expect("alive").wakes = Some(machine);
+                [machine, output]
+            };
+            let spawned: Vec<_> = (0..machines).map(|_| spawn(&mut world)).collect();
+            step_machines(&mut world, Tick { number: 0 }, &data);
+            for &[machine, _] in &spawned {
+                let machine = world.get_mut::<Machine>(machine).expect("alive");
+                assert_eq!((machine.held[0], machine.done_at), (1, Some(16)));
+                machine.recipe = "gear".to_owned();
+            }
+            for number in 1..80 {
+                step_machines(&mut world, Tick { number }, &data);
+                let gears = u32::from(number >= 33);
+                for &[machine, output] in &spawned {
+                    let machine = world.get::<Machine>(machine).expect("alive");
+                    let crafts = (number < 33).then_some(33);
+                    let has = (machine.held[0], machine.done_at, machine.made);
+                    assert_eq!(has, (0, crafts, gears), "tick {number} of {machines}");
+                    let made = world.get::<Belt>(output).expect("alive").places();
+                    let made: Vec<u32> = made.map(|(_, kind)| kind).collect();
+                    assert_eq!(made, vec![slag; gears as usize], "tick {number}");
+                }
+            }
+        }
+    }
+
+    /// Mods loaded again with a recipe of other items empty its machines at the next tick, resting
+    /// or not. A new count of the same items leaves them.
+    #[test]
+    fn a_recipe_of_other_items_empties_its_machines() {
+        let data = |item: &str, count: f64| {
+            let inputs = BTreeMap::from([(item.to_owned(), DataValue::Number(count))]);
+            let recipe = Prototype::from([("inputs".to_owned(), DataValue::Table(inputs))]);
+            let items = ["coal", "ore"].map(|item| (item.to_owned(), Prototype::new()));
+            Data::freeze(BTreeMap::from([
+                ("item".to_owned(), BTreeMap::from(items)),
+                (
+                    "machine".to_owned(),
+                    BTreeMap::from([("oven".to_owned(), Prototype::new())]),
+                ),
+                (
+                    "recipe".to_owned(),
+                    BTreeMap::from([("bake".to_owned(), recipe)]),
+                ),
+            ]))
+        };
+        let mut world = World::seeded(1);
+        let oven = world.spawn(Machine {
+            kind: "oven".to_owned(),
+            recipe: "bake".to_owned(),
+            held: [1, 0, 0, 0],
+            ..Machine::default()
+        });
+        let loads = [("ore", 2.0, 1), ("ore", 3.0, 1), ("coal", 3.0, 0)];
+        for (number, (item, count, held)) in (0..).zip(loads) {
+            step_machines(&mut world, Tick { number }, &data(item, count));
+            let oven = world.get::<Machine>(oven).expect("alive");
+            assert_eq!(oven.held[0], held, "{count} {item}");
+            assert!(oven.asleep.is_some());
+        }
+    }
+
+    /// A machine without a recipe, or whose mods are gone, starts at the next tick once it has one.
+    /// The recipe it had goes on with what it held.
+    #[test]
+    fn a_machine_starts_once_it_has_a_recipe() {
+        let (data, gone) = (stress_data(0.5), Data::default());
+        let ore = data.item_kind("ore").expect("an item");
+        // Each tick's recipe and data, then the ores the machine holds, when its craft is done, how
+        // many it made, and the watts it draws.
+        let ticks = [
+            (0, "", &data, (0, None, 0, 0)),
+            (1, "", &data, (0, None, 0, 0)),
+            (2, "ore", &data, (0, Some(3), 0, 10)),
+            (3, "ore", &data, (0, Some(4), 1, 10)),
+            (4, "plate", &data, (0, Some(20), 1, 10)),
+            (5, "", &data, (0, Some(20), 1, 0)),
+            (6, "plate", &data, (1, Some(20), 1, 10)),
+            (7, "plate", &gone, (1, Some(20), 1, 0)),
+            (8, "plate", &data, (1, Some(20), 1, 10)),
+            (20, "plate", &gone, (1, Some(20), 1, 0)),
+            (22, "plate", &data, (0, Some(38), 2, 10)),
+        ];
+        for machines in [1, PARALLEL_MIN] {
+            let mut world = World::seeded(1);
+            let registered = world.register_all::<(Machine, Belt, Asleep, Power)>();
+            registered.expect("described");
+            let spawn = |world: &mut World| {
+                let mut input = Belt {
+                    length: 256,
+                    spacing: 0,
+                    ..Belt::default()
+                };
+                assert!(input.insert(256, ore) && input.insert(256, ore));
+                let machine = Machine {
+                    kind: "miner".to_owned(),
+                    input: Some(world.spawn(input)),
+                    ..Machine::default()
+                };
+                world.spawn((machine, Power::default()))
+            };
+            let spawned: Vec<_> = (0..machines).map(|_| spawn(&mut world)).collect();
+            for (number, recipe, data, expected) in ticks {
+                for &entity in &spawned {
+                    // Its craft's rest ends as its recipe goes, as when an item wakes it.
+                    if recipe.is_empty() || std::ptr::eq(data, &gone) {
+                        wake_machine(&mut world, entity);
+                    }
+                    let machine = world.get_mut::<Machine>(entity).expect("alive");
+                    machine.recipe = recipe.to_owned();
+                }
+                step_machines(&mut world, Tick { number }, data);
+                for &entity in &spawned {
+                    let machine = world.get::<Machine>(entity).expect("alive");
+                    let watts = world.get::<Power>(entity).expect("alive").consume;
+                    let has = (machine.held[0], machine.done_at, machine.made, watts);
+                    assert_eq!(has, expected, "tick {number} of {machines}");
+                }
+            }
+        }
     }
 
     /// Persistent `Plans` invalidates when `Data::digest()` changes and picks up updated times.
