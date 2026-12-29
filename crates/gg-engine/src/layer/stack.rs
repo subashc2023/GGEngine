@@ -80,10 +80,11 @@ pub(crate) struct Stack {
     /// ([`take_due_restart`](Self::take_due_restart)).
     #[cfg(feature = "dev")]
     due_restart: Option<crate::net::DueRestart>,
-    /// Set as a lockstep peer restarts in place, until it restores. Meanwhile its scripts and mods
-    /// come from its snapshot, which is the session's, rather than from its files.
+    /// Set as a lockstep peer restarts in place, until it restores, to what its prefabs held, by
+    /// path. Meanwhile its scripts and mods come from its snapshot, which is the session's, rather
+    /// than from its files.
     #[cfg(feature = "dev")]
-    in_place: bool,
+    in_place: Option<Vec<(String, String)>>,
     /// A restart in place keeps the API connections. Their counters stay with the stack
     /// while the context drops, without crossing into a snapshot for another run.
     #[cfg(feature = "dev")]
@@ -320,7 +321,9 @@ impl Stack {
             let given = cx.dev.given.take().unwrap_or_default();
             let given = given.into_iter().map(|(path, name)| (name, path)).collect();
             peer.tearing_down(&cx.world, given);
-            self.in_place = true;
+            let prefabs = cx.world.assets().prefab_texts();
+            let prefabs = prefabs.map(|(path, text)| (path.to_owned(), text.to_owned()));
+            self.in_place = Some(prefabs.collect());
         }
     }
 
@@ -1211,12 +1214,18 @@ impl Stack {
     /// A development build's run serving a tool API that can stop
     /// ([`refuses_stop`](Self::refuses_stop)) goes on as the snapshot's run was. A snapshot taken
     /// while a copy played also holds the world as edited. That world is held aside again like
-    /// [`play`](Self::play)'s, with the authors' compatible history. Any other run plays on with the
-    /// world that played. It warns `snapshot.plays`, with why, if the snapshot's run was stopped
-    /// or held a world as edited.
+    /// [`play`](Self::play)'s, with the authors' compatible history, and so are the kept scenes. A
+    /// session's host does so too, as its saves write those worlds. So does a server, which saves
+    /// none, to have them once its session ends or it starts again without one. Both play from start
+    /// to end. Any other run plays on with the world that played alone. A run that can't go on so
+    /// warns `snapshot.plays`, with why, if the snapshot's run was stopped or held a world as edited.
     ///
-    /// A run that can stop also takes what changed since the snapshot: the instances take their
-    /// prefabs' files' changes, as a running game does, and the scripts' saves are the file's.
+    /// Those runs also take what changed since the snapshot: the instances take their prefabs'
+    /// files' changes, as a running game does, and the scripts' saves are the file's.
+    ///
+    /// A lockstep peer restarted in place takes neither, and a host's copy starts without its
+    /// authors' logs, as its joiner's world does. The peers' worlds would part otherwise. So its
+    /// prefabs hold what its run held ([`Context::keep_prefabs`]).
     ///
     /// Fails as a layer's [`Layer::load`] does, and like [`Snapshot::restore`].
     pub(crate) fn restore(
@@ -1268,7 +1277,9 @@ impl Stack {
         // watch last looked. Its watch then offers each file that differs, as a save. A host
         // restarted as a process reads its files, as its joiner rejoins from its world.
         #[cfg(feature = "dev")]
-        let in_place = mem::take(&mut self.in_place);
+        let kept_prefabs = mem::take(&mut self.in_place);
+        #[cfg(feature = "dev")]
+        let in_place = kept_prefabs.is_some();
         #[cfg(not(feature = "dev"))]
         let in_place = false;
         if self.joins() || in_place {
@@ -1282,18 +1293,27 @@ impl Stack {
             (cx.dev.scripts).applied(&snapshot.scripts, &cx.script.hosts);
         }
         #[cfg(feature = "dev")]
-        if serves && self.refuses_stop().is_none() {
+        if let Some(prefabs) = &kept_prefabs {
+            cx.keep_prefabs(prefabs);
+        }
+        #[cfg(feature = "dev")]
+        let stops = self.refuses_stop().is_none();
+        #[cfg(feature = "dev")]
+        if serves && (stops || self.is_peer() && !self.joins()) {
             // As this run read the file. The snapshot may be older than its last save, and the
             // next save writes the file whole.
-            let saves = cx.scripts_saves().cloned();
+            let saves = cx.scripts_saves().filter(|_| !in_place).cloned();
             // The worlds and logs come back as their prefabs were. Their instances then take what
             // the prefabs' files hold now.
-            let prefabs = cx.hold_prefabs(snapshot);
+            let prefabs = match in_place {
+                true => Vec::new(),
+                false => cx.hold_prefabs(&snapshot.prefabs),
+            };
             // The world as the layers loaded it, with their types, assets and resources. The
             // world as edited loads into it.
             let loaded = snapshot.held.as_ref().map(|held| (held, cx.world.clone()));
             let ticks = self.restore_in_place(cx, snapshot, false)?;
-            if snapshot.stopped {
+            if snapshot.stopped && stops {
                 let queued = self.queued_in(snapshot, &cx.world);
                 self.requeue_all(&queued);
             }
@@ -1328,9 +1348,11 @@ impl Stack {
                 });
             }
             if !self.took_world && !snapshot.is_sent() {
-                let open = &mut cx.scene.scenes.open;
-                let edited = cx.dev.edited.as_mut();
-                cx.scene.authors = snapshot.restore_history(&mut cx.world, open, edited);
+                if !in_place {
+                    let open = &mut cx.scene.scenes.open;
+                    let edited = cx.dev.edited.as_mut();
+                    cx.scene.authors = snapshot.restore_history(&mut cx.world, open, edited);
+                }
                 cx.dev.kept = snapshot.restore_kept(cx);
             }
             cx.take_prefabs(prefabs);
@@ -1340,26 +1362,39 @@ impl Stack {
                 }
                 cx.world.insert_resource(saves);
             }
-            return Ok((ticks, snapshot.stopped));
+            if snapshot.stopped && !stops {
+                self.warn_plays(snapshot);
+            }
+            return Ok((ticks, snapshot.stopped && stops));
         }
         let _ = serves;
         let ticks = self.restore_in_place(cx, snapshot, false)?;
         if snapshot.stopped || snapshot.held.is_some() {
-            #[cfg(feature = "dev")]
-            let why = self
-                .refuses_stop()
-                .unwrap_or("the run serves no tool API, whose `play` alone plays a stopped run");
-            #[cfg(not(feature = "dev"))]
-            let why = "the build serves no tool API, whose `play` alone plays a stopped run";
-            warn!(
-                code = codes::SNAPSHOT_PLAYS.as_str(),
-                path = %snapshot.from,
-                why,
-                "The snapshot's run was stopped, or held a world as edited, but this run plays \
-                 from start to end: it goes on with the world that played"
-            );
+            self.warn_plays(snapshot);
         }
         Ok((ticks, false))
+    }
+
+    /// Warns that this run plays on from `snapshot`, whose run was stopped or held a world as
+    /// edited.
+    #[cfg_attr(
+        not(feature = "dev"),
+        expect(clippy::unused_self, reason = "only development builds stop a run")
+    )]
+    fn warn_plays(&self, snapshot: &Snapshot) {
+        #[cfg(feature = "dev")]
+        let why = self
+            .refuses_stop()
+            .unwrap_or("the run serves no tool API, whose `play` alone plays a stopped run");
+        #[cfg(not(feature = "dev"))]
+        let why = "the build serves no tool API, whose `play` alone plays a stopped run";
+        warn!(
+            code = codes::SNAPSHOT_PLAYS.as_str(),
+            path = %snapshot.from,
+            why,
+            "The snapshot's run was stopped, or held a world as edited, but this run plays from \
+             start to end: it goes on with the world that played"
+        );
     }
 
     /// Why the run can't restart in place, if it can't, as its session or recorder says.

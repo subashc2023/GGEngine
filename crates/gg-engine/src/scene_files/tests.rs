@@ -1,5 +1,5 @@
 use std::fs::{self, File};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use gg_core::math::{DVec3, Vec3};
 
@@ -10,6 +10,7 @@ use crate::cells::tests::{id_of, look_at, scene as cells_scene, xs};
 use crate::dirs::tests::Scratch;
 use crate::ecs::Operation;
 use crate::edits::Edit;
+use crate::hot_reload::HotReload;
 use crate::layer::{Offered, Stack};
 use crate::net::{DELAY, Lockstep};
 use crate::reflect::Value;
@@ -1218,15 +1219,15 @@ fn a_kept_scene_takes_its_files_saves() {
     assert!(kept.get::<builds::was::Engine>(level).is_some());
 }
 
-/// The file of a snapshot of `cx`'s run, a copy playing, as a restart writes it.
+/// The file of a snapshot of `cx`'s run, as a restart writes it.
 fn snapshot_file(cx: &Context) -> Vec<u8> {
-    let edited = cx.dev.edited.as_ref().expect("a copy plays");
-    let run = Run::Held {
+    let edited = cx.dev.edited.as_ref();
+    let run = edited.map_or(Run::Playing, |edited| Run::Held {
         world: Box::new(edited.world.clone()),
         scenes: edited.scenes.clone(),
         open: edited.open.clone(),
         ticks: 0,
-    };
+    });
     let of = snapshot::Of {
         world: cx.world(),
         scenes: &cx.scene.scenes.files,
@@ -1246,7 +1247,7 @@ fn snapshot_file(cx: &Context) -> Vec<u8> {
     let playback = snapshot::Playback {
         history: history.as_ref(),
         kept: &kept,
-        edited_cached: &edited.cached,
+        edited_cached: edited.map_or(&[], |edited| &edited.cached),
         refused: &refused,
         ..snapshot::Playback::default()
     };
@@ -2008,6 +2009,225 @@ fn edits_as_a_playing_copy_hosts_a_session_are_kept() {
     assert_eq!((x(cx.world(), main), x(held(&cx), main)), (4.0, 3.0));
     assert_eq!(authors(&cx), ["gg"], "no edit of the file's");
     assert!(!open_scene::unsaved(&mut cx, 0));
+}
+
+/// Has `stack`'s run host a session.
+fn host(stack: &mut Stack) {
+    let net = Net::Host(crate::args::Listen::at("127.0.0.1:0"));
+    let code = crate::net::TESTED;
+    stack.lockstep(Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]).expect("hosting"));
+}
+
+/// Offers `operation` as an edit of `gg`'s in `stack`'s session, and runs the ticks from `from` that
+/// apply it.
+fn offered(cx: &mut Context, stack: &mut Stack, operation: Operation, from: u64) {
+    let edit = Edit::Apply {
+        author: "gg".to_owned(),
+        operations: vec![operation],
+    };
+    let Offered::Later(ticket) = stack.offer(cx, edit, false) else {
+        panic!("applied at a tick, in a lockstep session");
+    };
+    for number in from..=from + DELAY {
+        assert!(stack.tick(cx, Tick { number }), "{number}");
+    }
+    let (_, done) = stack.offered(ticket).expect("its tick ran");
+    done.expect("applied");
+    assert!(stack.take_not_kept().is_none());
+}
+
+/// A run, a session's host if it was, restarted from a snapshot of it: in place, or as a process of
+/// its own. Its layers are gone, as it has none. Its files are watched, as the tool API's are.
+fn restarted(
+    dir: &Scratch,
+    (mut cx, mut stack): (Context, Stack),
+    in_place: bool,
+) -> (Context, Stack) {
+    let file = Snapshot::parse(snapshot_file(&cx), "kept".to_owned(), "Tested").expect("read");
+    if in_place {
+        crate::restart::Restart::tear_down(&mut stack, &mut cx);
+        stack.take_layers(Stack::default());
+    } else {
+        let hosts = stack.is_peer();
+        stack = Stack::default();
+        if hosts {
+            host(&mut stack);
+        }
+    }
+    let mut cx = Context::seeded(6).project(&dir.0).expect("the project");
+    cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
+    stack.restore(&mut cx, &file, true).expect("restored");
+    (cx, stack)
+}
+
+/// A host's save writes the scenes edited in play too, each to its own file, for its watch to send
+/// to both peers. Neither world applies it, and the edits still undo.
+#[test]
+fn a_hosts_save_writes_the_scenes_edited_in_play() {
+    let dir = Scratch::new("scene-files-through-hosted-levels");
+    let (mut cx, mut stack, main, [level]) = playing_levels(&dir, ["level"]);
+    change(&mut cx, "scenes/level.ron");
+    host(&mut stack);
+    offered(&mut cx, &mut stack, set_x(level, 5.0), 0);
+    let read = |name: &str| fs::read_to_string(dir.0.join("scenes").join(name)).expect("read");
+    let before = read("main.ron");
+    open_scene::save(&mut cx, None, true).expect("saved");
+    assert_eq!(x(&load_transforms(&read("level.ron")), level), 5.0);
+    assert_eq!(read("main.ron"), before, "no edits to save");
+    assert_ne!(
+        *cx.scene.scenes.files[0].text,
+        read("level.ron"),
+        "at a tick"
+    );
+
+    // Edited since the save, before the watch reads it.
+    offered(&mut cx, &mut stack, set_x(level, 6.0), DELAY + 1);
+    look_now(&mut cx, &mut stack);
+    // As the copy's ticks might.
+    let moved = Transform::from_translation(DVec3::X * 9.0);
+    let copied = cx.world().entity(level).expect("alive");
+    cx.world_mut().insert(copied, moved).expect("alive");
+    offered(&mut cx, &mut stack, create(), 2 * (DELAY + 1));
+    assert_eq!((x(cx.world(), level), x(keeping(&cx), level)), (9.0, 6.0));
+    let applied = [&cx.scene.scenes.files[0], cx.dev.kept[0].file()];
+    assert!(applied.iter().all(|file| *file.text == *read("level.ron")));
+    assert_eq!(authors(&cx), ["gg"], "no edit of the file's");
+    assert_eq!(kept_unsaved(&mut cx), ["scenes/level.ron"], "made since");
+
+    // Both scenes, once both have edits.
+    change(&mut cx, "scenes/main.ron");
+    offered(&mut cx, &mut stack, set_x(main, 3.0), 3 * (DELAY + 1));
+    open_scene::save(&mut cx, None, true).expect("saved");
+    assert_eq!(x(&load_transforms(&read("main.ron")), main), 3.0);
+    look_now(&mut cx, &mut stack);
+    offered(&mut cx, &mut stack, set_x(main, 4.0), 4 * (DELAY + 1));
+    assert!(kept_unsaved(&mut cx).is_empty());
+}
+
+/// A host's restart keeps its scenes as edited beside the copy that plays, in place or not, and its
+/// saves write them. The copy goes on as its joiner's world does, with no author's log.
+#[test]
+fn a_hosts_restart_keeps_its_scenes_as_edited() {
+    for in_place in [true, false] {
+        let dir = Scratch::new("scene-files-through-hosted-restart");
+        let (mut cx, mut stack, main, [level]) = playing_levels(&dir, ["level"]);
+        apply(&mut cx, &mut stack, "gg", vec![set_x(main, 3.0)]);
+        host(&mut stack);
+        change(&mut cx, "scenes/level.ron");
+        offered(&mut cx, &mut stack, set_x(level, 5.0), 0);
+        // As the copy's ticks might.
+        let moved = Transform::from_translation(DVec3::X * 9.0);
+        let copied = cx.world().entity(level).expect("alive");
+        cx.world_mut().insert(copied, moved).expect("alive");
+        let hash = cx.world().hash();
+        let logged = crate::testing::logged();
+        let (mut cx, mut stack) = restarted(&dir, (cx, stack), in_place);
+        assert!(!logged.codes.try_iter().any(|code| code == "snapshot.plays"));
+        assert_eq!(cx.world().hash(), hash);
+        assert_eq!(in_place, authors(&cx).is_empty());
+        let edited = cx.dev.edited.as_ref().expect("a copy plays");
+        assert!(edited.open.edited, "still unsaved");
+        assert_eq!((x(held(&cx), main), x(keeping(&cx), level)), (3.0, 5.0));
+        assert_eq!(kept_unsaved(&mut cx), ["scenes/level.ron"]);
+        // In place, the session goes on.
+        let from = if in_place { DELAY + 1 } else { 0 };
+        offered(&mut cx, &mut stack, set_x(level, 6.0), from);
+        open_scene::save(&mut cx, None, true).expect("saved");
+        let read = |name: &str| fs::read_to_string(dir.0.join("scenes").join(name)).expect("read");
+        assert_eq!(x(&load_transforms(&read("main.ron")), main), 3.0);
+        assert_eq!(x(&load_transforms(&read("level.ron")), level), 6.0);
+    }
+}
+
+/// A host started again has its instances take what changed in their prefabs' files, with a copy
+/// playing or without. Restarted in place, as its joiner is, both keep the prefabs as they were.
+/// Either way, its save writes nothing of them as an instance's own.
+#[test]
+fn a_hosts_restart_writes_no_prefabs_values_as_an_instances() {
+    let b2 = part(0x10, 0xb2);
+    for (plays, in_place) in [(false, false), (true, false), (false, true), (true, true)] {
+        let scene = lamp_scene("a.prefab", "");
+        let (dir, path, mut cx, mut stack) = lamps("hosted-prefabs", &scene);
+        if plays {
+            stack.play(&mut cx, 0);
+        }
+        host(&mut stack);
+        let parts = [(0xa1, None), (0xb2, Some(0xa1))];
+        let larger = "Transform: (scale: (2.0, 2.0, 2.0))";
+        let text = prefab(&parts).replace("Transform: ()", larger);
+        save(&dir.0.join("a.prefab"), &text, 2);
+        let hash = cx.world().hash();
+        let (mut cx, _stack) = restarted(&dir, (cx, stack), in_place);
+        assert_eq!(cx.world().hash() == hash, in_place);
+        let mut worlds = vec![cx.world()];
+        worlds.extend(cx.dev.edited.as_ref().map(|edited| &edited.world));
+        assert_eq!(worlds.len(), 1 + usize::from(plays));
+        for world in worlds {
+            let there = |n| world.entity(part(0x10, n)).is_some();
+            assert_eq!((there(0xb2), there(0xb3)), (true, in_place));
+            let scale = world.get::<Transform>(world.entity(b2).expect("alive"));
+            let scale = scale.expect("placed").scale;
+            assert_eq!(scale, Vec3::splat(if in_place { 1.0 } else { 2.0 }));
+        }
+        open_scene::save(&mut cx, None, true).expect("saved");
+        let saved = fs::read_to_string(&path).expect("read");
+        assert_eq!(World::scene_ids(&saved).expect("reads").len(), 2, "{saved}");
+
+        // Kept, a text that this build can't load gives way to the one there.
+        let bad = prefab(&parts).replace("Transform", "Unknown");
+        cx.keep_prefabs(&[("a.prefab".to_owned(), bad)]);
+        let assets = cx.world().assets();
+        let there = assets.prefab_text(assets.prefab("a.prefab").expect("loaded"));
+        assert_eq!(**there.expect("loaded") == *text, !in_place);
+    }
+}
+
+/// A run that restarts while a prefab's file is cut short, as in the middle of an edit, goes on with
+/// what it held of the prefab. So its save keeps what the scene has under the prefab's entities.
+///
+/// The file's next good save reaches the instances, or warns that a session's keep what they were.
+#[test]
+fn a_restart_keeps_a_prefab_whose_file_does_not_load() {
+    let b2 = part(0x10, 0xb2);
+    for (hosts, in_place) in [(false, false), (true, false), (true, true)] {
+        let scene = lamp_scene("a.prefab", "");
+        let (dir, path, mut cx, mut stack) = lamps("cut-prefab", &scene);
+        stack.play(&mut cx, 0);
+        if hosts {
+            host(&mut stack);
+        }
+        let file = dir.0.join("a.prefab");
+        let was = fs::read_to_string(&file).expect("read");
+        save(&file, was.strip_suffix("})\n").expect("whole"), 2);
+        let hash = cx.world().hash();
+        let logged = crate::testing::logged();
+        let changed = || {
+            let mut codes = logged.codes.try_iter();
+            codes.any(|code| code == "asset.prefab_changed")
+        };
+        let (mut cx, _stack) = restarted(&dir, (cx, stack), in_place);
+        assert_eq!(cx.world().hash(), hash);
+        assert_eq!(changed(), in_place);
+        cx.world().scene_loads(&scene).expect("its prefab is there");
+        open_scene::save(&mut cx, None, hosts).expect("saved");
+        let saved = fs::read_to_string(&path).expect("read");
+        assert!(saved.contains(&format!("Parent: (\"{b2}\")")), "{saved}");
+
+        let larger = "Transform: (scale: (2.0, 2.0, 2.0))";
+        save(&file, &was.replace("Transform: ()", larger), 4);
+        let taken = |cx: &Context| {
+            let entity = cx.world().entity(b2).expect("alive");
+            let transform = cx.world().get::<Transform>(entity).expect("placed");
+            transform.scale == Vec3::splat(2.0)
+        };
+        let start = Instant::now();
+        while !(if hosts { changed() } else { taken(&cx) }) {
+            assert!(start.elapsed() < Duration::from_secs(30), "{hosts}");
+            cx.take_reloaded(false);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(taken(&cx), !hosts);
+    }
 }
 
 /// In a scene the copy changed to, an edit of a cell's entity isn't kept, and the refusal says why.

@@ -374,6 +374,11 @@ the details.
   - Each peer snapshots the world the previous tick left, restarts into its own snapshot, and runs
     that tick. Both restore from the same text, so they hash alike.
   - The session stays, with its link, except its world copies, which the old code laid out.
+  - The host keeps its scenes as edited beside the copy that plays. The authors' logs start afresh
+    on both peers.
+  - Both go on with what their prefabs held, whatever the files hold now, and also where one doesn't
+    load (`asset.prefab_changed`). So no instance changes on one peer alone, and a save writes none
+    of its values as its own.
   - A desync on a tick whose copy went can't name its field (`net.desync_unnamed`).
   - Rollback peers rebuild instead, because either peer may have run past that tick on predictions.
   - Servers, clients, and recorded and sync-tested runs rebuild too.
@@ -1695,8 +1700,9 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Only the host watches scene files and scripts, and the host picks each patch's tick.
   - So both peers refuse a joiner's edit of a script or a scene file's text, its scene file's save
     and its renewal (`net.bad_command`). A joiner's text never runs as its host's game code.
-  - So only the host saves a scene. It writes the file and keeps nothing yet. Its watch then sends
-    the text to both peers, and both keep it as last applied at the same tick.
+  - So only the host saves scenes: the open one, and those authors edited as its copy played them.
+    It writes each file and keeps nothing yet. Its watch then sends the text to both peers, and
+    both keep it as last applied at the same tick.
   - Why the host keeps nothing at once: its last applied text would part from the joiner's. The next
     save would then apply differently on each peer.
   - Neither peer applies the host's own save, because its worlds hold those edits already. Applied,

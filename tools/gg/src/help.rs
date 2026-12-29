@@ -810,7 +810,8 @@ steps or holds in flight. A reload, lost subject or competing change can interru
 scene.
 
 Scenes edited as the game played them have unsaved edits too (`also_unsaved` in `gg status`):
-- `save` writes each to its own file. It leaves the open scene's file alone if only they have edits.
+- `save` writes each to its own file, a lockstep host's too. It leaves the open scene's file alone
+  if only they have edits.
 - `open` of one shows it as edited, still unsaved, and `undo` steps its edits.
 - `--discard` drops the open scene's edits alone. To drop another's, open it, then open it again
   with `--discard`.

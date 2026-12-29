@@ -21,8 +21,6 @@ use crate::font::{self, Font};
 use crate::hot_reload::{Asset as HotAsset, HotReload, ReadTexture, Reloaded, Source};
 use crate::image::Image;
 use crate::model;
-#[cfg(feature = "dev")]
-use crate::snapshot::Snapshot;
 use crate::{Model, Prefab, gltf};
 
 impl Context {
@@ -415,12 +413,7 @@ impl Context {
     ) {
         let named = assets::name_of(self.project.root.as_deref(), path);
         if recorded || self.session.player.is_some() || self.session.follows {
-            warn!(
-                code = codes::ASSET_PREFAB_CHANGED.as_str(),
-                prefab = &*named,
-                "Prefab `{named}` changed, which its instances keep as they were until the run \
-                 starts again, as the run is recorded or in a lockstep session"
-            );
+            warn_kept(&named);
             return;
         }
         let refused = &mut self.dev.refused_prefabs;
@@ -508,26 +501,54 @@ impl Context {
         Ok(())
     }
 
-    /// Has each prefab whose text `snapshot` holds hold that, and returns those whose files hold
-    /// another text, with that text.
+    /// Has each prefab whose text the snapshot's run `held`, by path, hold that, and returns those
+    /// whose files hold another text, with that text, or `None` where the file doesn't load.
     ///
     /// So the worlds, scenes and logs a restore reads find the prefabs that made their instances.
-    /// [`take_prefabs`](Self::take_prefabs) then has the instances take the files' texts.
+    /// [`take_prefabs`](Self::take_prefabs) then has the instances take the files' texts. A
+    /// stand-in, for a file that doesn't load, is watched from here on like any other prefab.
     #[cfg(feature = "dev")]
-    pub(crate) fn hold_prefabs(&mut self, snapshot: &Snapshot) -> Vec<(Prefab, Arc<str>)> {
+    pub(crate) fn hold_prefabs(
+        &mut self,
+        held: &[(String, String)],
+    ) -> Vec<(Prefab, Option<Arc<str>>)> {
         let mut changed = Vec::new();
-        for (path, was) in &snapshot.prefabs {
+        for (path, was) in held {
             let assets = &self.project.assets;
             let Some(prefab) = assets.prefab(path) else {
                 continue;
             };
-            let now = assets.prefab_text(prefab).filter(|now| ***now != **was);
-            if let Some(now) = now {
-                changed.push((prefab, Arc::clone(now)));
-                self.add_assets(|assets| assets.set_prefab_text(prefab, was.as_str().into()));
+            let now = assets.prefab_text(prefab).cloned();
+            if now.as_deref() == Some(was) {
+                continue;
             }
+            if now.is_none() {
+                let name = assets.prefab_name(prefab).to_owned();
+                let file = crate::scene_files::path_of(self.project.root.as_deref(), path);
+                self.watch_prefab(prefab, path, &file, SystemTime::UNIX_EPOCH, &name);
+            }
+            self.add_assets(|assets| assets.set_prefab_text(prefab, was.as_str().into()));
+            changed.push((prefab, now));
         }
         changed
+    }
+
+    /// Has each loaded prefab go on with what it held, `held` by path, as a lockstep peer restarts
+    /// in place: both peers do, and no instance changes. It warns `asset.prefab_changed` of each
+    /// whose file holds another text or doesn't load.
+    ///
+    /// One whose text no longer loads in this build takes its file's, if that loads.
+    #[cfg(feature = "dev")]
+    pub(crate) fn keep_prefabs(&mut self, held: &[(String, String)]) {
+        for (prefab, now) in self.hold_prefabs(held) {
+            let was = self.project.assets.prefab_text(prefab).expect("just held");
+            match now {
+                Some(now) if self.world.scene_loads(was).is_err() => {
+                    self.add_assets(|assets| assets.set_prefab_text(prefab, now));
+                }
+                _ => warn_kept(self.project.assets.prefab_path(prefab)),
+            }
+        }
     }
 
     /// Has instances take their prefabs' files' texts, `changed` since the snapshot restored
@@ -538,7 +559,9 @@ impl Context {
     /// snapshot held, even if this build can't load that, because its instances were made from it.
     /// So they take what changed once its file loads.
     #[cfg(feature = "dev")]
-    pub(crate) fn take_prefabs(&mut self, mut changed: Vec<(Prefab, Arc<str>)>) {
+    pub(crate) fn take_prefabs(&mut self, changed: Vec<(Prefab, Option<Arc<str>>)>) {
+        let changed = changed.into_iter();
+        let mut changed: Vec<_> = changed.filter_map(|(of, now)| Some((of, now?))).collect();
         if changed.is_empty() {
             return;
         }
@@ -817,4 +840,15 @@ impl Context {
         });
         (id, at)
     }
+}
+
+/// Warns that prefab `named`'s file changed, and that this run takes no such change.
+#[cfg(feature = "dev")]
+fn warn_kept(named: &str) {
+    warn!(
+        code = codes::ASSET_PREFAB_CHANGED.as_str(),
+        prefab = named,
+        "Prefab `{named}` changed, which its instances keep as they were until the run starts \
+         again, as the run is recorded or in a lockstep session"
+    );
 }

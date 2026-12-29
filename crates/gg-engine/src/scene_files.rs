@@ -904,7 +904,8 @@ mod watch {
         /// The world that plays. A joiner's own scene as edited, held aside as it plays its host's
         /// world, takes no edits of the session's.
         Playing,
-        /// That one, and the world as edited while a copy plays.
+        /// That one, and what keeps edits while a copy plays: the world as edited and the kept
+        /// scenes.
         Both,
     }
 
@@ -959,7 +960,10 @@ mod watch {
         let both = holds == Holds::Both;
         let held = pass.map(|text| pass_save(cx, author, text, took, both));
         let held = match kept {
-            Some((at, text)) => Some(keep_save(cx, at, text, shown.then_some(applied.is_ok()))),
+            Some((at, text)) => {
+                let took = shown.then_some(applied.is_ok());
+                Some(keep_save(cx, at, text, took, both))
+            }
             None => held,
         };
         let authored = held.as_ref().map_or(applied.is_ok(), Result::is_ok);
@@ -1065,15 +1069,22 @@ mod watch {
         held
     }
 
-    /// Applies the save of the kept scene at `at`'s file, now `text`, to that scene.
+    /// Applies the save of the kept scene at `at`'s file, now `text`, to that scene, or keeps its
+    /// text where that scene `holds` it already ([`Holds`]).
     ///
     /// `shown` is whether the context's world took the save, if it shows the scene. Its log then
     /// stands for both. It warns `play.not_kept` where only the kept scene refuses the save.
-    fn keep_save(cx: &mut Context, at: usize, text: String, shown: Option<bool>) -> Result<Done> {
+    fn keep_save(
+        cx: &mut Context,
+        at: usize,
+        text: String,
+        shown: Option<bool>,
+        holds: bool,
+    ) -> Result<Done> {
         let author = cx.dev.kept[at].name().to_owned();
         let apply = |cx: &mut Context| {
             let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
-            apply_file(cx, edit, &author, text, false)
+            apply_file(cx, edit, &author, text, holds)
         };
         let Some(took) = shown else {
             return cx.in_kept(at, apply);
@@ -1762,12 +1773,12 @@ mod open_scene {
     /// Saves every scene with unsaved edits (the tool API's `scene save`): the open scene and those
     /// kept as a copy played them ([`KeptScene`]).
     ///
-    /// The open scene is saved ([`save_open`]) where it has unsaved edits, where `to` or `sent`
-    /// asks for it, and where no kept scene has any. So a save of another scene's edits alone
-    /// doesn't rewrite its file.
+    /// The open scene is saved ([`save_open`]) where it has unsaved edits, where `to` asks for it,
+    /// and where no kept scene has any. So a save of another scene's edits alone doesn't rewrite
+    /// its file.
     ///
     /// Each kept scene goes to its own file. Its entities that stream go there too, because it
-    /// holds none of its cells. A `sent` save writes the open scene alone.
+    /// holds none of its cells. A `sent` save only writes it, as `save_open` says.
     ///
     /// Fails, changing nothing:
     ///
@@ -1795,7 +1806,7 @@ mod open_scene {
             over = Some(at);
         }
         let mut saves = Vec::new();
-        for (at, kept) in cx.dev.kept.iter_mut().enumerate().filter(|_| !sent) {
+        for (at, kept) in cx.dev.kept.iter_mut().enumerate() {
             if !kept.unsaved() {
                 continue;
             }
@@ -1810,7 +1821,7 @@ mod open_scene {
             let owned = owned(&kept.world, std::slice::from_ref(kept.file()), &kept.open);
             saves.push((at, kept.world.save_entities_noting(&owned)?));
         }
-        if to.is_some() || sent || saves.is_empty() || unsaved(cx, cx.dev.sim.tick) {
+        if to.is_some() || saves.is_empty() || unsaved(cx, cx.dev.sim.tick) {
             save_open(cx, to, sent)?;
         }
         for (at, (text, gone)) in saves {
@@ -1830,6 +1841,10 @@ mod open_scene {
                 cells = 0,
                 "Saved a scene edited as the game played to its file"
             );
+            if sent {
+                send(cx, saved);
+                continue;
+            }
             let files = std::slice::from_ref(file);
             let made = unwritten(claimed(files, &kept.open), &saved.text, |_| false);
             kept.saved(saved.clone(), made);
@@ -1849,6 +1864,13 @@ mod open_scene {
             cx.dev.kept.remove(over);
         }
         Ok(())
+    }
+
+    /// Notes that a lockstep host's save wrote `file`, for the next look to send as its own.
+    fn send(cx: &mut Context, file: SceneFile) {
+        let sent = &mut cx.scene.scenes.dev.sent;
+        sent.retain(|(author, _)| *author != file.author);
+        sent.push((file.author, file.text));
     }
 
     /// Saves the edited world's open scene.
@@ -1966,12 +1988,9 @@ mod open_scene {
                 cells = cells.len(),
                 "Saved the open scene to its file, whose text goes to both peers"
             );
-            let written = std::iter::once((author, Arc::from(text)))
-                .chain(cells.into_iter().map(|(_, file)| (file.author, file.text)));
-            let sent = &mut cx.scene.scenes.dev.sent;
-            for (author, text) in written {
-                sent.retain(|(by, _)| *by != author);
-                sent.push((author, text));
+            send(cx, SceneFile::new(path, author, text));
+            for (_, file) in cells {
+                send(cx, file);
             }
             return Ok(());
         }

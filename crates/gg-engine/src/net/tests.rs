@@ -8541,13 +8541,13 @@ fn a_gesture_that_turns_from_the_hosts_copy_splits_on_both_peers() {
 }
 
 /// A scene with unsaved edits that the peers' ticks change to plays as its file has it on both,
-/// though the host's copy alone would play it as edited. Its edits stay the host's to save.
+/// though the host's copy alone would play it as edited. The host's save gives both its edits.
 #[cfg(feature = "dev")]
 #[test]
 fn peers_change_to_a_scene_with_the_hosts_unsaved_edits_alike() {
     use crate::Transform;
     use crate::dirs::tests::Scratch;
-    use crate::scene_files::tests::{project, set_x};
+    use crate::scene_files::tests::{look_now, project, set_x};
 
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
@@ -8597,14 +8597,19 @@ fn peers_change_to_a_scene_with_the_hosts_unsaved_edits_alike() {
             .iter()
             .all(|peer| x(peer.cx.world()) == Some(5.0))
     });
-    enter(&mut host, &mut joiner);
-    let at = host.next.max(joiner.next) + 20;
-    meet(&mut host, &mut joiner, at);
-    assert_eq!(
-        [&host, &joiner].map(|peer| x(peer.cx.world())),
-        [Some(0.0); 2]
-    );
-    assert_eq!(x(&host.cx.dev.kept[0].world), Some(5.0));
+    for shown in [0.0, 5.0] {
+        enter(&mut host, &mut joiner);
+        let at = host.next.max(joiner.next) + 20;
+        meet(&mut host, &mut joiner, at);
+        let shows = [&host, &joiner].map(|peer| x(peer.cx.world()));
+        assert_eq!(shows, [Some(shown); 2]);
+        assert_eq!(x(&host.cx.dev.kept[0].world), Some(5.0));
+        if shown == 0.0 {
+            crate::scene_files::save(&mut host.cx, None, true).expect("saved");
+            look_now(&mut host.cx, &mut host.stack);
+            meet(&mut host, &mut joiner, at + 20);
+        }
+    }
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
 }

@@ -780,7 +780,8 @@ impl Context {
     /// roots.
     ///
     /// What names the prefab reads, though its instances spawn nothing. The stand-in never gives
-    /// way to its file, because a run that follows another takes no later entities.
+    /// way to its file, because a run that follows another takes no later entities. A restart puts
+    /// back what the run before held of the prefab (`hold_prefabs`).
     fn stand_in_prefab(&mut self, name: &str, path: Option<&str>, why: &Error) {
         let (path, named): (Arc<str>, Arc<str>) = match path {
             Some(path) => {
