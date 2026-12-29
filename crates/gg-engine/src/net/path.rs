@@ -60,7 +60,9 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-/// How long a link probes the other's addresses before giving up.
+/// How long a link probes the other's addresses before it gives up.
+///
+/// A link without a relay doesn't give up: it then probes its one address every [`CONSENT`].
 ///
 /// Probing starts once the link is given the addresses, or after a direct way stops. An `at`
 /// starts it at most once a `PUNCH`. A later `at` that comes sooner extends probing: it starts it
@@ -68,7 +70,7 @@ use std::time::{Duration, Instant};
 pub(super) const PUNCH: Duration = Duration::from_secs(5);
 
 /// How often a proven candidate is re-probed with a fresh challenge for consent freshness (RFC
-/// 7675).
+/// 7675), and how often a link without a relay probes on past [`PUNCH`].
 pub(super) const CONSENT: Duration = Duration::from_secs(5);
 
 /// How long a candidate's proof stays valid without a fresh consent echo before expiring (RFC
