@@ -459,17 +459,15 @@ impl Host {
     }
 
     /// Loads again each script that requires the module at `path`, directly or not, in their
-    /// components' order. Returns how many there are.
+    /// components' order. Returns each one's path, and why it failed if it did.
     ///
-    /// A script that fails warns why, and runs as it did. One that `saves` names, or that requires
-    /// a module it names, doesn't warn, because the text saved for either reloads next.
+    /// A script that fails runs as it did.
     pub(super) fn reload_requiring(
         &mut self,
         world: &mut World,
         path: &str,
-        saves: &HashSet<String>,
-    ) -> usize {
-        let mut requiring = 0;
+    ) -> Vec<(String, Result<()>)> {
+        let mut requiring = Vec::new();
         for at in 0..self.scripts.len() {
             if !self.scripts[at]
                 .requires
@@ -478,27 +476,8 @@ impl Host {
             {
                 continue;
             }
-            requiring += 1;
-            let loaded = &self.scripts[at];
-            let (script, text) = (loaded.path.clone(), loaded.text.clone());
-            let next =
-                saves.contains(&script) || loaded.requires.iter().any(|it| saves.contains(it));
-            if let Err(error) = self.reload_at(world, at, text, false) {
-                if next {
-                    debug!(
-                        script,
-                        module = path,
-                        "{error:#}; the text saved with the module loads next"
-                    );
-                    continue;
-                }
-                gg_core::log_warn!(
-                    error,
-                    script,
-                    module = path,
-                    "{error:#}; the script runs as it did"
-                );
-            }
+            let (script, text) = (self.scripts[at].path.clone(), self.scripts[at].text.clone());
+            requiring.push((script, self.reload_at(world, at, text, false)));
         }
         requiring
     }

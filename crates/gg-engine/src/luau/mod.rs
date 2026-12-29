@@ -677,6 +677,9 @@ pub(crate) struct Hosts {
     kept: BTreeMap<String, String>,
     /// The scripts and modules saved together that haven't reloaded yet ([`saves`](Self::saves)).
     saves: RefCell<HashSet<String>>,
+    /// Each script that failed as a module it requires reloaded and hasn't loaded since, by its
+    /// path, with the module's path and why. [`warn_failed`](Self::warn_failed) empties it.
+    failed: RefCell<BTreeMap<String, (String, Error)>>,
     #[cfg(feature = "dev")]
     debugger: Option<Arc<Debugger>>,
 }
@@ -1781,6 +1784,14 @@ impl Hosts {
         let host = self
             .hosts()
             .find(|host| host.borrow().loaded(path).is_some());
+        let runs = host.as_ref().is_some_and(|host| {
+            let host = host.borrow();
+            (host.loaded(path)).is_some_and(|at| host.scripts[at].text == text)
+        });
+        if !runs {
+            // It loads now, or warns why it doesn't.
+            self.failed.borrow_mut().remove(path);
+        }
         let module = self.store.borrow().contains_key(path);
         let folder = || self.hosts().find(|host| host.borrow().holds(path));
         let reloaded = match host {
@@ -1801,7 +1812,41 @@ impl Hosts {
             };
             gg_core::log_warn!(error, script = path, "{error:#}; {then}");
         }
+        self.warn_failed();
         reloaded
+    }
+
+    /// Loads again each script that requires the module at `path`, in every host. Returns how many
+    /// there are. Those that fail are kept for [`warn_failed`](Self::warn_failed).
+    fn reload_requiring(&self, world: &mut World, path: &str) -> usize {
+        let mut scripts = 0;
+        for host in self.hosts() {
+            for (script, loaded) in host.borrow_mut().reload_requiring(world, path) {
+                scripts += 1;
+                let mut failed = self.failed.borrow_mut();
+                match loaded {
+                    Ok(()) => failed.remove(&script),
+                    Err(error) => failed.insert(script, (path.to_owned(), error)),
+                };
+            }
+        }
+        scripts
+    }
+
+    /// Warns of each script that failed as a module reloaded and hasn't loaded since, once every
+    /// file saved with the module has reloaded. Until then one of those may have it load.
+    fn warn_failed(&self) {
+        if !self.saves.borrow().is_empty() {
+            return;
+        }
+        for (script, (module, error)) in self.failed.take() {
+            gg_core::log_warn!(
+                error,
+                script,
+                module,
+                "{error:#}; the script runs as it did"
+            );
+        }
     }
 
     /// The host to load the module at `path` as a script, now that its `text` declares a component:
@@ -1848,8 +1893,9 @@ impl Hosts {
     /// Changes the module at `path` to `text`, and reloads each script that requires it.
     ///
     /// The module runs alone first, in a host whose scripts require it if any. If it fails, nothing
-    /// changes. A script that fails to reload with it warns why, and runs as it did. Logs `Module
-    /// reloaded`, with the count of `scripts` reloaded.
+    /// changes. A script that fails to reload with it runs as it did, and warns why
+    /// ([`warn_failed`](Self::warn_failed)). Logs `Module reloaded`, with the count of `scripts`
+    /// reloaded.
     fn reload_module(&self, world: &mut World, path: &str, text: String) -> Result<()> {
         let before = self
             .store
@@ -1872,11 +1918,7 @@ impl Hosts {
             };
             return Err(error);
         }
-        let mut scripts = 0;
-        for host in self.hosts() {
-            let saves = self.saves.borrow();
-            scripts += host.borrow_mut().reload_requiring(world, path, &saves);
-        }
+        let scripts = self.reload_requiring(world, path);
         info!(script = path, scripts, "Module reloaded");
         Ok(())
     }
@@ -1916,8 +1958,8 @@ impl Hosts {
     }
 
     /// Notes that the scripts and modules `saves` names, saved together, reload next, each by an
-    /// edit of its own. So a module's reload doesn't warn that a script's old text fails with it
-    /// when the script's new one comes next.
+    /// edit of its own. So a script that fails with one of the modules warns only if it hasn't
+    /// loaded once they all have.
     #[cfg(feature = "dev")]
     pub(crate) fn saves(&self, saves: impl Iterator<Item = String>) {
         *self.saves.borrow_mut() = saves.collect();
@@ -2023,21 +2065,21 @@ impl Hosts {
             for host in &hosts {
                 host.borrow().forget(&module);
             }
+            if had_before {
+                self.reload_requiring(world, &module);
+                continue;
+            }
             for (idx, host) in hosts.iter().enumerate() {
-                if had_before {
-                    let saves = self.saves.borrow();
-                    (host.borrow_mut()).reload_requiring(world, &module, &saves);
-                } else {
-                    host.borrow_mut().rollback_requiring_removed_module(
-                        world,
-                        &module,
-                        &prev_scripts[idx],
-                        #[cfg(feature = "dev")]
-                        &prev_chunks[idx],
-                    );
-                }
+                host.borrow_mut().rollback_requiring_removed_module(
+                    world,
+                    &module,
+                    &prev_scripts[idx],
+                    #[cfg(feature = "dev")]
+                    &prev_chunks[idx],
+                );
             }
         }
+        self.warn_failed();
     }
 
     /// Drops each script and module loaded here whose path isn't among `scripts` (path, text), a

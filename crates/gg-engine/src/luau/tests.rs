@@ -4887,7 +4887,7 @@ fn a_module_a_saved_script_requires_loads_with_it() {
 
 /// Files saved together in a loaded folder load in the order they need each other, by modules and
 /// by components. One refused for what another file lacked loads as that file is saved. A module's
-/// reload doesn't warn of a script's old text when the script's new one is saved with it.
+/// reload warns of a script that fails with it only if no file saved with it has the script load.
 #[cfg(feature = "dev")]
 #[test]
 fn files_saved_in_a_folder_load_after_what_they_need() {
@@ -4997,9 +4997,49 @@ fn files_saved_in_a_folder_load_after_what_they_need() {
     let runes = rune.replace(".rune", ".runes");
     write("tuning.luau", "return { fresh = 5, runes = 2 }\n");
     write("glyph.luau", &runes);
+    let lib = "local _Ember = gg.component(\"Ember\")\nreturn { lib = 1 }\n";
+    let ember = "return gg.declare(\"Ember\", {})\n";
+    write("coal.luau", lib);
+    write("ember.luau", ember);
     stepped(&mut cx);
-    assert_eq!(text(&cx, "glyph"), Some(runes));
+    assert_eq!(text(&cx, "glyph").as_ref(), Some(&runes));
+    assert_eq!(text(&cx, "ember").as_deref(), Some(ember));
     assert_eq!(bad(), 0);
+
+    // It warns if no text that loads comes after: the script's save is refused, then is the text
+    // that runs already, or a second module's is refused.
+    write("glyph.luau", &runes.replace(".runes", ".none"));
+    // A component moves to a file that was a module, whose text its script takes.
+    write("coal.luau", ember);
+    write("ember.luau", lib);
+    stepped(&mut cx);
+    assert_eq!(bad(), 1, "refused");
+    assert_eq!(text(&cx, "coal").as_deref(), Some(ember));
+    assert_eq!(text(&cx, "ember").as_deref(), Some(lib));
+    write("glyph.luau", &runes);
+    write("tuning.luau", "return { fresh = 5 }\n");
+    // It moves back, a file at a time.
+    write("ember.luau", ember);
+    stepped(&mut cx);
+    assert_eq!(bad(), 1, "the text that runs fails with the module");
+    assert_eq!(text(&cx, "ember").as_deref(), Some(lib), "declared still");
+    let both = runes.replace("* 2", "* require(\"./spare\").two");
+    write("glyph.luau", &both);
+    write("tuning.luau", "return { fresh = 5, runes = 2 }\n");
+    write("spare.luau", "return { two = 2 }\n");
+    write("coal.luau", lib);
+    stepped(&mut cx);
+    assert_eq!(bad(), 0);
+    assert_eq!(text(&cx, "glyph"), Some(both));
+    assert_eq!(text(&cx, "ember").as_deref(), Some(ember));
+    write("tuning.luau", "return { fresh = 5 }\n");
+    write("spare.luau", "error(\"none\")\n");
+    stepped(&mut cx);
+    assert_eq!(
+        bad(),
+        2,
+        "a module, and the script that fails with the other"
+    );
 }
 
 /// A restored run loads a script whose module's file fails as its snapshot held them, warning
