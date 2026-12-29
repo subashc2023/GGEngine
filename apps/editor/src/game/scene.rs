@@ -55,6 +55,7 @@ impl Action {
             action,
             path,
             discard,
+            replace: false,
         })
     }
 }
@@ -178,13 +179,15 @@ impl Game {
 
     /// Has the game save the open scene to `picked`, the file Save As's dialog picked.
     ///
-    /// `.ron` is added unless `picked` ends in it, in any letter case, because the XDG portal's
-    /// dialog may leave it off. The dialog didn't ask about replacing a file at the name with
+    /// The dialog asked before it gave a file already there, so the save replaces it. `.ron` is
+    /// added unless `picked` ends in it, in any letter case, because the XDG portal's dialog may
+    /// leave it off. The dialog didn't ask about replacing a file at the name with
     /// `.ron` added, so such a file isn't replaced. The editor then says so
     /// (`editor.scene_exists`), and what was to follow the save is cancelled.
     pub(super) fn save_as(&mut self, mut picked: PathBuf) {
         let extension = picked.extension();
-        if !extension.is_some_and(|extension| extension.eq_ignore_ascii_case("ron")) {
+        let asked = extension.is_some_and(|extension| extension.eq_ignore_ascii_case("ron"));
+        if !asked {
             picked.as_mut_os_string().push(".ron");
             if picked.exists() {
                 let code = codes::EDITOR_SCENE_EXISTS.as_str();
@@ -206,6 +209,7 @@ impl Game {
             action: SceneAction::Save,
             path: Some(picked),
             discard: false,
+            replace: asked,
         });
     }
 
@@ -222,6 +226,7 @@ impl Game {
             action: SceneAction::Save,
             path: None,
             discard: false,
+            replace: false,
         });
     }
 

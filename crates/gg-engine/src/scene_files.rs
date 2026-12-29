@@ -1190,6 +1190,14 @@ mod open_scene {
     use crate::{Context, Entity, EntityId, World};
     use crate::{package, perf};
 
+    /// Where a scene save writes the open scene, as its file from then on.
+    pub(crate) struct SaveTo {
+        /// Its path and author, from [`resolve`].
+        pub(crate) file: (PathBuf, String),
+        /// Whether another file there is replaced, rather than the save refused.
+        pub(crate) replace: bool,
+    }
+
     /// The scene file `path` names for the tool API's `scene`: its path from the root, and its
     /// author.
     ///
@@ -1606,9 +1614,9 @@ mod open_scene {
     ///
     /// A kept scene's file that can't be written fails after the scenes before it are saved. The
     /// others keep their unsaved edits.
-    pub(crate) fn save(cx: &mut Context, to: Option<(PathBuf, String)>, sent: bool) -> Result<()> {
+    pub(crate) fn save(cx: &mut Context, to: Option<SaveTo>, sent: bool) -> Result<()> {
         let mut over = None;
-        if let Some((path, _)) = &to
+        if let Some((path, _)) = to.as_ref().map(|to| &to.file)
             && let Some(at) = (cx.dev.kept.iter()).position(|k| same_file(path, &k.file().path))
         {
             if cx.dev.kept[at].unsaved() {
@@ -1698,6 +1706,7 @@ mod open_scene {
     ///
     /// - with `scene.untitled` for a save without `to` of an untitled scene;
     /// - with `scene.watched` for a path another scene file the game loaded has;
+    /// - with `scene.exists` for a path any other file has, unless `to` says to replace it;
     /// - with `scene.bad_path` for a file outside the project's scenes folders, as the open scene's
     ///   own file may be, such as one that came with another run's world;
     /// - with `scene.changed`, naming the file, for a save to the open scene's file while the file
@@ -1715,12 +1724,13 @@ mod open_scene {
     /// applied would part from its joiner's, and the next save of the file would apply
     /// differently on each. Such a save goes only to the open scene's own file, because another
     /// file isn't watched. It is refused with `scene.watched` otherwise.
-    fn save_open(cx: &mut Context, to: Option<(PathBuf, String)>, sent: bool) -> Result<()> {
+    fn save_open(cx: &mut Context, to: Option<SaveTo>, sent: bool) -> Result<()> {
         let _zone = gg_core::zone!();
         let cached = cached_as_edited(cx);
         let (world, files, open) = as_edited(cx);
         let file = file_of(files, open);
-        let (path, author, own) = match (to, file) {
+        let replace = to.as_ref().is_some_and(|to| to.replace);
+        let (path, author, own) = match (to.map(|to| to.file), file) {
             (None, None) => {
                 let message = "the open scene is untitled, as after `scene new`: save it to a path";
                 return Err(Error::new(codes::SCENE_UNTITLED, message));
@@ -1753,6 +1763,14 @@ mod open_scene {
         crate::ecs::check_scene_save(&path)?;
         if let Some(file) = file.filter(|_| own) {
             unchanged(&path, &file.text)?;
+        } else if !replace && fs::symlink_metadata(&path).is_ok() {
+            let message = format!(
+                "{} is there already, and isn't the open scene's file: saving the open scene \
+                 there would lose what it holds. Save to another path, or say to replace it \
+                 (`replace`, or `gg scene save`'s `--replace`)",
+                path.display()
+            );
+            return Err(Error::new(codes::SCENE_EXISTS, message));
         }
         let made = made_for(cx, world);
         let (mut owned, under) = held(world, files, (cached, made), open);
@@ -2866,8 +2884,8 @@ mod open_scene {
 
 #[cfg(feature = "dev")]
 pub(crate) use open_scene::{
-    check_open, check_unsaved, edited_file, in_scenes_folders, kept_unsaved, new, no_project, open,
-    owned, resolve, save, text_as_edited, title, unsaved, unsaved_cells,
+    SaveTo, check_open, check_unsaved, edited_file, in_scenes_folders, kept_unsaved, new,
+    no_project, open, owned, resolve, save, text_as_edited, title, unsaved, unsaved_cells,
 };
 
 #[cfg(all(test, feature = "dev"))]

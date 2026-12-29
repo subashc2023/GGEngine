@@ -1018,10 +1018,13 @@ fn edits_of_the_scenes_a_copy_changes_to_are_kept_and_saved() {
     assert!(!unsaved(&mut cx, 0), "the open scene has no edits");
     let kept = kept_unsaved(&mut cx);
     assert_eq!(kept, ["scenes/first.ron", "scenes/second.ron"]);
-    let over = (
-        dir.0.join("scenes/first.ron"),
-        "scenes/first.ron".to_owned(),
-    );
+    let over = open_scene::SaveTo {
+        file: (
+            dir.0.join("scenes/first.ron"),
+            "scenes/first.ron".to_owned(),
+        ),
+        replace: true,
+    };
     let refused = open_scene::save(&mut cx, Some(over), false).expect_err("its own edits");
     assert_eq!(refused.code(), "scene.watched");
     assert_eq!(["main.ron", "first.ron", "second.ron"].map(read), on_disk);
@@ -1892,13 +1895,16 @@ fn a_save_is_refused_what_would_lose_an_edit_and_saves_as_another_file() {
     assert_eq!(crate::ecs::read_scene(&main).expect("read"), edited, "kept");
     look_now(&mut cx, &mut stack);
     assert_eq!(x(cx.world(), ids[0]), 1.0);
-    let resolve = |cx: &Context, path: &str| open_scene::resolve(cx, Path::new(path), false);
-    let to = resolve(&cx, "scenes/other.ron").expect("in the scenes folder");
-    let watched = open_scene::save(&mut cx, Some(to), false).expect_err("another's");
+    let to = |cx: &Context, path: &str, replace| open_scene::SaveTo {
+        file: open_scene::resolve(cx, Path::new(path), false).expect("in the scenes folder"),
+        replace,
+    };
+    let other = to(&cx, "scenes/other.ron", true);
+    let watched = open_scene::save(&mut cx, Some(other), false).expect_err("another's");
     assert_eq!(watched.code(), "scene.watched", "{watched}");
-    let to = resolve(&cx, "scenes/copy.ron").expect("in the scenes folder");
     let revision = cx.dev.counts.edits;
-    open_scene::save(&mut cx, Some(to), false).expect("saved as");
+    let new = to(&cx, "scenes/copy.ron", false);
+    open_scene::save(&mut cx, Some(new), false).expect("saved as");
     assert_ne!(cx.dev.counts.edits, revision);
     assert!(cx.dev.reload.is_none(), "the old file is no longer open");
     let copy = dir.0.join("scenes").join("copy.ron");
@@ -1913,6 +1919,20 @@ fn a_save_is_refused_what_would_lose_an_edit_and_saves_as_another_file() {
         .collect();
     assert_eq!(watching, ["scenes/copy.ron", "scenes/other.ron"]);
     assert!(!open_scene::unsaved(&mut cx, 0));
+    // A file there that the game hasn't loaded is replaced only if asked.
+    let level = dir.0.join("scenes").join("level.ron");
+    save(&level, "(entities: {})\n", 0);
+    let over = to(&cx, "scenes/level.ron", false);
+    let exists = open_scene::save(&mut cx, Some(over), false).expect_err("another scene");
+    assert_eq!(exists.code(), "scene.exists", "{exists}");
+    assert_eq!(
+        fs::read_to_string(&level).expect("read"),
+        "(entities: {})\n"
+    );
+    assert_eq!(open_scene::title(&cx), Some("scenes/copy.ron"));
+    let over = to(&cx, "scenes/level.ron", true);
+    open_scene::save(&mut cx, Some(over), false).expect("replaced");
+    assert_eq!(crate::ecs::read_scene(&level).expect("read"), edited);
     // An untitled scene saves only to a path.
     open_scene::new(&mut cx, &mut stack).expect("emptied");
     let untitled = open_scene::save(&mut cx, None, false).expect_err("untitled");
@@ -1949,7 +1969,9 @@ fn a_sent_save_writes_the_file_alone_for_the_watch_to_apply() {
         "applied by the watch"
     );
     assert_eq!(x(cx.world(), ids[0]), 9.0);
-    let to = open_scene::resolve(&cx, Path::new("scenes/copy.ron"), false).expect("a path");
+    let file = open_scene::resolve(&cx, Path::new("scenes/copy.ron"), false).expect("a path");
+    let replace = false;
+    let to = open_scene::SaveTo { file, replace };
     let refused = open_scene::save(&mut cx, Some(to), true).expect_err("not watched");
     assert_eq!(refused.code(), "scene.watched", "{refused}");
 }

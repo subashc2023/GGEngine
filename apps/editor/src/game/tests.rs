@@ -172,6 +172,7 @@ fn new_and_open_wait_for_the_game_to_serve_again() {
                 action,
                 path,
                 discard: true,
+                replace: false,
             };
             assert_eq!(scenes(&ends), [expected]);
         }
@@ -299,6 +300,7 @@ fn save(path: Option<PathBuf>) -> Scene {
         action: SceneAction::Save,
         path,
         discard: false,
+        replace: false,
     }
 }
 
@@ -902,6 +904,7 @@ fn a_refusal_for_unsaved_edits_prompts_and_dont_save_discards_them() {
         action: SceneAction::Open,
         path: Some(level.clone()),
         discard,
+        replace: false,
     };
     assert_eq!(scenes(&ends), [open(false)]);
     let unsaved = Failure::new(
@@ -955,6 +958,7 @@ fn the_prompts_save_saves_then_does_it_again() {
         action: SceneAction::Open,
         path: Some(level.clone()),
         discard: false,
+        replace: false,
     };
     assert_eq!(scenes(&ends), [open]);
     let opened = ("scene".to_owned(), scene_status(level2, false));
@@ -985,8 +989,9 @@ fn the_prompts_save_saves_then_does_it_again() {
 /// Save As saves to the dialog's file, adding `.ron` unless the name ends in it, in any letter
 /// case.
 ///
-/// The XDG portal's dialog may leave `.ron` off. Save As refuses, and says so, when a file already
-/// has the name with `.ron` added, because the dialog didn't ask about replacing that file.
+/// The dialog asked about replacing a file of the name it gave, so the save says to. The XDG
+/// portal's dialog may leave `.ron` off. Save As refuses, and says so, when a file already has the
+/// name with `.ron` added, because the dialog didn't ask about replacing that file.
 #[test]
 fn save_as_ends_the_name_in_ron_and_replaces_no_file_unasked() {
     let dir = std::env::temp_dir().join(format!("gg-editor-save-as-{}", std::process::id()));
@@ -994,14 +999,18 @@ fn save_as_ends_the_name_in_ron_and_replaces_no_file_unasked() {
     std::fs::create_dir(&dir).expect("made");
     let (mut game, ends) = serving();
     let mut cx = Context::seeded(1);
-    for (picked, saved) in [
-        ("level", "level.ron"),
-        ("level.1", "level.1.ron"),
-        ("Boss.RON", "Boss.RON"),
+    for (picked, saved, replace) in [
+        ("level", "level.ron", false),
+        ("level.1", "level.1.ron", false),
+        ("Boss.RON", "Boss.RON", true),
     ] {
         game.save_as(dir.join(picked));
         game.update(&mut cx, Duration::ZERO);
-        assert_eq!(scenes(&ends), [save(Some(dir.join(saved)))], "{picked}");
+        let save = Scene {
+            replace,
+            ..save(Some(dir.join(saved)))
+        };
+        assert_eq!(scenes(&ends), [save], "{picked}");
         let answer = ("scene".to_owned(), scene_status(Some(saved), false));
         ends.answer.send(answer).expect("sent");
         game.update(&mut cx, Duration::ZERO);
@@ -1287,6 +1296,7 @@ fn a_new_or_an_open_turns_the_view_to_the_games_camera() {
         action: SceneAction::New,
         path: None,
         discard: true,
+        replace: false,
     };
     assert_eq!(scenes(&ends), [new]);
     let emptied = ("scene".to_owned(), scene_status(None, false));

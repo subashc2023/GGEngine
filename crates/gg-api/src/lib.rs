@@ -204,6 +204,7 @@
 //!   - `scene.unsaved`: `open` or `new` with unsaved edits of the open scene, unless `discard`;
 //!   - `scene.untitled`: `save` of an untitled scene without a path;
 //!   - `scene.watched`: a path another scene file the game loaded has;
+//!   - `scene.exists`: `save` to a path another file has, unless `replace`;
 //!   - `scene.changed`: `save` while the file, or a cell's file it would write, differs from what
 //!     the game last applied (an edit to it isn't lost);
 //!   - `scene.cell_out`: `save` while a streamed root stands in a cell whose file hasn't come in,
@@ -1362,7 +1363,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Framed>(&text).unwrap(), framed);
     }
 
-    /// A scene request names the action, with a path and `discard` when given. An older engine's
+    /// A scene request names the action, with a path and flags when given. An older engine's
     /// status names no scene and has nothing unsaved.
     #[test]
     fn scenes_read_as_their_docs_say() {
@@ -1375,8 +1376,8 @@ mod tests {
         let scene: Scene = serde_json::from_str(open).unwrap();
         let path = Some(PathBuf::from("scenes/arena.ron"));
         assert_eq!(
-            (scene.action, scene.path, scene.discard),
-            (SceneAction::Open, path, true)
+            (scene.action, scene.path, scene.discard, scene.replace),
+            (SceneAction::Open, path, true, false)
         );
         for refused in [
             "{}",

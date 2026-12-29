@@ -1212,7 +1212,8 @@ lines.
   - The tool API's `scene` opens, saves and empties it.
   - The open scene owns its file's entities and the edits the authors above made in it. It never
     owns the game's code's changes. So a save writes only the scene.
-  - A save refuses a file changed since it last applied (`scene.changed`).
+  - A save refuses a file changed since it last applied (`scene.changed`). To another path, it
+    refuses a file there unless asked to replace it (`scene.exists`).
   - A save writes the open scene and its cells' files only into the project's scenes folders,
     wherever its file and its world's cells' folder are (`scene.bad_path`).
   - A save with changed cells stages every file and backs up the originals before replacing any.

@@ -2074,7 +2074,9 @@ impl Api {
                 let message = format!("the game can't save the open scene: {why}");
                 return Err(Error::new(codes::API_NO_SCENE, message));
             }
-            return scene_files::save(cx, file, stack.is_peer());
+            let replace = scene.replace;
+            let to = file.map(|file| scene_files::SaveTo { file, replace });
+            return scene_files::save(cx, to, stack.is_peer());
         }
         if let Some(why) = stack.refuses_stop() {
             let what = match scene.action {

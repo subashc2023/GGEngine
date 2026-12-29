@@ -468,6 +468,13 @@ const TOOLS: &[Tool] = &[
                     "description": "For `open` and `new`: whether to discard the open scene's \
                                     unsaved edits",
                 },
+                "replace": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "For `save` with a `path`: whether to replace another file \
+                                    there, for which the save is refused otherwise \
+                                    (`scene.exists`)",
+                },
             })
         },
         required: &["action"],

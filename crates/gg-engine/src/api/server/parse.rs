@@ -529,6 +529,9 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 (SceneAction::Save, _) if scene.discard => {
                     Some("takes `discard` to open a file or empty the open scene alone")
                 }
+                (SceneAction::Open | SceneAction::New, _) | (_, None) if scene.replace => {
+                    Some("takes `replace` to save to a `path` alone")
+                }
                 _ => None,
             };
             if let Some(what) = what {

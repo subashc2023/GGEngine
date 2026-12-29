@@ -789,13 +789,15 @@ steps or holds in flight. A reload, lost subject or competing change can interru
             },
             Help {
                 name: "scene",
-                usage: "scene open <PATH> [--discard] | scene save [PATH] | scene new [--discard]",
+                usage: "scene open <PATH> [--discard] | scene save [PATH [--replace]]
+                | scene new [--discard]",
                 summary: "Open, save or empty the open scene",
                 // The text doesn't open with `"\`, because that would take the first line's indent.
                 details: "  open <PATH>  Open the scene file at PATH, in one of the project's scenes folders: its
                entities in place of the open scene's, the game's own kept
   save [PATH]  Save the open scene's entities, never those the game's code made, to its file, or to
                PATH, its file from then on: as edited, not as a playing copy's ticks left them.
+               Another file at PATH is replaced only with `--replace` (`scene.exists`).
                A lockstep host saves to its file alone, which both peers then apply at a tick as
                any save of it; a joiner refuses, saying to save through the host
   new          Delete the open scene's entities, leaving it untitled

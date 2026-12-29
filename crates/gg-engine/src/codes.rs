@@ -510,6 +510,8 @@ gg_diag::codes! {
     SCENE_CHANGED = "scene.changed";
     /// A scene's entities were put in place of the world's.
     SCENE_ENTERED = "scene.entered";
+    /// A file is where the open scene would be saved as, and the save doesn't say to replace it.
+    SCENE_EXISTS = "scene.exists";
     /// A scene's file loaded.
     SCENE_LOADED = "scene.loaded";
     /// The open scene was emptied, and is untitled now.

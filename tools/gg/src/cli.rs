@@ -839,7 +839,8 @@ fn control_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             call(parsed, "step", params)?
         }
         "scene" => {
-            let usage = "scene open <PATH> [--discard] | scene save [PATH] | scene new [--discard]";
+            let usage = "scene open <PATH> [--discard] | scene save [PATH [--replace]] | scene new \
+                         [--discard]";
             let given = parsed.positional(1, 2, usage)?;
             let params = match (given[0].as_str(), given.get(1)) {
                 ("open", Some(path)) => {
@@ -847,7 +848,10 @@ fn control_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                     json!({"action": "open", "path": absolute(path)?, "discard": discard})
                 }
                 ("save", None) => json!({"action": "save"}),
-                ("save", Some(path)) => json!({"action": "save", "path": absolute(path)?}),
+                ("save", Some(path)) => {
+                    let replace = parsed.switch("--replace");
+                    json!({"action": "save", "path": absolute(path)?, "replace": replace})
+                }
                 ("new", None) => json!({"action": "new", "discard": parsed.switch("--discard")}),
                 _ => return Err(bad(format!("it's `gg {usage}`"))),
             };
@@ -2031,7 +2035,11 @@ mod tests {
             (&["scene", "save"], json!({"action": "save"})),
             (
                 &["scene", "save", "scenes/level2.ron"],
-                json!({"action": "save", "path": level}),
+                json!({"action": "save", "path": level, "replace": false}),
+            ),
+            (
+                &["scene", "save", "scenes/level2.ron", "--replace"],
+                json!({"action": "save", "path": level, "replace": true}),
             ),
             (
                 &["scene", "new"],
@@ -2435,6 +2443,7 @@ mod tests {
             &["scene", "close"],
             &["scene", "new", "a.ron"],
             &["scene", "save", "--discard"],
+            &["scene", "save", "--replace"],
             &["scene", "save", "a.ron", "b.ron"],
             &["capture", "a", "b"],
             &["capture", "--own=yes"],

@@ -307,10 +307,11 @@ pub struct CellAt {
     pub unsaved: bool,
 }
 
-/// What `scene` takes: the action, the file, and whether to discard unsaved edits.
+/// What `scene` takes: the action, the file, and whether to lose what's there.
 ///
 /// The file is the one to open or save as, absolute or from the asset root. `discard` is for
-/// `open` and `new`.
+/// `open` and `new`, and discards unsaved edits. `replace` is for `save` with a path, and replaces
+/// another file there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {
@@ -319,6 +320,8 @@ pub struct Scene {
     pub path: Option<PathBuf>,
     #[serde(default)]
     pub discard: bool,
+    #[serde(default)]
+    pub replace: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

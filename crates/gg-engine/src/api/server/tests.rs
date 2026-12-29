@@ -7344,34 +7344,35 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
             "{params}"
         );
     }
-    let scene = |action, path: Option<&str>, discard| {
+    let scene = |action, path: Option<&str>, discard, replace| {
         let path = path.map(PathBuf::from);
         Ok(Call::Scene(Scene {
             action,
             path,
             discard,
+            replace,
         }))
     };
     for (params, call) in [
         (
             json!({"action": "new"}),
-            scene(SceneAction::New, None, false),
+            scene(SceneAction::New, None, false, false),
         ),
         (
             json!({"action": "new", "discard": true}),
-            scene(SceneAction::New, None, true),
+            scene(SceneAction::New, None, true, false),
         ),
         (
             json!({"action": "open", "path": "scenes/Level2.RON", "discard": true}),
-            scene(SceneAction::Open, Some("scenes/Level2.RON"), true),
+            scene(SceneAction::Open, Some("scenes/Level2.RON"), true, false),
         ),
         (
             json!({"action": "save"}),
-            scene(SceneAction::Save, None, false),
+            scene(SceneAction::Save, None, false, false),
         ),
         (
-            json!({"action": "save", "path": "scenes/level2.ron"}),
-            scene(SceneAction::Save, Some("scenes/level2.ron"), false),
+            json!({"action": "save", "path": "scenes/level2.ron", "replace": true}),
+            scene(SceneAction::Save, Some("scenes/level2.ron"), false, true),
         ),
     ] {
         assert_eq!(parse(&request("scene", params.clone())), call, "{params}");
@@ -7489,6 +7490,11 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         (
             "scene",
             json!({"action": "save", "discard": true}),
+            "api.bad_params",
+        ),
+        (
+            "scene",
+            json!({"action": "save", "replace": true}),
             "api.bad_params",
         ),
         (
