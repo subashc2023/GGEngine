@@ -347,6 +347,7 @@ impl Context {
             }
             let found = watch.added.added(is_ui);
             for path in own_uis(self.project.root.as_deref(), found) {
+                let then = stamp(&path);
                 let name = named_within(&watch.added.folder, &path);
                 // By its path, as `ui.reloaded` names it, so `gg wait` lists both as one file's.
                 let file = assets::name_of(self.project.root.as_deref(), &path);
@@ -373,7 +374,7 @@ impl Context {
                             watch.told.retain(|(told, _)| *told != path);
                             watch.told.push(why);
                         }
-                        watch.added.failed(path);
+                        watch.added.failed(path, then);
                     }
                 }
             }
@@ -382,6 +383,7 @@ impl Context {
         let mut watches = std::mem::take(&mut self.dev.sound_folders);
         for watch in &mut watches {
             for path in watch.added(is_sound) {
+                let then = stamp(&path);
                 let name = named_within(&watch.folder, &path);
                 let file = assets::name_of(self.project.root.as_deref(), &path);
                 match self.add_sound(&name, &path) {
@@ -398,7 +400,7 @@ impl Context {
                             name,
                             "{error:#}; the sound is added once it's saved and decodes"
                         );
-                        watch.failed(path);
+                        watch.failed(path, then);
                     }
                 }
             }
@@ -408,6 +410,7 @@ impl Context {
         let mut watches = std::mem::take(&mut self.dev.prefab_folders);
         for watch in &mut watches {
             for path in watch.added(is_prefab) {
+                let then = stamp(&path);
                 let name = named_within(&watch.folder, &path);
                 let file = assets::name_of(self.project.root.as_deref(), &path);
                 if fixed {
@@ -427,7 +430,7 @@ impl Context {
                             name,
                             "Added a prefab saved to its folder"
                         );
-                        self.offer_loadable_again();
+                        self.dev.prefabs_came = true;
                     }
                     Err(error) => {
                         gg_core::log_warn!(
@@ -436,12 +439,29 @@ impl Context {
                             name,
                             "{error:#}; the prefab is added once it's saved and reads"
                         );
-                        watch.failed(path);
+                        watch.failed(path, then);
                     }
                 }
             }
         }
         self.dev.prefab_folders = watches;
+    }
+
+    /// When the looks began that found each file saved before to the layers' folders, or changed
+    /// since it failed to load: the oldest of the folders' last looks and that at the files that
+    /// text named.
+    ///
+    /// `None` before a look, and where nothing is watched.
+    #[cfg(feature = "dev")]
+    pub(crate) fn folders_looked(&self) -> Option<SystemTime> {
+        let uis = self.dev.ui_folders.iter().map(|watch| &watch.added);
+        let others = self
+            .dev
+            .sound_folders
+            .iter()
+            .chain(&self.dev.prefab_folders);
+        let folders = uis.chain(others).filter_map(|watch| watch.looks.last());
+        folders.chain(self.dev.unread.looked_at()).min()
     }
 
     /// The files in `folder` and the folders inside it that `keep` takes, in the order of their
@@ -495,6 +515,29 @@ pub(super) struct UiWatch {
     told: Vec<(PathBuf, String)>,
 }
 
+/// When a watch last looked at its files. It looks at most every [`LOOK`].
+#[cfg(feature = "dev")]
+#[derive(Debug, Default)]
+struct Looks(Option<(Instant, SystemTime)>);
+
+#[cfg(feature = "dev")]
+impl Looks {
+    /// Whether a look is due. It then begins now.
+    fn due(&mut self) -> bool {
+        let now = Instant::now();
+        let due = self.0.is_none_or(|(looked, _)| now - looked >= LOOK);
+        if due {
+            self.0 = Some((now, SystemTime::now()));
+        }
+        due
+    }
+
+    /// When the last look began.
+    fn last(&self) -> Option<SystemTime> {
+        self.0.map(|(_, at)| at)
+    }
+}
+
 /// A development build's watch of a folder for files added to it.
 #[cfg(feature = "dev")]
 #[derive(Debug)]
@@ -502,10 +545,11 @@ pub(super) struct Added {
     folder: PathBuf,
     /// The files tried, each loaded or failing.
     tried: std::collections::HashSet<PathBuf>,
-    /// The files that failed to load, with their modified time and length then. Each is tried
-    /// again once those change, so a file read while it was being written loads once it's done.
-    failed: Vec<(PathBuf, Option<(SystemTime, u64)>)>,
-    looked: Option<Instant>,
+    /// The files that failed to load, with their modified time and length as each load began. Each
+    /// is tried again once those change, so a file read while it was being written loads once it's
+    /// done.
+    failed: Vec<(PathBuf, Stamp)>,
+    looks: Looks,
 }
 
 #[cfg(feature = "dev")]
@@ -516,7 +560,7 @@ impl Added {
             folder: folder.to_owned(),
             tried: loaded.iter().cloned().collect(),
             failed: Vec::new(),
-            looked: None,
+            looks: Looks::default(),
         }
     }
 
@@ -526,11 +570,9 @@ impl Added {
     /// Each counts as loaded unless [`failed`](Self::failed) says otherwise. A folder that can't
     /// be read gives none, and a later look reads it again.
     fn added(&mut self, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-        let now = Instant::now();
-        if self.looked.is_some_and(|looked| now - looked < LOOK) {
+        if !self.looks.due() {
             return Vec::new();
         }
-        self.looked = Some(now);
         let Ok(listed) = assets::files_in(&self.folder, keep) else {
             return Vec::new();
         };
@@ -557,33 +599,38 @@ impl Added {
         }
     }
 
-    /// Counts the file at `path` as failed, to be tried again once it changes.
-    fn failed(&mut self, path: PathBuf) {
-        let then = stamp(&path);
+    /// Counts the file at `path` as failed, to be tried again once its stamp isn't `then`, from
+    /// before its load read it.
+    fn failed(&mut self, path: PathBuf, then: Stamp) {
         self.failed.push((path, then));
     }
 }
 
 /// The files of the assets that text named and that didn't load, in a development build.
 ///
-/// Each has the name the text gives, and its modified time and length then. The refused scenes and
-/// prefabs that name it are offered again once those change. A file that isn't there is the asset
-/// scan's to find.
+/// Each has the name the text gives, and its modified time and length as its load began. The
+/// refused scenes and prefabs that name it are offered again once those change, or the file comes.
+/// An ID that no asset has yet leads to no file: the asset scan finds one.
 #[cfg(feature = "dev")]
 #[derive(Debug, Default)]
 pub(super) struct Unread {
-    files: Vec<(String, PathBuf, (SystemTime, u64))>,
-    looked: Option<Instant>,
+    files: Vec<(String, PathBuf, Stamp)>,
+    looks: Looks,
 }
 
 #[cfg(feature = "dev")]
 impl Unread {
-    /// Watches the file at `path`, named `name`, which didn't load.
-    pub(super) fn failed(&mut self, name: &str, path: PathBuf) {
+    /// Watches the file at `path`, named `name`, which didn't load. Its stamp was `then` before the
+    /// load read it.
+    pub(super) fn failed(&mut self, name: &str, path: PathBuf, then: Stamp) {
         self.files.retain(|(failed, ..)| failed != name);
-        if let Some(then) = stamp(&path) {
-            self.files.push((name.to_owned(), path, then));
-        }
+        self.files.push((name.to_owned(), path, then));
+    }
+
+    /// When the last look at the files began, or the epoch before one. `None` if none is watched.
+    fn looked_at(&self) -> Option<SystemTime> {
+        let last = || self.looks.last().unwrap_or(SystemTime::UNIX_EPOCH);
+        (!self.files.is_empty()).then(last)
     }
 
     /// Whether the file named `name` didn't load, and no look has found it changed since.
@@ -594,21 +641,24 @@ impl Unread {
     /// The names of the files that changed since they failed, if 200 ms have passed since the last
     /// look. They're watched no longer.
     pub(super) fn changed(&mut self) -> Vec<String> {
-        let now = Instant::now();
-        if self.files.is_empty() || self.looked.is_some_and(|looked| now - looked < LOOK) {
+        if self.files.is_empty() || !self.looks.due() {
             return Vec::new();
         }
-        self.looked = Some(now);
-        let changed = |(_, path, then): &mut (String, PathBuf, _)| {
-            stamp(path).is_some_and(|now| now != *then)
+        let changed = |(_, path, then): &mut (String, PathBuf, Stamp)| {
+            let now = stamp(path);
+            now.is_some() && now != *then
         };
         let changed = self.files.extract_if(.., changed);
         changed.map(|(name, ..)| name).collect()
     }
 }
 
+/// A file's modified time and length, or `None` while it can't be read.
 #[cfg(feature = "dev")]
-fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
+pub(super) type Stamp = Option<(SystemTime, u64)>;
+
+#[cfg(feature = "dev")]
+pub(super) fn stamp(path: &Path) -> Stamp {
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.modified().ok()?, meta.len()))
 }
@@ -632,7 +682,7 @@ mod tests {
         let ui_folders = cx.dev.ui_folders.iter_mut().map(|watch| &mut watch.added);
         let others = cx.dev.sound_folders.iter_mut();
         for watch in ui_folders.chain(others.chain(&mut cx.dev.prefab_folders)) {
-            watch.looked = None;
+            watch.looks = Looks::default();
         }
         cx.look_folders(recorded);
     }
@@ -663,6 +713,27 @@ mod tests {
             codes.iter().any(|code| code == "asset.prefab_not_added"),
             "{codes:?}"
         );
+    }
+
+    /// A file finished while its load fails is tried again: one saved to a folder, and one that
+    /// text names.
+    #[test]
+    fn a_file_finished_as_its_load_fails_is_tried_again() {
+        let scratch = crate::dirs::tests::Scratch::new("finished-as-it-fails");
+        fs::create_dir_all(&scratch.0).expect("a directory");
+        let file = scratch.0.join("a.prefab");
+        fs::write(&file, "(ent").expect("written");
+        let mut folder = Added::new(&scratch.0, &[]);
+        let mut named = Unread::default();
+        for path in folder.added(is_prefab) {
+            let then = stamp(&path);
+            fs::write(&path, "(entities: {})").expect("written");
+            named.failed("a.prefab", path.clone(), then);
+            folder.failed(path, then);
+        }
+        folder.looks = Looks::default();
+        assert_eq!(folder.added(is_prefab), [file]);
+        assert_eq!(named.changed(), ["a.prefab"]);
     }
 
     fn keys(uis: &UiFolder) -> Vec<&str> {

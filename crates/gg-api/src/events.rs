@@ -82,6 +82,8 @@ pub const UI: &str = "ui";
 pub const PREFAB: &str = "prefab";
 /// The field naming a shader. Its file is [`PATH`].
 pub const SHADER: &str = "shader";
+/// The field naming a scene file whose text was refused. Its file is [`PATH`].
+pub const SCENE: &str = "scene";
 /// The field naming a texture file.
 pub const TEXTURE: &str = "texture";
 /// The field naming a model file.
@@ -114,5 +116,6 @@ pub const RELOADED: [(&str, &str); 10] = [
 /// The codes of events that name their file by [`PATH`], besides a scene's ([`SCENE_PREFIX`]).
 pub const BY_PATH: [&str; 2] = [ACTIONS_BOUND, BAD_ACTIONS];
 
-/// The fields a warning about an asset names its file by, besides a shader's [`PATH`].
+/// The fields a warning about an asset names its file by, besides a shader's and a scene's
+/// [`PATH`].
 pub const ASSET_FIELDS: [&str; 7] = [UI, PREFAB, TEXTURE, MODEL, FONT, SOUND, MUSIC];

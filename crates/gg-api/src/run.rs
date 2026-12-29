@@ -113,9 +113,13 @@ pub struct Status {
     /// Unix epoch.
     ///
     /// The files include UI files, prefabs, textures, models... Times are as `gg run`'s file gives
-    /// them. Each file saved before then has applied, or warned why not. A lockstep host's file
-    /// applies at a tick the host offers. `None` before a look, in a game that watches none, and
-    /// from an engine older than this field.
+    /// them. Each file saved before then has applied, or warned why not. A scene or a prefab saved
+    /// with an asset it names may be refused until a scan finds the asset, so while one is refused
+    /// the last scan counts among the looks. A lockstep host's file applies at a tick the host
+    /// offers.
+    ///
+    /// It's 0 before the first look. `None` in a game that watches none, and from an engine older
+    /// than this field.
     #[serde(default)]
     pub files_looked: Option<u64>,
     /// What the API's `input`s hold down, as [`Handed::held`](crate::Handed::held) names it.

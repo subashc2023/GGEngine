@@ -16,6 +16,8 @@ use tracing::{debug, warn};
 
 use super::Context;
 use super::adds::{model_types, with_loading_named};
+#[cfg(feature = "dev")]
+use super::folders::stamp;
 #[cfg(doc)]
 use crate::World;
 use crate::assets::{self, Asset};
@@ -104,6 +106,9 @@ impl Context {
                 | Asset::Model(name)
                 | Asset::Font(name)
                 | Asset::Prefab(name)) = named;
+                // From before the load, because a writer may finish the file as its text fails.
+                #[cfg(feature = "dev")]
+                let read = self.file_named(name).map(|file| (stamp(&file), file));
                 let (path, loaded) = match named {
                     Asset::Texture(_) => self.load_texture_named(name, stand_in),
                     Asset::Model(_) => self.load_model_named(name, stand_in),
@@ -126,8 +131,8 @@ impl Context {
                     }
                     (Err(error), _) => {
                         #[cfg(feature = "dev")]
-                        if let Some(file) = self.file_named(name) {
-                            self.dev.unread.failed(name, file);
+                        if let Some((then, file)) = read {
+                            self.dev.unread.failed(name, file, then);
                         }
                         failed.push((name, error));
                     }

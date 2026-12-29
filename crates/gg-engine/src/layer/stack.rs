@@ -1015,9 +1015,11 @@ impl Stack {
                     && let Err(error) = cx.world().scene_loads(&text)
                 {
                     cx.note_scene_reload(&author, Some(error.code()));
+                    let path = scene_files::path_of(cx.project.root.as_deref(), &author);
                     gg_core::log_warn!(
                         error,
-                        path = author,
+                        scene = author,
+                        path = %path.display(),
                         "{author}: {error:#}; the world stays as it was, and the file's next save \
                          is compared with it as last applied"
                     );

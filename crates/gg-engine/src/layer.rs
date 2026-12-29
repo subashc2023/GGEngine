@@ -1008,6 +1008,8 @@ pub(crate) struct Dev {
     unread: folders::Unread,
     /// The world's `types_revision` as last seen, which moves as a component type is registered.
     types_seen: u64,
+    /// Whether a prefab came or took a text since [`Context::retry_refused`] last looked.
+    prefabs_came: bool,
     /// The world as edited, while a copy plays in its place ([`Stack::play`]).
     pub(crate) edited: Option<Edited>,
     /// The other scenes authors edited as a copy played them, in the order first edited.
@@ -1069,6 +1071,7 @@ impl Dev {
             refused_prefabs: Vec::new(),
             unread: folders::Unread::default(),
             types_seen: 0,
+            prefabs_came: false,
             edited: None,
             kept: Vec::new(),
             authored: crate::edits::Authored::default(),
@@ -1101,7 +1104,7 @@ pub(crate) struct RefusedPrefab {
     pub(crate) prefab: crate::Prefab,
     path: PathBuf,
     pub(crate) text: String,
-    /// Whether the next [`Context::take_reloaded`] reloads it again.
+    /// Whether the next [`Context::retry_refused`] reloads it again.
     pub(crate) again: bool,
 }
 

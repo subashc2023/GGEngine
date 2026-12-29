@@ -47,7 +47,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gg_api::view::{Pacer, Writer};
 use gg_api::{
@@ -2239,12 +2239,18 @@ fn hold_duration(ticks: u64) -> Duration {
 /// When the game last looked at every scene, script and asset file it watches, as [`Status`] gives
 /// it.
 ///
-/// It is the oldest look among the watchers that have looked.
+/// It is the oldest look among the watchers, the epoch while the thread that rereads files has yet
+/// to look. The asset scan is one of them while a scene's or a prefab's file is refused, because
+/// the file applies once a scan finds what it names.
 fn files_looked(cx: &Context, stack: &Stack) -> Option<u64> {
     // A joiner runs the host's scripts and stops polling its own files.
     let scripts = cx.dev.scripts.looked_at().filter(|_| stack.watches_files());
-    let looks = scripts.into_iter().chain(cx.assets_looked());
-    let since = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).ok();
+    let scans = cx.assets_scanned().filter(|_| cx.refuses_files());
+    let rereads = cx.dev.hot_reload.is_some();
+    let assets = rereads.then(|| cx.assets_looked().unwrap_or(SystemTime::UNIX_EPOCH));
+    let looks = scripts.into_iter().chain(assets);
+    let looks = looks.chain(cx.folders_looked()).chain(scans);
+    let since = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).ok();
     let ms = |since: Duration| u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
     looks.min().and_then(since).map(ms)
 }

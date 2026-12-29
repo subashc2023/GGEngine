@@ -1064,8 +1064,7 @@ fn asking() -> u64 {
 ///   [`FILE_EVENTS_READ`] if none has. So a save the game applied before this wait began is
 ///   listed, but not again in the next wait.
 ///
-/// A game that watches no files, or hasn't looked yet, such as one just started, has nothing to
-/// wait for.
+/// A game that watches no files has nothing to wait for.
 fn looked(pick: &Pick, at: &Path, told: &Value, asked: u64) -> Option<Value> {
     let peer = pick.pid?;
     let mut client = game::connect(pick).ok()?;
@@ -1349,7 +1348,7 @@ fn told_warnings(mut listed: Tally, most: usize) -> (Vec<Value>, usize) {
 ///
 /// An event names its file as gg-api's [`events`] says: by its `script`, a scene or actions event's
 /// `path` ([`BY_PATH`]), an asset reload's or add's field ([`RELOADED`]), a warning's asset field
-/// ([`events::ASSET_FIELDS`]), or a shader's `path`.
+/// ([`events::ASSET_FIELDS`]), or a shader's or a refused scene's `path`.
 /// Returns at most [`MOST_FILE_EVENTS`] files' events, the latest, each with [`FILE_FIELDS`].
 fn about_files(events: &[Box<serde_json::value::RawValue>]) -> Vec<Value> {
     let events = events.iter();
@@ -1366,9 +1365,9 @@ fn about_files(events: &[Box<serde_json::value::RawValue>]) -> Vec<Value> {
             let fields = events::ASSET_FIELDS.into_iter();
             let asset = fields.filter_map(|field| event[field].as_str()).next();
             asset.or_else(|| {
-                event[events::SHADER]
-                    .as_str()
-                    .and(event[events::PATH].as_str())
+                let named = event[events::SHADER].as_str();
+                let named = named.or_else(|| event[events::SCENE].as_str());
+                named.and(event[events::PATH].as_str())
             })
         };
         let asset = match reloaded {
@@ -1794,6 +1793,10 @@ mod tests {
                 json!({"level": "WARN", "code": "asset.no_id", "path": "textures/a.png",
                         "message": "no ID"}),
             ),
+            line(
+                json!({"level": "WARN", "code": "asset.no_prefab", "scene": "scenes/b.ron",
+                        "path": "/game/scenes/b.ron", "message": "b.ron:3: no prefab"}),
+            ),
         ];
         assert_eq!(
             about_files(&events),
@@ -1804,6 +1807,8 @@ mod tests {
                        "message": "Script reloaded", "script": "scripts/report.luau"}),
                 json!({"level": "WARN", "code": "script.bad", "message": "a.luau:3: expected",
                        "script": "scripts/a.luau"}),
+                json!({"level": "WARN", "code": "asset.no_prefab", "message": "b.ron:3: no prefab",
+                       "path": "/game/scenes/b.ron"}),
             ]
         );
         let reload = |i| {

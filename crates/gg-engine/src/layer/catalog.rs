@@ -153,12 +153,13 @@ impl Context {
             Some(cache) => Prints::read(cache, &root),
             None => Prints::default(),
         };
+        let scanned = SystemTime::now();
         self.scan_with(&mut prints, writes);
         if !serves {
             return;
         }
         let catalog = self.project.assets.catalog().clone();
-        match AssetWatch::start(root, catalog, prints, writes, cache) {
+        match AssetWatch::start(root, (catalog, scanned), prints, writes, cache) {
             Ok(watch) => self.dev.asset_watch = Some(watch),
             Err(error) => gg_core::log_warn!(
                 error,
@@ -200,6 +201,15 @@ impl Context {
             .asset_watch
             .as_ref()
             .map_or(u64::MAX, AssetWatch::answered)
+    }
+
+    /// When the watching thread's last scan taken began: what was saved before is in the database.
+    ///
+    /// `None` if no thread watches.
+    #[cfg(feature = "dev")]
+    pub(crate) fn assets_scanned(&self) -> Option<SystemTime> {
+        let watch = self.dev.asset_watch.as_ref();
+        watch.and_then(AssetWatch::scanned)
     }
 
     /// How many times an asset database has changed in this process ([`CATALOG_CHANGES`]).

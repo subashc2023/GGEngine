@@ -2973,13 +2973,13 @@ fn entities_under_a_prefabs_come_in_as_a_scene_opens_and_as_its_file_is_saved() 
 }
 
 /// The ID an instance rooted at `root` gives its prefab's entity `n`.
-fn part(root: u64, n: u64) -> EntityId {
+pub(crate) fn part(root: u64, n: u64) -> EntityId {
     let id = |n| EntityId::new(n).expect("not zero");
     crate::ecs::linked(id(root), id(n)).expect("an ID")
 }
 
 /// A prefab's text of `entities`, each with its parent, both by the last digits of their IDs.
-fn prefab(entities: &[(u64, Option<u64>)]) -> String {
+pub(crate) fn prefab(entities: &[(u64, Option<u64>)]) -> String {
     let entities = entities.iter().map(|(id, parent)| {
         let parent = parent.map_or_else(String::new, |up| format!("Parent: (\"{up:016x}\"), "));
         format!("    \"{id:016x}\": ({parent}Transform: ()),\n")
@@ -2988,7 +2988,7 @@ fn prefab(entities: &[(u64, Option<u64>)]) -> String {
 }
 
 /// A scene of `prefab`'s instance 0x10, with 0x11 under its part 0xb2, and `more` entities.
-fn lamp_scene(prefab: &str, more: &str) -> String {
+pub(crate) fn lamp_scene(prefab: &str, more: &str) -> String {
     format!(
         "(entities: {{\n\"0000000000000010\": (PrefabRoot: (\"{prefab}\"), Transform: ()),\n\
          \"0000000000000011\": (Parent: (\"{}\"), Transform: ()),\n{more}}})\n",
@@ -3141,6 +3141,41 @@ fn files_refused_for_a_prefab_they_link_apply_once_its_file_is_fixed() {
     }
 }
 
+/// A refused scene's text is read again once or twice for the prefabs that come together, however
+/// many come and whichever of the run's worlds hold its file. It applies with the one it lacked.
+#[test]
+fn a_refused_scene_isnt_read_for_each_prefab_that_comes() {
+    let (dir, path, mut cx, mut stack) = lamps("prefabs-together", &lamp_scene("b.prefab", ""));
+    stack.play(&mut cx, 0);
+    let folder = dir.0.join("p");
+    fs::create_dir(&folder).expect("a directory");
+    cx.add_prefabs(&folder).expect("none yet");
+    cx.take_reloaded(false);
+    let scene = lamp_scene("p/9.prefab", "");
+    save(&path, &scene, 2);
+    look_now(&mut cx, &mut stack);
+    assert!(cx.dev.reload.as_ref().expect("a refusal").error.is_some());
+
+    let lamp = prefab(&[(0xa1, None), (0xb2, Some(0xa1))]);
+    let mut look = |names: std::ops::Range<u32>| {
+        for name in names {
+            save(&folder.join(format!("{name}.prefab")), &lamp, 0);
+        }
+        // A folder is looked at every 200 ms.
+        std::thread::sleep(Duration::from_millis(210));
+        READ.set(0);
+        cx.look_folders(false);
+        cx.take_reloaded(false);
+        sync_watch(&mut cx, &mut stack);
+        (READ.get(), cx.dev.reload.clone().expect("read").error)
+    };
+    for (names, refused) in [(0..9, true), (9..18, false)] {
+        let (read, error) = look(names);
+        assert!(read <= 2 && error.is_some() == refused, "{read}: {error:?}");
+    }
+    check_holds(&cx, &scene);
+}
+
 /// A scene's save stands as it's read with the fix of a prefab that the save before was refused
 /// for.
 ///
@@ -3163,6 +3198,7 @@ fn a_scene_s_last_save_applies_as_the_prefab_it_links_is_fixed() {
         cx.scene.scenes.dev.reloaded.push(read);
         let c = cx.world().assets().prefab("c.prefab").expect("loaded");
         cx.reload_prefab(c, &file, lamp.clone(), false);
+        cx.take_reloaded(false);
         sync_watch(&mut cx, &mut stack);
         assert_eq!(cx.dev.reload.as_ref().expect("applied").error, None);
         check_holds(&cx, last);

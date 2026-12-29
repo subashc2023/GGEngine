@@ -3827,6 +3827,75 @@ fn a_client_lists_the_assets_under_the_root_with_their_ids() {
     }
 }
 
+/// A scene saved counts as looked at once it has applied, or is refused for good, whatever came
+/// with it: a prefab it links by an ID that only a scan finds, or one whose file is fixed since.
+#[test]
+fn files_count_as_looked_at_once_a_scene_refused_at_first_has_applied() {
+    let dir = Scratch::new("api-files-looked");
+    scenes::project(&dir.0, 1);
+    let prefabs = dir.0.join("prefabs");
+    fs::create_dir(&prefabs).expect("a directory");
+    let mut cx = scenes::started(&dir.0);
+    cx.start_assets(true, false);
+    cx.add_prefabs(&prefabs).expect("none yet");
+    let mut stack = Stack::default();
+    // Runs frames until a `wait` asked now would answer, as `pulled` more files come, 50 ms apart,
+    // which no scan holds before.
+    let mut wait = |pulled: u32| {
+        let start = SystemTime::now();
+        let asked = start.duration_since(SystemTime::UNIX_EPOCH);
+        let asked = u64::try_from(asked.expect("after it").as_millis()).expect("fits") + 1;
+        loop {
+            let past = start.elapsed().expect("no step back");
+            let more = u32::try_from(past.as_millis() / 50).expect("fits");
+            if more < pulled {
+                fs::write(dir.0.join(format!("{more}.wav")), "").expect("written");
+            }
+            crate::api::take_files(&mut cx, &mut stack);
+            if files_looked(&cx, &stack).is_some_and(|looked| looked >= asked) {
+                let applied = |n| cx.world().entity(scenes::part(n, 0xb2)).is_some();
+                let reload = cx.dev.reload.clone();
+                return (
+                    reload.and_then(|reload| reload.error),
+                    [0x10, 0x40].map(applied),
+                );
+            }
+            assert!(past < Duration::from_secs(30));
+            thread::sleep(Duration::from_millis(3));
+        }
+    };
+    wait(0);
+    let lamp = scenes::prefab(&[(0xa1, None), (0xb2, Some(0xa1))]);
+    let refused = || Some("asset.no_prefab".to_owned());
+    let mut links = String::new();
+    for (n, broken) in [(1, false), (2, true)] {
+        let id = format!("00000000000000f{n}");
+        let file = prefabs.join(format!("{n}.prefab"));
+        let meta = gg_api::asset::Meta::new(id.parse().expect("an ID")).text();
+        let first = if broken { "(ent" } else { &*lamp };
+        fs::write(prefabs.join(format!("{n}.prefab.meta")), meta).expect("written");
+        scenes::save(&file, first, 0);
+        let scene = match n {
+            1 => scenes::lamp_scene(&id, ""),
+            _ => {
+                links = format!("\"0000000000000040\": (PrefabRoot: (\"{id}\"), Transform: ()),\n");
+                scenes::lamp_scene("00000000000000f1", &links)
+            }
+        };
+        scenes::save(&dir.0.join("scenes/main.ron"), &scene, 2 * n);
+        if broken {
+            assert_eq!(wait(0), (refused(), [true, false]));
+            scenes::save(&file, &lamp, 2);
+        }
+        let pulled = if broken { 0 } else { 8 };
+        assert_eq!(wait(pulled), (None, [true, broken]), "{n}");
+    }
+    let gone = links.replace("00000000000000f2", "00000000000000f3");
+    let scene = scenes::lamp_scene("00000000000000f1", &gone);
+    scenes::save(&dir.0.join("scenes/main.ron"), &scene, 6);
+    assert_eq!(wait(0), (refused(), [true, true]));
+}
+
 /// A spectrogram of a sound under the root is written where asked and measures the sound. One of
 /// a file that isn't there fails as a sound would. Compared with itself over a span, it measures
 /// that span and differs nowhere.

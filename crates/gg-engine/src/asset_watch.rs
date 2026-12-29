@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gg_api::asset::{self as asset_files, Scan};
 use gg_core::{Error, Result};
@@ -50,6 +50,11 @@ pub(crate) struct AssetWatch {
     looked: Receiver<Looked>,
     /// The thread has answered the looks up to this one.
     answered: u64,
+    /// When the last scan that held began, in ms since the Unix epoch. The thread stores it once
+    /// it has sent the scan's database.
+    held: Arc<AtomicU64>,
+    /// `held` as [`take`](Self::take) last found it. `None` once the thread has ended.
+    scanned: Option<u64>,
 }
 
 /// What the thread sends: the looks answered so far, and the database if it changed.
@@ -60,21 +65,23 @@ struct Looked {
 
 impl AssetWatch {
     /// Starts the thread watching `root` from `catalog` (the database after the run's start) and
-    /// `prints`. If the run `writes`, it writes ID files and moves renames' orphaned ones. It
-    /// caches the prints in the `cache` file, if any.
+    /// `prints`. That database's scan began at `scanned`. If the run `writes`, the thread writes ID
+    /// files and moves renames' orphaned ones. It caches the prints in the `cache` file, if any.
     ///
     /// Fails with `engine.asset_watch` if it can't start.
     pub(crate) fn start(
         root: PathBuf,
-        catalog: Catalog,
+        (catalog, scanned): (Catalog, SystemTime),
         prints: Prints,
         writes: bool,
         cache: Option<PathBuf>,
     ) -> Result<Self> {
         let asked = Arc::new(AtomicU64::new(0));
+        let scanned = ms(scanned);
+        let held = Arc::new(AtomicU64::new(scanned));
         let (wake, woken) = mpsc::channel();
         let (back, looked) = mpsc::channel();
-        let asking = Arc::clone(&asked);
+        let (asking, holds) = (Arc::clone(&asked), Arc::clone(&held));
         let mut watched = Watched {
             root,
             catalog,
@@ -85,7 +92,7 @@ impl AssetWatch {
         thread::Builder::new()
             // Within the 15 bytes Linux keeps of a thread's name.
             .name("gg-assets".to_owned())
-            .spawn(move || watch(&mut watched, &asking, &woken, &back))
+            .spawn(move || watch(&mut watched, (&asking, &holds), &woken, &back))
             .map_err(|error| {
                 let message = "can't start the thread that watches the asset root";
                 Error::new(codes::ENGINE_ASSET_WATCH, message).with_source(error)
@@ -95,6 +102,8 @@ impl AssetWatch {
             wake: Some(wake),
             looked,
             answered: 0,
+            held,
+            scanned: Some(scanned),
         })
     }
 
@@ -120,8 +129,17 @@ impl AssetWatch {
         self.answered
     }
 
+    /// When the scan began whose database [`take`](Self::take) last took, or that left it as it
+    /// was. `None` once the thread has ended.
+    pub(crate) fn scanned(&self) -> Option<SystemTime> {
+        let since = self.scanned.map(Duration::from_millis);
+        since.map(|since| SystemTime::UNIX_EPOCH + since)
+    }
+
     /// The database the thread sent since, if it changed.
     pub(crate) fn take(&mut self) -> Option<Catalog> {
+        // Read before taking, so everything that scan sent is taken.
+        self.scanned = Some(self.held.load(Ordering::Acquire));
         let mut latest = None;
         loop {
             match self.looked.try_recv() {
@@ -132,6 +150,7 @@ impl AssetWatch {
                 Err(TryRecvError::Empty) => return latest,
                 Err(TryRecvError::Disconnected) => {
                     self.answered = u64::MAX;
+                    self.scanned = None;
                     return latest;
                 }
             }
@@ -152,6 +171,14 @@ impl Drop for AssetWatch {
     }
 }
 
+/// `at` in ms since the Unix epoch.
+fn ms(at: SystemTime) -> u64 {
+    let since = at.duration_since(SystemTime::UNIX_EPOCH);
+    since.map_or(0, |since| {
+        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+    })
+}
+
 /// What the thread keeps; fields as in [`AssetWatch::start`].
 struct Watched {
     root: PathBuf,
@@ -167,8 +194,14 @@ struct Watched {
 /// sends `back` the database when the database changes, before reading prints ([`printed`]).
 ///
 /// It answers the looks `asked` for only after reading prints. A rename pairs by the print read
-/// before it, so an asset renamed once its look is answered keeps its ID.
-fn watch(watched: &mut Watched, asked: &AtomicU64, woken: &Receiver<()>, back: &Sender<Looked>) {
+/// before it, so an asset renamed once its look is answered keeps its ID. It stores in `held` when
+/// each scan that held began, before reading prints.
+fn watch(
+    watched: &mut Watched,
+    (asked, held): (&AtomicU64, &AtomicU64),
+    woken: &Receiver<()>,
+    back: &Sender<Looked>,
+) {
     // The last scan, and how many in a row found a change.
     let mut last: Option<Scan> = None;
     let mut settling = 0;
@@ -186,6 +219,7 @@ fn watch(watched: &mut Watched, asked: &AtomicU64, woken: &Receiver<()>, back: &
         // The scan answers every look asked before it begins, even those with wakes waiting.
         while woken.try_recv().is_ok() {}
         let asking = asked.load(Ordering::Acquire);
+        let began = SystemTime::now();
         let found = {
             let _zone = gg_core::zone!("scan the asset root");
             asset_files::scan(&watched.root)
@@ -206,6 +240,7 @@ fn watch(watched: &mut Watched, asked: &AtomicU64, woken: &Receiver<()>, back: &
                 return;
             }
         }
+        held.store(ms(began), Ordering::Release);
         printed(watched, &found);
         if asking > answered {
             answered = asking;
@@ -292,7 +327,7 @@ mod tests {
         let mut catalog = Catalog::default();
         let started = AssetWatch::start(
             root.clone(),
-            catalog.clone(),
+            (catalog.clone(), SystemTime::now()),
             Prints::default(),
             true,
             Some(cache.clone()),

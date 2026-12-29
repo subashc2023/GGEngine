@@ -258,7 +258,9 @@ pub(crate) fn debug(api: &Option<Api>, cx: &mut Context) {
 ///   (`Context::take_reloaded`), including watched `.ron` scene files
 ///   ([`scene_files::sync_watch`]).
 /// - Applies scripts (`luau::look`) saved since, and
-///   the UIs and sounds saved to the layers' folders of them (`Context::look_folders`).
+///   the UIs, sounds and prefabs saved to the layers' folders of them (`Context::look_folders`).
+/// - Applies the files refused before that those let load (`Context::retry_refused`), so a request
+///   answered in this frame finds them applied.
 /// - Places the scripts' breakpoints again if they changed.
 /// - Answers the waiting requests ([`Api::serve`]).
 ///
@@ -275,16 +277,7 @@ pub(crate) fn serve(
     #[cfg(feature = "dev")]
     {
         stack.author(cx);
-        cx.take_assets();
-        cx.take_reloaded(stack.records());
-    }
-    #[cfg(feature = "dev")]
-    {
-        crate::scene_files::sync_watch(cx, stack);
-        // Before the scripts, so a script saved with a UI, sound or prefab it names finds it.
-        cx.look_folders(stack.records());
-        crate::luau::look(cx, stack);
-        cx.script.hosts.place();
+        take_files(cx, stack);
     }
     #[cfg(feature = "dev")]
     if let Some(api) = api {
@@ -296,6 +289,22 @@ pub(crate) fn serve(
     }
     let _ = (api, cx, stack, stepper);
     false
+}
+
+/// Applies the files saved since the last frame, as [`serve`] says.
+#[cfg(feature = "dev")]
+fn take_files(cx: &mut Context, stack: &mut Stack) {
+    cx.take_assets();
+    cx.take_reloaded(stack.records());
+    crate::scene_files::sync_watch(cx, stack);
+    // Before the scripts, so a script saved with a UI, sound or prefab it names finds it.
+    cx.look_folders(stack.records());
+    crate::luau::look(cx, stack);
+    cx.retry_refused(stack.records());
+    if !cx.scene.scenes.dev.reloaded.is_empty() {
+        crate::scene_files::sync_watch(cx, stack);
+    }
+    cx.script.hosts.place();
 }
 
 /// The restart in place a `patch` asked for, with its snapshot written, for the main loop to do
@@ -351,18 +360,7 @@ pub(crate) fn serve_paused(
     stepper: &mut Stepper,
 ) -> bool {
     #[cfg(feature = "dev")]
-    {
-        cx.take_assets();
-        cx.take_reloaded(stack.records());
-    }
-    #[cfg(feature = "dev")]
-    {
-        crate::scene_files::sync_watch(cx, stack);
-        // Before the scripts, so a script saved with a UI, sound or prefab it names finds it.
-        cx.look_folders(stack.records());
-        crate::luau::look(cx, stack);
-        cx.script.hosts.place();
-    }
+    take_files(cx, stack);
     #[cfg(feature = "dev")]
     if let Some(api) = api {
         return api.serve_paused(cx, stack, stepper);

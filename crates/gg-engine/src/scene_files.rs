@@ -690,6 +690,12 @@ mod watch {
     use crate::layer::{Dev, Edited, Keeper, Stack};
     use crate::{Context, EntityId, World};
 
+    #[cfg(test)]
+    thread_local! {
+        /// Counts the refused texts read to tell whether they may load.
+        pub(crate) static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     impl Context {
         // A cached file alone hasn't been interpreted. A copy and the world as edited
         // can have different files loaded.
@@ -704,7 +710,14 @@ mod watch {
                 .any(|file| file.author == author)
         }
 
+        /// Notes that the scene file with `author` applied, or was refused with `error`.
+        ///
+        /// A refusal has the asset thread scan now, because what the file names may have come
+        /// with it.
         pub(crate) fn note_scene_reload(&mut self, author: &str, error: Option<gg_diag::Code>) {
+            if error.is_some() {
+                self.ask_assets();
+            }
             if self.scene_loaded(author) && super::scene_name(author) {
                 self.dev.counts.reloads += 1;
                 self.dev.reload = Some(gg_api::SceneReload {
@@ -724,7 +737,7 @@ mod watch {
         }
 
         /// Offers again each scene file's and prefab's text refused for want of an asset whose name
-        /// `came` takes, at the next [`sync_watch`] and [`Context::take_reloaded`].
+        /// `came` takes, at the next [`sync_watch`] and [`Context::retry_refused`].
         ///
         /// A pull brings files with the assets they name, and the watch may read them before a scan
         /// finds the assets. No later look offers a text again.
@@ -739,7 +752,7 @@ mod watch {
         /// load now, as once a prefab it links or a component type it names changed.
         ///
         /// It may lack only assets that its load then loads: a text refused for its components
-        /// loaded none.
+        /// loaded none. It reads each of them, so [`Context::retry_refused`] calls it once a frame.
         pub(crate) fn offer_loadable_again(&mut self) {
             self.offer_again(|cx, text| {
                 let world = cx.world();
@@ -750,8 +763,20 @@ mod watch {
             });
         }
 
+        /// Whether a scene file or a prefab holds a text that was refused, or that waits for a
+        /// lockstep tick.
+        pub(crate) fn refuses_files(&self) -> bool {
+            let kept = self.dev.kept.iter().map(|kept| kept.file());
+            let mut files = watched(&self.scene.scenes, self.dev.edited.as_ref()).chain(kept);
+            !self.dev.refused_prefabs.is_empty() || files.any(|file| file.dev.read.is_some())
+        }
+
         fn offer_again(&mut self, due: impl Fn(&Self, &str) -> bool) {
-            let waits = |text: &str| due(self, text);
+            let waits = |text: &str| {
+                #[cfg(test)]
+                READ.set(READ.get() + 1);
+                due(self, text)
+            };
             // A read that waits is newer than the text refused, unless the watch read that again.
             let newer = |author: &str, text: &Arc<str>| {
                 let mut reads = self.scene.scenes.dev.reloaded.iter();
@@ -759,14 +784,19 @@ mod watch {
             };
             let kept = self.dev.kept.iter().map(|kept| kept.file());
             let files = watched(&self.scene.scenes, self.dev.edited.as_ref()).chain(kept);
+            // Several lists may hold a file with the text read of it, which is asked about once.
+            let mut asked: Vec<(&str, &Arc<str>)> = Vec::new();
             let mut again: Vec<(String, Arc<str>)> = Vec::new();
             for file in files {
                 if let Some(text) = &file.dev.read
+                    && !asked.contains(&(&file.author, text))
                     && !again.iter().any(|(author, _)| *author == file.author)
                     && !newer(&file.author, text)
-                    && waits(text)
                 {
-                    again.push((file.author.clone(), Arc::clone(text)));
+                    asked.push((&file.author, text));
+                    if waits(text) {
+                        again.push((file.author.clone(), Arc::clone(text)));
+                    }
                 }
             }
             let prefabs = self.dev.refused_prefabs.iter();
@@ -1289,6 +1319,7 @@ mod watch {
             Err(error) => {
                 gg_core::log_warn!(
                     error,
+                    scene = file.author,
                     path = %path,
                     "{path}: {error:#}; the world stays as it was, and the file's next save is \
                      compared with it as last applied"
@@ -1359,10 +1390,10 @@ mod watch {
     }
 }
 
-#[cfg(all(test, feature = "dev"))]
-pub(crate) use watch::look_now;
 #[cfg(feature = "dev")]
 pub(crate) use watch::{Holds, apply_save, sync_watch};
+#[cfg(all(test, feature = "dev"))]
+pub(crate) use watch::{READ, look_now};
 
 #[cfg(feature = "dev")]
 mod open_scene {
