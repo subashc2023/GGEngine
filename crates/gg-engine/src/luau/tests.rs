@@ -9031,9 +9031,11 @@ fn tile_seen_picks_raised_terraces_and_charges_generator_digest() {
     assert!(spent >= 2, "paid placement and digest: {spent}");
 }
 
-/// `Hosts::take` resolves mutually-referencing scripts in a batch on a joiner lacking them on
-/// disk, and a failing `Scripts::load_files` batch rolls back earlier scripts, modules, and
-/// declared types cleanly.
+/// `Hosts::take` resolves mutually-referencing scripts, and a module that requires a later one, on
+/// a joiner lacking them on disk. It drops what only the joiner has.
+///
+/// A failing `Scripts::load_files` batch rolls back earlier scripts, modules, and declared types
+/// cleanly.
 #[test]
 fn hosts_take_resolves_mutual_scripts_and_failed_load_files_rolls_back() {
     let host_dir = Scratch::new("luau-take-host");
@@ -9045,8 +9047,15 @@ fn hosts_take_resolves_mutual_scripts_and_failed_load_files_rolls_back() {
     // `Hosts::take` on a diskless joiner).
     fs::write(
         host_scripts_dir.join("a_helpers.luau"),
-        "local Pong = gg.component(\"Pong\")\n\
-         return { read_y = function(entity) return entity[Pong.y] end }\n",
+        "local Base = require(\"./b_base\")\n\
+         local Pong = gg.component(\"Pong\")\n\
+         return { read_y = function(entity) return entity[Pong.y] + Base.none end }\n",
+    )
+    .expect("written");
+    // The module sorts after the one that requires it.
+    fs::write(
+        host_scripts_dir.join("b_base.luau"),
+        "return { none = 0 }\n",
     )
     .expect("written");
     fs::write(
@@ -9081,21 +9090,38 @@ fn hosts_take_resolves_mutual_scripts_and_failed_load_files_rolls_back() {
         .expect("host loaded");
     let applied = host_cx.script.hosts.applied();
 
-    // Fresh joiner whose `scripts` folder exists on disk with zero files.
+    // A joiner whose `scripts` folder holds other files: `Ping` in a file the host renamed, which
+    // requires a module the host lacks, and at the paths of two of the host's scripts, another
+    // component's script and a module.
     let joiner_dir = Scratch::new("luau-take-joiner");
     let (mut joiner_cx, _) = loaded(&joiner_dir, &[]);
     let joiner_scripts_dir = joiner_dir.0.join("scripts");
     fs::create_dir_all(&joiner_scripts_dir).expect("dir");
+    for (name, text) in [
+        ("m_ping.luau", "return gg.declare(\"Drizzle\", {})\n"),
+        ("n_pong.luau", "return { x = 100 }\n"),
+        ("old_base.luau", "return require(\"./n_pong\")\n"),
+        (
+            "old_ping.luau",
+            "local Base = require(\"./old_base\")\n\
+             return gg.declare(\"Ping\", { x = Base.x })\n",
+        ),
+    ] {
+        fs::write(joiner_scripts_dir.join(name), text).expect("written");
+    }
     let mut joiner_scripts = Scripts::new().expect("Luau starts");
-    assert!(
-        joiner_scripts
-            .load_folder(&mut joiner_cx, &joiner_scripts_dir)
-            .expect("empty folder")
-            .is_empty()
-    );
+    joiner_scripts
+        .load_folder(&mut joiner_cx, &joiner_scripts_dir)
+        .expect("joiner loaded");
+    let logged = crate::testing::logged();
     let mut world = std::mem::take(joiner_cx.world_mut());
-    joiner_cx.script.hosts.take(&mut world, &applied);
+    (joiner_cx.script).take(&mut world, Some(&applied), &[], true);
     *joiner_cx.world_mut() = world;
+    assert_eq!(joiner_cx.script.hosts.applied(), applied);
+    let codes = logged.codes.try_iter().filter(|code| !code.is_empty());
+    let codes: Vec<String> = codes.collect();
+    let dropped = ["net.scripts_differ"; 2];
+    assert_eq!(codes, dropped, "`old_base.luau` and `old_ping.luau`");
 
     let world = joiner_cx.world_mut();
     let pair = world.spawn(());

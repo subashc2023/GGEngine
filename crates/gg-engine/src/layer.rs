@@ -810,21 +810,42 @@ impl ScriptPart {
     /// Replaces the run's mods with `mods` and, when `scripts` is `Some`, its game scripts with
     /// `scripts`.
     ///
-    /// Replaced mod types are forgotten before game scripts declare theirs, and game-script types
-    /// declared after startup's [`crate::Mods::load`] are re-declared before the new mods record
-    /// their type baseline.
+    /// The run's own scripts that `scripts` lacks go, with a warning if the run `joins`
+    /// ([`drop_others`](crate::luau::Hosts::drop_others)).
+    ///
+    /// Replaced mod types are forgotten before game scripts declare theirs, and so are the types of
+    /// the scripts dropped, unless a Rust type registered after them. Else a host's mod couldn't
+    /// declare such a name, or a script could name it on this peer only. Game-script types
+    /// forgotten with them are re-declared before `scripts` load, which may name them, and before
+    /// the new mods record their type baseline.
     pub(crate) fn take(
         &self,
         world: &mut World,
         scripts: Option<&[(String, String)]>,
         mods: &[crate::luau::ModText],
+        joins: bool,
     ) {
-        if self.mods.differs(mods) {
+        let dropped = scripts.map(|scripts| self.hosts.drop_others(scripts, joins));
+        // The first type dropped of those since the last Rust type.
+        let from = dropped.and_then(|dropped| {
+            let types: Vec<&str> = world.component_types().collect();
+            let rust = |name: &&str| {
+                let id = world.component_named(name).expect("a type of the world's");
+                world.declared(id).is_none()
+            };
+            let since = types.iter().rposition(rust).map_or(0, |last| last + 1);
+            let gone = |at: &usize| dropped.iter().any(|component| component == types[*at]);
+            (since..types.len()).find(gone)
+        });
+        if from.is_some() || self.mods.differs(mods) {
             self.mods.forget_loaded(world);
+            if let Some(from) = from {
+                gg_world::WorldInternal::forget_types(world, from);
+            }
+            self.hosts.migrate(world);
             if let Some(scripts) = scripts {
                 self.hosts.take(world, scripts);
             }
-            self.hosts.migrate(world);
             self.mods.load_taken(world, mods);
             self.hosts.migrate(world);
         } else if let Some(scripts) = scripts {

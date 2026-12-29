@@ -67,6 +67,10 @@ pub(super) struct Game {
 
 impl Layer for Game {
     fn load(&mut self, cx: &mut Context) -> Result<()> {
+        if self.modded {
+            // Registered before the mods, because they ride on it.
+            cx.world_mut().register::<Score>().expect("described");
+        }
         if let Some((scripts, path)) = &mut self.script {
             if path.is_dir() {
                 scripts.load_folder(cx, path).expect("loaded");
@@ -75,8 +79,6 @@ impl Layer for Game {
             }
         }
         if self.modded {
-            // Registered before the mods, because they ride on it.
-            cx.world_mut().register::<Score>().expect("described");
             self.mods = Some(crate::Mods::load(cx, crate::Grant::all()));
         }
         Ok(())
@@ -5321,6 +5323,9 @@ fn a_joiner_s_host_only_edits_and_saves_are_refused_on_both_peers() {
 
 /// A script added to the host's folder of scripts loads on both peers before the same tick. The
 /// joiner's folder lacks the file, and the joiner doesn't look.
+///
+/// Before that, the joiner's own scripts give way to the host's, with their components: one of the
+/// same component, in a file the host renamed, and one of the component of a mod of the host's.
 #[cfg(feature = "dev")]
 #[test]
 fn a_script_added_to_the_host_s_folder_loads_on_both_peers() {
@@ -5329,36 +5334,47 @@ fn a_script_added_to_the_host_s_folder_loads_on_both_peers() {
     use crate::dirs::tests::Scratch;
 
     let _real_time = crate::testing::real_time();
-    let spin = "local Spin = gg.declare(\"Spin\", { count = 0 })\n\
-         function Spin.tick(entity, dt)\n\
-             entity[Spin.count] = entity[Spin.count] + 1\n\
-         end\n\
-         return Spin\n";
-    let game = |name: &str| {
+    let logged = crate::testing::logged();
+    let game = |name: &str, seed: u64, mods: &Scratch, files: &[(&str, &str)]| {
         let dir = Scratch::new(name);
         let folder = dir.0.join("scripts");
         fs::create_dir_all(&folder).expect("a directory");
-        fs::write(folder.join("spin.luau"), spin).expect("written");
+        for (file, text) in files {
+            fs::write(folder.join(file), text).expect("written");
+        }
+        let (cx, game) = modded(mods, seed);
         let scripts = crate::Scripts::new().expect("Luau starts");
         let game = Game {
             script: Some((scripts, folder.clone())),
-            ..Game::default()
+            ..game
         };
-        (dir, folder, game)
+        (cx.root(&dir.0), game, folder, dir)
     };
-    let (host_dir, folder, ours) = game("net-folder-host");
-    let mut host = Peer::host(Context::seeded(1).root(&host_dir.0), ours, 10);
-    let (joiner_dir, _, theirs) = game("net-folder-joiner");
+    let installed = installed_tally("net-folder-mods");
+    let none = Scratch::new("net-folder-no-mods");
+    let files = [("spin.luau", &*spin(1, false))];
+    let (cx, ours, folder, _host_dir) = game("net-folder-host", 1, &installed, &files);
+    let mut host = Peer::host(cx, ours, 10);
+    let files = [
+        ("old.luau", &*spin(100, false)),
+        ("rain.luau", "return gg.declare(\"Rain\", {})\n"),
+        ("tally.luau", "return gg.declare(\"Tally\", {})\n"),
+    ];
+    let (cx, theirs, _, _joiner_dir) = game("net-folder-joiner", 2, &none, &files);
     let address = host.net().listening.expect("listening").to_string();
-    let cx = Context::seeded(2).root(&joiner_dir.0);
     let mut joiner = Peer::new(
         &Net::Join(crate::args::Endpoint::Address(address)),
         cx,
         theirs,
     );
     join(&mut host, &mut joiner);
+    assert_eq!(
+        joiner.cx.script.hosts.applied(),
+        host.cx.script.hosts.applied()
+    );
     let at = host.next.max(joiner.next) + 5;
     meet(&mut host, &mut joiner, at);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
 
     // It rides on `Spin`, so the spinner gets it as the scripts run.
     let hop = "local Hop = gg.declare(\"Hop\", { count = 0 }, { on = \"Spin\" })\n\
@@ -5367,8 +5383,11 @@ fn a_script_added_to_the_host_s_folder_loads_on_both_peers() {
          end\n\
          return Hop\n";
     fs::write(folder.join("hop.luau"), hop).expect("written");
+    // It names a component only the joiner's script declared, so both refuse it.
+    let cloud = "gg.component(\"Rain\")\nreturn gg.declare(\"Cloud\", {})\n";
+    fs::write(folder.join("cloud.luau"), cloud).expect("written");
     crate::luau::look(&mut host.cx, &mut host.stack);
-    assert_eq!(host.net().offered.len(), 1);
+    assert_eq!(host.net().offered.len(), 2);
     let hops = |peer: &Peer| {
         let world = peer.cx.world();
         world
@@ -5384,6 +5403,7 @@ fn a_script_added_to_the_host_s_folder_loads_on_both_peers() {
     let applied = host.cx.script.hosts.applied();
     assert_eq!(applied.len(), 2, "{applied:?}");
     assert_eq!(joiner.cx.script.hosts.applied(), applied);
+    assert!(!logged.codes.try_iter().any(|code| code == "net.desync"));
 }
 
 /// Installs mod `tally` for [`Game`] in a scratch folder named `name`, and returns the folder. The
@@ -6102,8 +6122,8 @@ fn restarts_in_place_fall_due_on_both_lockstep_peers_before_the_tick_the_host_ch
 
 /// A lockstep host restarted in place takes its scripts from its snapshot, like its joiner does.
 ///
-/// It doesn't take them from its files, which here hold a save its watch hasn't looked at yet. Its
-/// watch then offers that save, and the save applies like any other.
+/// It doesn't take them from its files, which here hold a save and a new script its watch hasn't
+/// looked at yet. Its watch then offers both, and they apply like any other save.
 #[cfg(feature = "dev")]
 #[test]
 fn a_host_restarted_in_place_takes_its_scripts_from_its_snapshot_and_offers_its_files_after() {
@@ -6122,10 +6142,11 @@ fn a_host_restarted_in_place_takes_its_scripts_from_its_snapshot_and_offers_its_
         )
     };
     let dir = Scratch::new("net-restart-scripts");
-    fs::create_dir_all(dir.0.join("scripts")).expect("a directory");
-    let path = dir.0.join("scripts").join("spin.luau");
+    let folder = dir.0.join("scripts");
+    fs::create_dir_all(&folder).expect("a directory");
+    let path = folder.join("spin.luau");
     let game = || Game {
-        script: Some((crate::Scripts::new().expect("Luau starts"), path.clone())),
+        script: Some((crate::Scripts::new().expect("Luau starts"), folder.clone())),
         ..Game::default()
     };
     let first = spin("", 1);
@@ -6135,14 +6156,20 @@ fn a_host_restarted_in_place_takes_its_scripts_from_its_snapshot_and_offers_its_
     // Saved just before the restart, before the watch looked.
     let saved = spin(", turned = true", 2);
     fs::write(&path, &saved).expect("written");
+    let hop = "return gg.declare(\"Hop\", {})\n";
+    fs::write(folder.join("hop.luau"), hop).expect("written");
+    let logged = crate::testing::logged();
     host.restart_in_place(game(), Context::seeded(7).root(&dir.0));
     let applied = |peer: &Peer| peer.cx.script.hosts.applied();
     let name = "scripts/spin.luau".to_owned();
     assert_eq!(applied(&host), [(name.clone(), first)], "the snapshot's");
+    let differ = (logged.codes.try_iter()).find(|code| code == "net.scripts_differ");
+    assert_eq!(differ, None, "it's the host");
     crate::luau::look(&mut host.cx, &mut host.stack);
-    assert_eq!(host.net().offered.len(), 1, "the file's save, offered");
+    assert_eq!(host.net().offered.len(), 2, "the files' saves, offered");
     let start = Instant::now();
-    while applied(&host) != [(name.clone(), saved.clone())] {
+    let hop = ("scripts/hop.luau".to_owned(), hop.to_owned());
+    while applied(&host) != [hop.clone(), (name.clone(), saved.clone())] {
         assert!(start.elapsed() < PATIENCE, "never applied");
         host.turn();
     }

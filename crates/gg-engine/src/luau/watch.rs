@@ -62,9 +62,10 @@ impl Files {
     /// Counts each text of `applied` (a path and text) as last read for its watched script.
     ///
     /// The script's file counts as not yet read. The next look offers the file as a save if it
-    /// holds another text. This is for a lockstep host restarted in place, which took its scripts
-    /// from its snapshot.
-    pub(crate) fn applied(&mut self, applied: &[(String, String)]) {
+    /// holds another text, and finds again a file that `hosts` dropped, as one just added. This is
+    /// for a lockstep host restarted in place, which took its scripts from its snapshot.
+    pub(crate) fn applied(&mut self, applied: &[(String, String)], hosts: &super::Hosts) {
+        self.files.retain(|file| hosts.text(&file.name).is_some());
         for (name, text) in applied {
             for file in self.files.iter_mut().filter(|file| file.name == *name) {
                 file.text.clone_from(text);

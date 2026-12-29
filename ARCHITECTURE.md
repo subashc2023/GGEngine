@@ -1864,7 +1864,7 @@ what the budgets miss.
 | Who | Is | So |
 |---|---|---|
 | The user's own processes | Trusted | They hold the tool API's token ([the tool API](#the-tool-api)'s Trust) |
-| A lockstep peer | A friend | A joiner runs its host's mods, held to its own grant. A development build's joiner runs its host's scripts too, as it takes its host's edits. A joiner without `dev` runs only its own scripts, and leaves a host whose scripts differ (`net.scripts_differ`). A joiner writes no saves file, nor does a run restored from a snapshot of its world. Only the host sends scripts, scene files and renewals |
+| A lockstep peer | A friend | A joiner runs its host's mods, held to its own grant. A development build's joiner runs its host's scripts too, as it takes its host's edits. It drops those of its own that its host lacks (`net.scripts_differ`). A joiner without `dev` runs only its own scripts, and leaves a host whose scripts differ (`net.scripts_differ`). A joiner writes no saves file, nor does a run restored from a snapshot of its world. Only the host sends scripts, scene files and renewals |
 | A mod | A stranger | It's held to its grant, budget, deadline, spawns, prints and memory, and what it adds to the world ([Game code](#game-code)'s Mods) |
 | A server and its clients | Strangers both ways | A client's commands steer only its player. A client runs its own scripts and writes no saves file, nor does a run restored from a snapshot of its world. It holds its server's mods to its own grant. A client holds the code but not the server's key, which the code names, so it can't pose as its server to other clients |
 | Anyone without the session's code, and the relay | Strangers | [Trust and transport](#trust-and-transport) |

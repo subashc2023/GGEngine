@@ -444,6 +444,14 @@ impl Host {
         modules.retain(|module| module.path != path && !module.requires.iter().any(|m| m == path));
     }
 
+    /// Takes the script or module at `path` out of this VM. A script's type stays in the world.
+    pub(super) fn unload(&mut self, path: &str) {
+        self.scripts.retain(|loaded| loaded.path != path);
+        self.forget(path);
+        #[cfg(feature = "dev")]
+        self.shared.hooked.restore_script(path, None);
+    }
+
     /// Whether a script here requires the module at `path`, directly or not.
     pub(super) fn requires(&self, path: &str) -> bool {
         let mut scripts = self.scripts.iter();

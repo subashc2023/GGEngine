@@ -1952,14 +1952,14 @@ impl Hosts {
 
     /// Reloads each of `scripts` (path, text) like [`reload`](Self::reload) does.
     ///
-    /// Scripts whose text is unchanged stay. A development build's lockstep joiner runs its host's
-    /// scripts in place of its own files'. The host's scripts come with the host's world. A joiner
-    /// without `dev` leaves a host whose scripts differ from its own before this. A server's client
-    /// keeps its own, because a server is a stranger (ARCHITECTURE.md's Trust).
+    /// Scripts whose text is unchanged stay. The modules go first, each after those it requires.
+    /// Those loaded here that aren't among them have been [dropped](Self::drop_others).
+    ///
+    /// A development build's lockstep joiner runs its host's scripts in place of its own files'.
+    /// The host's scripts come with the host's world. A joiner without `dev` leaves a host whose
+    /// scripts differ from its own before this. A server's client keeps its own, because a server
+    /// is a stranger (ARCHITECTURE.md's Trust).
     pub(crate) fn take(&self, world: &mut World, scripts: &[(String, String)]) {
-        if scripts.is_empty() {
-            return;
-        }
         struct ClearHostsBatch(Vec<Common<Host>>);
         impl Drop for ClearHostsBatch {
             fn drop(&mut self) {
@@ -1968,21 +1968,27 @@ impl Hosts {
                 }
             }
         }
-        let mut module_order = Vec::new();
+        let mut module_indices = Vec::new();
+        let mut module_scanned = Vec::new();
         let mut script_indices = Vec::new();
         let mut script_scanned = Vec::new();
-        for (idx, (_, text)) in scripts.iter().enumerate() {
+        for (idx, (path, text)) in scripts.iter().enumerate() {
             let (declares, uses) = compile::scan_components(text);
             if declares.is_none() {
-                module_order.push(idx);
+                let required = modules::required(path, text).into_iter();
+                module_indices.push(idx);
+                module_scanned.push((
+                    Some(path.clone()),
+                    required.map(|(_, module)| module).collect(),
+                ));
             } else {
                 script_indices.push(idx);
                 script_scanned.push((declares, uses));
             }
         }
+        let (module_order, _) = order_script_batch(&module_scanned);
         let (script_order, will_declare) = order_script_batch(&script_scanned);
-        let order: Vec<usize> = module_order
-            .into_iter()
+        let order: Vec<usize> = (module_order.into_iter().map(|i| module_indices[i]))
             .chain(script_order.into_iter().map(|i| script_indices[i]))
             .collect();
         let prev_store = self.store.borrow().clone();
@@ -2053,6 +2059,64 @@ impl Hosts {
         }
     }
 
+    /// Drops each script and module loaded here whose path isn't among `scripts` (path, text), a
+    /// lockstep session's, and returns the components the scripts dropped declare.
+    ///
+    /// Such a script would run on this peer only, or keep the session's from declaring its
+    /// component in another file. A run that `joins` warns `net.scripts_differ` of it. A host
+    /// restarted in place doesn't, because its next look loads the file on both peers.
+    ///
+    /// - It also drops what no reload changes into the host's: a script where the host has a module
+    ///   or another component's script, and a module where the host has a script.
+    /// - A script that a layer loaded by its own path stays, with the modules it requires. Both
+    ///   peers run the same code, so both load it, even one that a restart in place brought.
+    pub(crate) fn drop_others(&self, scripts: &[(String, String)], joins: bool) -> Vec<String> {
+        let theirs: HashMap<&str, (&str, Option<String>)> = (scripts.iter())
+            .map(|(path, text)| (&**path, (&**text, compile::scan_components(text).0)))
+            .collect();
+        let (mut dropped, mut components) = (Vec::new(), Vec::new());
+        let mut needed = HashSet::new();
+        for host in self.hosts() {
+            let host = host.borrow();
+            for script in &host.scripts {
+                let stays = theirs.get(&*script.path).is_some_and(|(text, declares)| {
+                    script.text == *text || declares.as_ref() == Some(&script.component)
+                });
+                if stays {
+                    continue;
+                }
+                if host.holds(&script.path) {
+                    dropped.push(script.path.clone());
+                    components.push(script.component.clone());
+                } else {
+                    needed.extend(script.requires.iter().cloned());
+                }
+            }
+        }
+        for (path, ours) in self.store.borrow().iter() {
+            let stays = (theirs.get(&**path))
+                .is_some_and(|(text, declares)| ours == text || declares.is_none());
+            if !stays && !needed.contains(path) {
+                dropped.push(path.clone());
+            }
+        }
+        for path in dropped {
+            self.store.borrow_mut().remove(&path);
+            for host in self.hosts() {
+                host.borrow_mut().unload(&path);
+            }
+            if joins && !theirs.contains_key(&*path) {
+                warn!(
+                    code = codes::NET_SCRIPTS_DIFFER.as_str(),
+                    script = path,
+                    "The lockstep session runs its host's scripts, which lack {path}: this run \
+                     drops it"
+                );
+            }
+        }
+        components
+    }
+
     /// The first path, in path order, at which `scripts` (path, text) and the scripts and modules
     /// loaded here differ: one side lacks it, or holds another text. `None` where none differs.
     pub(crate) fn differs(&self, scripts: &[(String, String)]) -> Option<String> {
@@ -2070,8 +2134,9 @@ impl Hosts {
     }
 }
 
-/// Orders a multi-file script batch topologically by declared/used component dependencies, breaking
-/// ties in input order and appending any mutual cycles after acyclic dependencies.
+/// Orders a multi-file batch topologically by what each file declares and uses, breaking ties in
+/// input order and appending any mutual cycles after acyclic dependencies. Those are components'
+/// names for scripts, and paths for modules.
 fn order_script_batch(items: &[(Option<String>, Vec<String>)]) -> (Vec<usize>, HashSet<String>) {
     let mut declarer: HashMap<&str, usize> = HashMap::new();
     let mut will_declare = HashSet::new();

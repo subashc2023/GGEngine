@@ -3080,7 +3080,7 @@ mod tests {
             std::mem::take(peer_cx.world_mut()),
             std::mem::take(&mut peer_cx.script),
         );
-        script.take(&mut world, Some(&host_scripts), &[]);
+        script.take(&mut world, Some(&host_scripts), &[], true);
         *peer_cx.world_mut() = world;
         peer_cx.script = script;
         let seen = codes(&logged);

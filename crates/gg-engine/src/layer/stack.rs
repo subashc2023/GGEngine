@@ -697,10 +697,10 @@ impl Stack {
                     // run's mods replace the run's own, held to its own grant.
                     if client {
                         scripts_differ(cx, &snapshot.scripts);
-                        cx.script.take(&mut cx.world, None, &snapshot.mods);
+                        cx.script.take(&mut cx.world, None, &snapshot.mods, true);
                     } else {
-                        cx.script
-                            .take(&mut cx.world, Some(&snapshot.scripts), &snapshot.mods);
+                        let scripts = Some(&*snapshot.scripts);
+                        (cx.script).take(&mut cx.world, scripts, &snapshot.mods, true);
                     }
                     self.restore_in_place(cx, &snapshot, client)
                 });
@@ -1221,11 +1221,12 @@ impl Stack {
         if self.joins() || in_place {
             let scripts = (!matches!(self.ticking.net, Some(Session::Client(_))))
                 .then_some(snapshot.scripts.as_slice());
-            cx.script.take(&mut cx.world, scripts, &snapshot.mods);
+            let joins = self.joins();
+            (cx.script).take(&mut cx.world, scripts, &snapshot.mods, joins);
         }
         #[cfg(feature = "dev")]
         if in_place && !self.joins() {
-            cx.dev.scripts.applied(&snapshot.scripts);
+            (cx.dev.scripts).applied(&snapshot.scripts, &cx.script.hosts);
         }
         #[cfg(feature = "dev")]
         if serves && self.refuses_stop().is_none() {
