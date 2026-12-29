@@ -5097,6 +5097,20 @@ fn offered_edits_and_scene_saves_apply_on_both_peers() {
         let authors: Vec<&str> = logs.map(|(author, _)| author).collect();
         assert!(authors.contains(&"scenes/level.ron"), "{authors:?}");
     }
+
+    // A save the host itself wrote, of a scene the worlds hold already, sets back neither.
+    let transform = file.get_mut::<Transform>(a).expect("alive");
+    transform.translation.x = 5.0;
+    let wrote = file.save_scene(&[a]).expect("saved");
+    let author = "scenes/level.ron".to_owned();
+    host.net().offer_save(author, wrote.clone(), true);
+    until(&mut host, &mut joiner, |host, joiner| {
+        [host, joiner].map(|peer| *peer.cx.scene.scenes.files[0].text == wrote) == [true; 2]
+    });
+    let met = host.next.max(joiner.next) + 1;
+    meet(&mut host, &mut joiner, met);
+    assert_eq!((at(&host), at(&joiner)), (moved, moved));
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
 }
 
 /// A joiner runs its host's scripts, at any content of its own files.
@@ -5258,7 +5272,7 @@ fn a_joiner_s_host_only_edits_and_saves_are_refused_on_both_peers() {
         .map(|edit| joiner.net().offer(edit))
         .collect();
     let (author, text) = scene();
-    joiner.net().offer_save(author, text);
+    joiner.net().offer_save(author, text, false);
     until(&mut host, &mut joiner, |_, joiner| {
         tickets.iter().all(|&ticket| joiner.net().is_done(ticket))
     });

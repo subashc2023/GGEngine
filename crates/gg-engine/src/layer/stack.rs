@@ -820,7 +820,7 @@ impl Stack {
     /// - A lockstep joiner's scene files are its host's, and only the host watches them.
     /// - A server's scene files and its clients' would part.
     ///
-    /// A lockstep host's save goes to both peers, like a save of the file
+    /// A lockstep host's save goes to both peers, whose worlds hold it already
     /// ([`scene_files::save`](crate::scene_files)).
     #[cfg(feature = "dev")]
     pub(crate) fn save_refusal(&self) -> Option<&'static str> {
@@ -938,9 +938,16 @@ impl Stack {
     /// Applies the save of `author`'s scene file, now `text`, between ticks.
     ///
     /// See [`scene_files::apply_save`]. In a lockstep session it offers the save instead, like
-    /// [`offer`](Self::offer). It logs what it did.
+    /// [`offer`](Self::offer). It logs what it did. `wrote` says that a session's host wrote the
+    /// text itself, saving its scene as edited.
     #[cfg(feature = "dev")]
-    pub(crate) fn offer_save(&mut self, cx: &mut Context, author: String, text: String) {
+    pub(crate) fn offer_save(
+        &mut self,
+        cx: &mut Context,
+        author: String,
+        text: String,
+        wrote: bool,
+    ) {
         cx.dev.revisions += 1;
         match &mut self.ticking.net {
             Some(Session::Peer(net)) => {
@@ -960,15 +967,16 @@ impl Stack {
                     );
                     return;
                 }
-                net.offer_save(author, text);
+                net.offer_save(author, text, wrote);
             }
             _ => {
+                let holds = scene_files::Holds::here(wrote, true);
                 let edit = &mut |cx: &mut Context, edit| self.edit(cx, edit);
                 #[expect(
                     clippy::let_underscore_must_use,
                     reason = "`apply_save` logs and records the refusal"
                 )]
-                let _ = crate::scene_files::apply_save(cx, edit, &author, text);
+                let _ = scene_files::apply_save(cx, edit, &author, text, holds);
             }
         }
     }
@@ -2034,18 +2042,24 @@ impl Stack {
                     done
                 }
                 #[cfg(feature = "dev")]
-                Outside::Scene { author, text } => {
+                Outside::Scene {
+                    author,
+                    text,
+                    wrote,
+                } => {
+                    let hosts = matches!(net, Session::Peer(peer) if peer.hosts());
+                    let holds = scene_files::Holds::here(*wrote, hosts);
                     let mut edit = |cx: &mut Context, edit: Edit| {
                         if let Some(recorder) = recorder.as_mut() {
                             recorder.edited(&edit.to_value(), &cx.world);
                         }
                         cx.apply_edit(edit)
                     };
-                    crate::scene_files::apply_save(cx, &mut edit, author, text.clone())
+                    scene_files::apply_save(cx, &mut edit, author, text.clone(), holds)
                 }
                 // Only a development build's host watches scene files.
                 #[cfg(not(feature = "dev"))]
-                Outside::Scene { author, text } => Err(Error::new(
+                Outside::Scene { author, text, .. } => Err(Error::new(
                     codes::NET_BAD_COMMAND,
                     format!(
                         "a peer sent {author}'s save, {} bytes, which only development builds \

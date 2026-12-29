@@ -1848,6 +1848,20 @@ fn edits_as_a_playing_copy_hosts_a_session_are_kept() {
     open_scene::save(&mut cx, None, true).expect("saved");
     let text = fs::read_to_string(dir.0.join("scenes/main.ron")).expect("read");
     assert_eq!(x(&load_transforms(&text), main), 3.0);
+
+    // The save sets back nothing of what the copy did since, and the edits still undo.
+    look_now(&mut cx, &mut stack);
+    for number in (DELAY + 1)..=(2 * DELAY + 1) {
+        assert!(stack.tick(&mut cx, Tick { number }), "{number}");
+    }
+    let applied = [
+        &cx.scene.scenes.files,
+        &cx.dev.edited.as_ref().expect("a copy plays").scenes,
+    ];
+    assert!(applied.iter().all(|files| *files[0].text == *text));
+    assert_eq!((x(cx.world(), main), x(held(&cx), main)), (4.0, 3.0));
+    assert_eq!(authors(&cx), ["gg"], "no edit of the file's");
+    assert!(!open_scene::unsaved(&mut cx, 0));
 }
 
 /// In a scene the copy changed to, an edit of a cell's entity isn't kept, and the refusal says why.
@@ -2226,8 +2240,8 @@ fn a_save_is_refused_what_would_lose_an_edit_and_saves_as_another_file() {
 /// A lockstep host's save is sent: it writes only the open scene's file, keeping the text last
 /// applied.
 ///
-/// So the watch's next look applies the save like any other, as both peers do at a tick. Another
-/// path is refused, because no peer watches it.
+/// So the watch's next look has the text kept as last applied, as both peers do at a tick, and
+/// changes no world. Another path is refused, because no peer watches it.
 #[test]
 fn a_sent_save_writes_the_file_alone_for_the_watch_to_apply() {
     let dir = Scratch::new("open-scene-save-sent");
@@ -2237,22 +2251,20 @@ fn a_sent_save_writes_the_file_alone_for_the_watch_to_apply() {
     look_now(&mut cx, &mut stack);
     let applied = cx.scene.scenes.files[0].text.clone();
     // As the peers' ticks might.
-    let ticks = Edit::Apply {
+    let ticks = |x| Edit::Apply {
         author: "ticks".to_owned(),
-        operations: vec![set_x(ids[0], 9.0)],
+        operations: vec![set_x(ids[0], x)],
     };
-    cx.apply_edit(ticks).expect("set");
+    cx.apply_edit(ticks(9.0)).expect("set");
     open_scene::save(&mut cx, None, true).expect("saved");
     let main = dir.0.join("scenes").join("main.ron");
     let text = crate::ecs::read_scene(&main).expect("read");
     assert_ne!(text.as_str(), &*applied);
     assert_eq!(cx.scene.scenes.files[0].text, applied, "kept nothing");
+    cx.apply_edit(ticks(10.0)).expect("set");
     look_now(&mut cx, &mut stack);
-    assert_eq!(
-        &*cx.scene.scenes.files[0].text, text,
-        "applied by the watch"
-    );
-    assert_eq!(x(cx.world(), ids[0]), 9.0);
+    assert_eq!(&*cx.scene.scenes.files[0].text, text, "kept by the watch");
+    assert_eq!(x(cx.world(), ids[0]), 10.0);
     let file = open_scene::resolve(&cx, Path::new("scenes/copy.ron"), false).expect("a path");
     let replace = false;
     let to = open_scene::SaveTo { file, replace };
@@ -3197,7 +3209,7 @@ fn a_scene_file_outside_the_asset_root_applies_its_saves() {
     file.insert(a, moved).expect("alive");
     let text = file.save_scene(&[a]).expect("saved");
     let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
-    super::apply_save(&mut cx, edit, &author, text).expect("applied");
+    super::apply_save(&mut cx, edit, &author, text, Holds::Neither).expect("applied");
     assert_eq!(*cx.world().get::<Transform>(roots[0]).expect("one"), moved);
 }
 
@@ -3282,6 +3294,7 @@ fn edited_is_set_by_authors_edits_alone_and_cleared_by_saves() {
         &mut |cx, edit| cx.apply_edit(edit),
         "scenes/other.ron",
         other,
+        Holds::Neither,
     );
     saved.expect("applied");
     assert!(cx.scene.scenes.open.edited, "kept by others' edits");
@@ -3315,6 +3328,7 @@ fn edited_is_set_by_authors_edits_alone_and_cleared_by_saves() {
         &mut |cx, edit| cx.apply_edit(edit),
         "scenes/main.ron",
         text,
+        Holds::Neither,
     );
     applied.expect("applied");
     assert!(!cx.scene.scenes.open.edited, "its file applied");

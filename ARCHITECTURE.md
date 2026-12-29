@@ -1661,10 +1661,12 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Only the host watches scene files and scripts, and the host picks each patch's tick.
   - So both peers refuse a joiner's edit of a script or a scene file's text, its scene file's save
     and its renewal (`net.bad_command`). A joiner's text never runs as its host's game code.
-  - So only the host saves a scene. It writes the file and keeps nothing. Its watch then sends the
-    save to both peers like any other save.
-  - Why the host keeps nothing: a kept save would part the host's last applied text from the
-    joiner's. The next save would then apply differently on each peer.
+  - So only the host saves a scene. It writes the file and keeps nothing yet. Its watch then sends
+    the text to both peers, and both keep it as last applied at the same tick.
+  - Why the host keeps nothing at once: its last applied text would part from the joiner's. The next
+    save would then apply differently on each peer.
+  - Neither peer applies the host's own save, because its worlds hold those edits already. Applied,
+    it would set back what the ticks did since.
   - Only development builds take edits and saves from a peer. A build without `dev` drops a peer
     that sends one, because both peers would apply a forged edit alike, unseen by the hashes.
 - **A joiner starts from the host's world**, sent as a snapshot file compressed by zstd. So a

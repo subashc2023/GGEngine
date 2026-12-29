@@ -38,7 +38,9 @@
 //! c 1238 0 Variant("Move", [...])                    a command for tick 1238, of layer 0
 //! e 1238 Variant("Apply", [...])                     an edit before tick 1238, or a script's
 //!                                                      reload, `Variant("Script", [...])`
-//! s 1238 List([String("scenes/arena.ron"), ...])     a scene file's save before tick 1238
+//! s 1238 List([String("scenes/arena.ron"), ...])     a scene file's save before tick 1238: its
+//!                                                      text, and whether the host's own save
+//!                                                      wrote it
 //! p 3 1238                                           the host's third patch, before tick 1238
 //! t 1238                                             the inputs for tick 1238 are whole
 //! h 1234 58183b6352a09a44 fb695ce29daa8479           the world's hash after tick 1234
@@ -349,10 +351,15 @@ pub(crate) type Ticket = u64;
 /// What applies before a tick besides the layers' commands.
 ///
 /// It is an edit, or in a development build a scene file's save (author and text). Each peer turns
-/// a save into the operations that take its world from the file's text as last applied.
+/// a save into the operations that take its world from the file's text as last applied. A save the
+/// host itself `wrote`, from its scene as edited, only becomes that text.
 pub(crate) enum Outside {
     Edit(Edit),
-    Scene { author: String, text: String },
+    Scene {
+        author: String,
+        text: String,
+        wrote: bool,
+    },
 }
 
 /// One peer's inputs for a tick, each value as [`text::write`] writes it.

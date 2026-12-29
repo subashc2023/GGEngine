@@ -1445,10 +1445,16 @@ impl Lockstep {
         self.offered.push((None, Outside::Edit(edit)));
     }
 
-    /// Offers `author`'s scene file save, its text now `text`, unanswered.
+    /// Offers `author`'s scene file save, its text now `text`, unanswered. `wrote` says that this
+    /// host's own save wrote it ([`Outside::Scene`]).
     #[cfg(feature = "dev")]
-    pub(crate) fn offer_save(&mut self, author: String, text: String) {
-        self.offered.push((None, Outside::Scene { author, text }));
+    pub(crate) fn offer_save(&mut self, author: String, text: String, wrote: bool) {
+        let save = Outside::Scene {
+            author,
+            text,
+            wrote,
+        };
+        self.offered.push((None, save));
     }
 
     /// What the edit offered with `ticket` did and the tick it applied before, once it has.
@@ -1766,9 +1772,14 @@ impl Lockstep {
                 Outside::Scene {
                     author,
                     text: scene,
+                    wrote,
                 } => {
-                    let strings = Value::List(vec![Value::String(author), Value::String(scene)]);
-                    text::write(&mut value, &strings, world);
+                    let save = vec![
+                        Value::String(author),
+                        Value::String(scene),
+                        Value::Bool(wrote),
+                    ];
+                    text::write(&mut value, &Value::List(save), world);
                     inputs.scenes.push((ticket, value));
                 }
             }
@@ -1919,19 +1930,22 @@ impl Lockstep {
                 }
                 let read = Text::parse(&scene, 1).map(|text| text.value(cx.world()));
                 let saved = match &read {
-                    Ok(Value::List(strings)) => match &strings[..] {
-                        [Value::String(author), Value::String(text)] => {
-                            Some((author.clone(), text.clone()))
-                        }
+                    Ok(Value::List(save)) => match &save[..] {
+                        [
+                            Value::String(author),
+                            Value::String(text),
+                            Value::Bool(wrote),
+                        ] => Some(Outside::Scene {
+                            author: author.clone(),
+                            text: text.clone(),
+                            wrote: *wrote,
+                        }),
                         _ => None,
                     },
                     _ => None,
                 };
                 match saved {
-                    Some((author, text)) => {
-                        let save = Outside::Scene { author, text };
-                        merged.inputs.push((ticket, save));
-                    }
+                    Some(save) => merged.inputs.push((ticket, save)),
                     None => {
                         if let Some(unlogged) = self.bad_commands.log(self.clock.now()) {
                             let preview = super::wire_preview(&scene);

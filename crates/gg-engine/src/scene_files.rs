@@ -179,6 +179,8 @@ pub(crate) struct ScenesDev {
     pub(crate) reloaded: Vec<(String, SceneRead)>,
     /// Cells folder listing reread off the main thread by `gg-watch`, waiting for `sync_watch`.
     pub(crate) reloaded_cells: Option<(String, Arc<crate::cells::CellIndex>)>,
+    /// The texts that a lockstep host's save wrote, by author, until the watch reads them.
+    sent: Vec<(String, Arc<str>)>,
     /// How many times the edited world or its open scene may have changed, as
     /// [`SceneFiles::changed`] counts.
     pub(crate) changes: u64,
@@ -802,7 +804,10 @@ mod watch {
             }
         }
         if changed {
-            stack.offer_save(cx, author, text.to_string());
+            let sent = &mut cx.scene.scenes.dev.sent;
+            let at = sent.iter().position(|(by, _)| *by == author);
+            let wrote = at.is_some_and(|at| *sent.swap_remove(at).1 == *text);
+            stack.offer_save(cx, author, text.to_string(), wrote);
         } else if recovered {
             // The same applied text came back after a failed read. No edit is due.
             cx.note_scene_reload(&author, None);
@@ -836,8 +841,35 @@ mod watch {
         }
     }
 
+    /// Which of a run's worlds hold a scene file's save already, as the host's own save of its
+    /// scene as edited wrote it.
+    ///
+    /// Such a world only keeps the save's text as last applied. Applied, the save would set back
+    /// what the ticks did to its entities since the edits in it, and block those edits' undo.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Holds {
+        Neither,
+        /// The world that plays. A joiner's own scene as edited, held aside as it plays its host's
+        /// world, takes no edits of the session's.
+        Playing,
+        /// That one, and the world as edited while a copy plays.
+        Both,
+    }
+
+    impl Holds {
+        /// Those of a run that `hosts`, or that joins, for a save the host `wrote` itself or that
+        /// someone else did.
+        pub(crate) fn here(wrote: bool, hosts: bool) -> Self {
+            match (wrote, hosts) {
+                (false, _) => Self::Neither,
+                (true, false) => Self::Playing,
+                (true, true) => Self::Both,
+            }
+        }
+    }
+
     /// Applies the save of the scene file with `author`, its text now `text`, through `edit`, as
-    /// [`reloaded_scene`] says.
+    /// [`reloaded_scene`] says. The worlds that `holds` names hold the save already.
     ///
     /// It also keeps the text through an edit, [`Edit::Scene`], so a replay and each lockstep peer
     /// keep it at the same tick. A file in the world keeps the text once applied. A kept-only file
@@ -855,6 +887,7 @@ mod watch {
         edit: &mut dyn FnMut(&mut Context, Edit) -> Result<Done>,
         author: &str,
         text: String,
+        holds: Holds,
     ) -> Result<Done> {
         let pass = cx.dev.edited.is_some().then(|| text.clone());
         let kept = (cx.dev.kept.iter()).position(|kept| kept.name() == author);
@@ -869,15 +902,16 @@ mod watch {
             )]
             let _ = cx.load_scene_assets(&text);
         }
-        let applied = apply_file(cx, edit, author, text);
+        let applied = apply_file(cx, edit, author, text, holds != Holds::Neither);
         let took = (shown || cell).then_some(applied.is_ok());
-        let held = pass.map(|text| pass_save(cx, author, text, took));
+        let both = holds == Holds::Both;
+        let held = pass.map(|text| pass_save(cx, author, text, took, both));
         let held = match kept {
             Some((at, text)) => Some(keep_save(cx, at, text, shown.then_some(applied.is_ok()))),
             None => held,
         };
         let authored = held.as_ref().map_or(applied.is_ok(), Result::is_ok);
-        if applied.is_ok() || authored {
+        if (applied.is_ok() || authored) && !both {
             cx.dev.advance_edit(authored);
         }
         // A file may be only the copy's, or only the world's that keeps edits.
@@ -893,6 +927,7 @@ mod watch {
         edit: &mut dyn FnMut(&mut Context, Edit) -> Result<Done>,
         author: &str,
         text: String,
+        holds: bool,
     ) -> Result<Done> {
         // `edited` keeps its value, except it clears for the open scene's own file, because that
         // file's save leaves the scene as saved.
@@ -903,10 +938,14 @@ mod watch {
             text: text.clone(),
         };
         let cached = (cx.scene.scenes.cached.iter()).find(|file| file.author == author);
-        let cell = cached.filter(|_| cx.world().filed_cell_in(author).is_some());
+        let cell = cached.filter(|_| !holds && cx.world().filed_cell_in(author).is_some());
         let mut cell = cell.cloned();
         let cached = cached.is_some();
         let applied = match files.iter_mut().find(|file| file.author == author) {
+            Some(file) if holds => {
+                keep(cx, file, text);
+                Ok(())
+            }
             Some(file) => apply(cx, edit, file, text, false),
             None if let Some(file) = &mut cell => apply(cx, edit, file, text, true),
             None if cached => Ok(()),
@@ -931,15 +970,21 @@ mod watch {
     /// While a copy plays, applies the save of `author`'s scene file, now `text`, to the world as
     /// edited too ([`Context::in_edited`]).
     ///
-    /// It applies the save like [`apply_save`] does. The file is then read there as in the copy:
-    /// `stop` keeps it, and a scene save writes it. A file the copy's layers loaded since `play`
-    /// isn't that world's.
+    /// It applies the save like [`apply_save`] does, or keeps its text where that world `holds` it
+    /// already ([`Holds`]). The file is then read there as in the copy: `stop` keeps it, and a
+    /// scene save writes it. A file the copy's layers loaded since `play` isn't that world's.
     ///
     /// `took` is whether the copy took the save, and `None` where the copy shows nothing of the
     /// file, such as a cell gone out of it. The copy then logged nothing, so what that world makes
     /// of the save is logged. Otherwise only its refusal of a save the copy took is, as
     /// `play.not_kept`.
-    fn pass_save(cx: &mut Context, author: &str, text: String, took: Option<bool>) -> Result<Done> {
+    fn pass_save(
+        cx: &mut Context,
+        author: &str,
+        text: String,
+        took: Option<bool>,
+        holds: bool,
+    ) -> Result<Done> {
         let log = match took {
             Some(_) => tracing::Dispatch::none(),
             None => tracing::dispatcher::get_default(tracing::Dispatch::clone),
@@ -947,7 +992,9 @@ mod watch {
         let held = cx
             .in_edited(|cx| {
                 let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
-                tracing::dispatcher::with_default(&log, || apply_file(cx, edit, author, text))
+                tracing::dispatcher::with_default(&log, || {
+                    apply_file(cx, edit, author, text, holds)
+                })
             })
             .expect("a copy plays");
         if let Err(error) = &held
@@ -967,7 +1014,7 @@ mod watch {
         let author = cx.dev.kept[at].name().to_owned();
         let apply = |cx: &mut Context| {
             let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
-            apply_file(cx, edit, &author, text)
+            apply_file(cx, edit, &author, text, false)
         };
         let Some(took) = shown else {
             return cx.in_kept(at, apply);
@@ -1033,21 +1080,10 @@ mod watch {
                 readable.ok().map(Arc::from)
             }
         };
-        // Entities the save takes out of the text, owned from now on so an undo restores them.
-        // They are each entity in the old text and not the new, though the edit deletes only the
-        // top-most. They include those already gone (a client's undo of its delete restores
-        // one). A child the game made under one, which no text holds, is never owned.
-        let mut deleted = Vec::new();
-        if cx.project.start.is_some()
-            && cx.scene.scenes.open.author.as_deref() == Some(file.author.as_str())
-            && let Some(old) = &old
-            && let Ok(now) = World::scene_ids(&text)
-        {
-            let now: HashSet<EntityId> = now.into_iter().collect();
-            // A text as last applied loaded then, so it reads as a scene's RON.
-            let held = World::scene_ids(old).unwrap_or_default().into_iter();
-            deleted.extend(held.filter(|id| !now.contains(id)));
-        }
+        let deleted = match &old {
+            Some(_) => taken_out(cx, file, &text),
+            None => Vec::new(),
+        };
         // A cell's roots stream in the world, because its load gave them `Streamed`.
         let (old, new) = match cell {
             true => {
@@ -1141,6 +1177,40 @@ mod watch {
         applied
     }
 
+    /// Keeps `text`, which the world holds already ([`Holds`]), as `file`'s last applied.
+    fn keep(cx: &mut Context, file: &mut SceneFile, text: String) {
+        // The next save is compared with it, as it loads on every peer.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a text that doesn't load warns as the next save applies"
+        )]
+        let _ = cx.load_scene_assets(&text);
+        let deleted = taken_out(cx, file, &text);
+        file.set_applied(text.into());
+        super::own(cx, &deleted);
+    }
+
+    /// The entities that the save `text` takes out of the open scene's `file`, which the scene owns
+    /// from then on so an undo restores them. None for another file.
+    ///
+    /// They are each entity in the old text and not the new, though an edit deletes only the
+    /// top-most. They include those already gone (a client's undo of its delete restores one). A
+    /// child the game made under one, which no text holds, is never owned.
+    fn taken_out(cx: &Context, file: &SceneFile, text: &str) -> Vec<EntityId> {
+        if cx.project.start.is_none()
+            || cx.scene.scenes.open.author.as_deref() != Some(file.author.as_str())
+        {
+            return Vec::new();
+        }
+        let Ok(now) = World::scene_ids(text) else {
+            return Vec::new();
+        };
+        let now: HashSet<EntityId> = now.into_iter().collect();
+        // A text as last applied loaded then, so it reads as a scene's RON.
+        let held = World::scene_ids(&file.text).unwrap_or_default().into_iter();
+        held.filter(|id| !now.contains(id)).collect()
+    }
+
     /// How many entities left out a `scene.applied` names. It counts the rest.
     const NAMED: usize = 5;
 
@@ -1171,7 +1241,7 @@ mod watch {
 #[cfg(all(test, feature = "dev"))]
 pub(crate) use watch::look_now;
 #[cfg(feature = "dev")]
-pub(crate) use watch::{apply_save, sync_watch};
+pub(crate) use watch::{Holds, apply_save, sync_watch};
 
 #[cfg(feature = "dev")]
 mod open_scene {
@@ -1728,12 +1798,12 @@ mod open_scene {
     ///
     /// A failed publication restores the files together ([`crate::ecs::write_scenes`]).
     ///
-    /// A lockstep host's save is `sent`. It writes only the files, keeping nothing. So its next
-    /// look sends each file to both peers, like any save of the file, and both apply it at the
-    /// same tick ([`apply_save`](super::apply_save)). If the host kept the save, its texts last
-    /// applied would part from its joiner's, and the next save of the file would apply
-    /// differently on each. Such a save goes only to the open scene's own file, because another
-    /// file isn't watched. It is refused with `scene.watched` otherwise.
+    /// A lockstep host's save is `sent`. It writes only the files, keeping nothing yet. So its next
+    /// look sends each file to both peers, and both keep its text as last applied at the same tick
+    /// ([`Holds`]). If the host kept the save now, its texts last applied would part from its
+    /// joiner's, and the next save of the file would apply differently on each. Such a save goes
+    /// only to the open scene's own file, because another file isn't watched. It is refused with
+    /// `scene.watched` otherwise.
     fn save_open(cx: &mut Context, to: Option<SaveTo>, sent: bool) -> Result<()> {
         let _zone = gg_core::zone!();
         let cached = cached_as_edited(cx);
@@ -1809,8 +1879,15 @@ mod open_scene {
                 path = %path.display(),
                 entities = owned.len(),
                 cells = cells.len(),
-                "Saved the open scene to its file, which goes to both peers as a save of it does"
+                "Saved the open scene to its file, whose text goes to both peers"
             );
+            let written = std::iter::once((author, Arc::from(text)))
+                .chain(cells.into_iter().map(|(_, file)| (file.author, file.text)));
+            let sent = &mut cx.scene.scenes.dev.sent;
+            for (author, text) in written {
+                sent.retain(|(by, _)| *by != author);
+                sent.push((author, text));
+            }
             return Ok(());
         }
         let made = unwritten(claimed(files, open), &text, |id| {

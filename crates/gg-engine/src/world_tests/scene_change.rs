@@ -610,7 +610,8 @@ fn edits_from_before_a_change_refuse_to_undo_and_a_save_reaches_the_next_change(
     // The menu's file is saved while it's not in the world, so the save keeps only its text.
     let saved = scene(&[MOSS, MOSS, STONE]);
     let apply = &mut |cx: &mut Context, edit| stack.edit(cx, edit);
-    let done = crate::scene_files::apply_save(&mut cx, apply, "scenes/menu.ron", saved);
+    let holds = crate::scene_files::Holds::Neither;
+    let done = crate::scene_files::apply_save(&mut cx, apply, "scenes/menu.ron", saved, holds);
     done.expect("kept");
     assert_eq!(ids(cx.world()), scene_ids(1), "the placed scene's still");
     tick(&mut stack, &mut cx, 2, Some("scenes/menu.ron"));
