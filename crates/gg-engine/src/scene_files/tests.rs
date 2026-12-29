@@ -3969,6 +3969,7 @@ fn a_file_that_takes_entities_of_an_instance_as_its_own_applies() {
     // Its root sorts after its parts, by depth.
     let deep = under("0000000000000005") + &link("b.prefab");
     let kid = own(id(0x12), &under(&b3.to_string()));
+    let inner = crate::ecs::linked(b2, id(0xb3)).expect("an ID");
     let follows = format!("CameraFollow: (target: Some(\"{b2}\")), ");
     let follows = own(id(0x13), &follows);
     let cases = [
@@ -3993,6 +3994,16 @@ fn a_file_that_takes_entities_of_an_instance_as_its_own_applies() {
         (
             scene(own(id(0x10), "") + &own(b2, &(under(root) + &link("a.prefab")))),
             scene(own(id(0x10), &link("b.prefab"))),
+        ),
+        // The same, but for what the file holds itself of that prefab's.
+        (
+            scene(own(id(0x10), "") + &own(b2, &(under(root) + &link("a.prefab")))),
+            scene(own(id(0x10), &link("b.prefab")) + &own(inner, &under(&b2.to_string()))),
+        ),
+        // Linked, and made with it, where the scene held an entity it gives.
+        (
+            scene(own(b2, "") + &own(b3, &under(&b2.to_string())) + &kid),
+            lamp_scene("a.prefab", &kid),
         ),
         // Linked, with a camera that follows an entity the prefab now gives.
         (

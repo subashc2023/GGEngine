@@ -136,11 +136,12 @@ impl World {
     /// - a removed link unlinks the instance, and so does dropping one with an entity of its that
     ///   the file holds itself. The rest then sets or deletes its entities as the file holds them.
     /// - a given or changed link first deletes the world's own entities holding the IDs the
-    ///   prefab gives, as an unlink leaves them. Entities no link gives move out from under those
-    ///   and from under the old link's, then back under the new link's. The rest then treats the
-    ///   instance's root and link-given entities as without `old`, because the world holds them
-    ///   as the link gave them. An entity of the old link's that the file now holds itself is
-    ///   created again.
+    ///   prefab gives, as an unlink leaves them. One with a link of its own is unlinked before, if
+    ///   that link gives an entity the file holds itself. Entities no link gives move out from
+    ///   under those and from under the old link's, then back under the new link's. The rest then
+    ///   treats the instance's root and link-given entities as without `old`, because the world
+    ///   holds them as the link gave them. An entity of the old link's that the file now holds
+    ///   itself is created again.
     ///
     /// Without `old`, the world's entities stand for what the file held, as when a scene opens.
     /// Then each field of `new`'s entities that the world holds otherwise is set, and nothing is
@@ -254,6 +255,21 @@ impl World {
                 }
             }
         }
+        // Unlinks of the world's own entities that a link giving `to_give` deletes, where the file
+        // holds something itself that their own links give. It would go with them.
+        let keeping = |to_give: &[EntityId], expanding: &mut Expanding| -> Result<Vec<Operation>> {
+            let mut first = Vec::new();
+            for id in to_give.iter().skip(1).filter(|id| !given_now.contains(id)) {
+                let Some(entity) = self.entity(*id) else {
+                    continue;
+                };
+                let instance = self.instance(entity, expanding)?;
+                if instance.is_some_and(|instance| instance.ids[1..].iter().any(own)) {
+                    first.push(Operation::Unlink { entity: *id });
+                }
+            }
+            Ok(first)
+        };
         for &id in &order {
             if given_after.contains(&id) {
                 continue;
@@ -281,7 +297,6 @@ impl World {
                     unlinks.push(Operation::Unlink { entity: id });
                     continue;
                 };
-                let mut expanding = Expanding::default();
                 let giving = self.instance(entity, &mut expanding)?;
                 let giving = giving.map_or_else(Vec::new, |instance| instance.ids);
                 // A link that only the world has may give what the file holds itself, by both its
@@ -293,6 +308,11 @@ impl World {
                 }
                 let to_give = after.instance(after.entity(id).expect("alive"), &mut expanding)?;
                 let to_give = to_give.expect("linked").ids;
+                let first = keeping(&to_give, &mut expanding)?;
+                if !first.is_empty() {
+                    unlinks.extend(first);
+                    continue;
+                }
                 let (out, held, again) = self.cleared_for(&giving, &to_give, &given_now, &after);
                 creates.extend(out);
                 creates.extend(held);
@@ -322,6 +342,19 @@ impl World {
             {
                 continue;
             }
+            // The world may hold what its prefab gives, as an unlink left it, though not its root.
+            let mut again = Vec::new();
+            if let Some(instance) = after.instance(b, &mut expanding)? {
+                let first = keeping(&instance.ids, &mut expanding)?;
+                if !first.is_empty() {
+                    unlinks.extend(first);
+                    continue;
+                }
+                let (out, held, back) = self.cleared_for(&[], &instance.ids, &given_now, &after);
+                creates.extend(out);
+                creates.extend(held);
+                again = back;
+            }
             made.push(id);
             // Created with its link, so the entities its prefab gives come with it.
             let components = linked.map(|value| (reflect::Ident::from(LINK), value));
@@ -330,6 +363,7 @@ impl World {
                 parent,
                 components: components.into_iter().collect(),
             });
+            creates.extend(again);
             // What the change moved out from under one made again goes back.
             if remade.contains(&id) {
                 let under = after.children(b).expect("alive");
