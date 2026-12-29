@@ -19,13 +19,14 @@ use super::Keeper;
 use super::Stack;
 #[cfg(doc)]
 use crate::TileMap;
-use crate::World;
 use crate::codes;
 use crate::ecs::{Log, Operation};
 #[cfg(doc)]
+use crate::edits::Authors;
+#[cfg(doc)]
 use crate::edits::rows::redrawn;
 use crate::edits::rows::{redraw, same_field, sets_rows};
-use crate::edits::{Authors, Done, Edit};
+use crate::edits::{Done, Edit};
 use crate::reflect::Value;
 use crate::scene_files;
 
@@ -47,17 +48,9 @@ pub(crate) struct Through {
     held: usize,
     /// Whether the edit changes only the copy.
     play: bool,
-    /// For an amend, the tile map's rows each of its operations sets, if it does.
-    rows: Vec<Option<Rows>>,
-}
-
-/// A tile map's rows, all or one, before an amend of the copy sets them.
-struct Rows {
-    /// As the copy held them.
-    had: Value,
-    /// As the author gave them in the gesture's last amend, which this one may join
-    /// ([`Authors::drawn`]).
-    set: Option<Value>,
+    /// For an amend, the tile map's rows that each of its operations changes, if it sets a map's:
+    /// as its gesture last gave them ([`Authors::drawn`]), or else as the copy held them.
+    rows: Vec<Option<Value>>,
 }
 
 /// What became of an edit of a playing copy past the copy.
@@ -74,7 +67,7 @@ impl Through {
     ///
     /// Returns `None` while no copy plays, and for an edit no author makes. `play` marks an edit of
     /// only the copy. If an amend or append switches between the copy alone and both worlds, this
-    /// seals the prior gesture or converts the append into a standalone apply so it doesn't merge
+    /// splits the gesture or converts the append into a standalone apply so it doesn't merge
     /// into an entry belonging to only one side.
     pub(crate) fn before(cx: &mut Context, edit: &mut Edit, play: bool) -> Option<Self> {
         cx.dev.edited.as_ref()?;
@@ -104,7 +97,7 @@ impl Through {
         if done > 0 && top_played != play {
             match edit {
                 Edit::Amend { author, .. } => {
-                    cx.scene.authors.seal(author);
+                    cx.scene.authors.split(author);
                     cx.seal_kept(author);
                 }
                 Edit::Append { author, operations } => {
@@ -119,8 +112,12 @@ impl Through {
         let author = edit.author();
         let log = log_of(cx, author);
         let rows = match &*edit {
-            Edit::Amend { operations, .. } if !play => (operations.iter())
-                .map(|operation| Rows::before(cx.world(), &cx.scene.authors, author, operation))
+            Edit::Amend {
+                gesture,
+                operations,
+                ..
+            } if !play => (operations.iter())
+                .map(|operation| rows_before(cx, author, *gesture, operation))
                 .collect(),
             _ => Vec::new(),
         };
@@ -288,10 +285,8 @@ impl Through {
                 gesture,
                 mut operations,
             } if took => {
-                let joined = now == self.done;
                 for (operation, rows) in operations.iter_mut().zip(self.rows) {
-                    if let Some(Rows { had, set }) = rows {
-                        let from = set.filter(|_| joined).unwrap_or(had);
+                    if let Some(from) = rows {
                         redraw(operation, &from, cx.kept_world(keeper));
                     }
                 }
@@ -381,33 +376,27 @@ impl Through {
     }
 }
 
-impl Rows {
-    /// The rows that `operation` of `author`'s sets in `world`, a copy with the logs of `authors`,
-    /// or `None` if it sets none.
-    fn before(
-        world: &World,
-        authors: &Authors,
-        author: &str,
-        operation: &Operation,
-    ) -> Option<Self> {
-        let Operation::Set {
-            entity,
-            component,
-            path,
-            ..
-        } = operation
-        else {
-            return None;
-        };
-        if !sets_rows(world, operation) {
-            return None;
-        }
-        let had = world.get_field(world.entity(*entity)?, component, path);
-        Some(Self {
-            had: had.ok()?,
-            set: authors.drawn(author, operation).cloned(),
-        })
+/// The rows that `operation`, in `author`'s gesture `gesture`, changes in the copy in `cx`'s place
+/// ([`Through::rows`]), or `None` if it sets no map's.
+fn rows_before(cx: &Context, author: &str, gesture: u64, operation: &Operation) -> Option<Value> {
+    let world = cx.world();
+    let Operation::Set {
+        entity,
+        component,
+        path,
+        ..
+    } = operation
+    else {
+        return None;
+    };
+    if !sets_rows(world, operation) {
+        return None;
     }
+    let drawn = cx.scene.authors.drawn(world, author, gesture, operation);
+    drawn.cloned().or_else(|| {
+        let had = world.get_field(world.entity(*entity)?, component, path);
+        had.ok()
+    })
 }
 
 /// `author`'s log of the world in `cx`'s place.
@@ -463,7 +452,7 @@ fn last(cx: &Context, author: &str) -> Vec<Operation> {
 mod tests {
     use super::super::{Offered, Stack};
     use super::*;
-    use crate::{EntityId, TileMap, Transform};
+    use crate::{EntityId, TileMap, Transform, World};
 
     fn offer_now(stack: &mut Stack, cx: &mut Context, edit: Edit, play: bool) -> Result<Done> {
         match stack.offer(cx, edit, play) {
@@ -590,6 +579,8 @@ mod tests {
         };
         let entity = cx.world_mut().spawn(map);
         let id = cx.world().id(entity).expect("alive");
+        let other = cx.world_mut().spawn(TileMap::default());
+        let other = cx.world().id(other).expect("alive");
         stack.attach(&mut cx).expect("attached");
         stack.play(&mut cx, 0);
         let dig = |cx: &mut Context, column, row| {
@@ -662,8 +653,40 @@ mod tests {
         }
         // A row taken out, with a crater above it.
         paint(&mut stack, &mut cx, "tiles", rows(&["z  o", "", "  o"]));
+
+        // Another author's edit of the map as the stroke goes on stays too, in both.
+        let set = |entity, path: &str, value| Operation::Set {
+            entity,
+            component: "TileMap".into(),
+            path: path.to_owned(),
+            value,
+        };
+        let row = set(id, "tiles[1]", Value::String("x".to_owned()));
+        offer_now(&mut stack, &mut cx, apply("agent", row), false).expect("applied");
+        paint(&mut stack, &mut cx, "tiles", rows(&["zo o", "", "  o"]));
+        assert_eq!(tiles(cx.world()), ["zo o", "x", "  o"]);
+        assert_eq!(held(&cx), ["zo#o", "x", "  o"]);
+
+        // A gesture draws on each map's rows as it last gave them, whichever maps its other edits
+        // set, and whether they changed only the copy.
+        let mut stroke = |cx: &mut Context, play, sets: &[(EntityId, &[&str])]| {
+            let edit = Edit::Amend {
+                author: "a".into(),
+                gesture: 2,
+                operations: (sets.iter())
+                    .map(|(map, tiles)| set(*map, "tiles", rows(tiles)))
+                    .collect(),
+            };
+            offer_now(&mut stack, cx, edit, play).expect("painted");
+        };
+        stroke(&mut cx, false, &[(id, &["####"]), (other, &["####"])]);
+        dig(&mut cx, 3, 0);
+        stroke(&mut cx, false, &[(other, &["o###"])]);
+        stroke(&mut cx, true, &[(other, &["oo##"])]);
+        stroke(&mut cx, false, &[(id, &["o###"])]);
+        assert_eq!(tiles(cx.world()), ["o## "]);
         stack.stop(&mut cx);
-        assert_eq!(tiles(cx.world()), ["z##o", "", "  o"]);
+        assert_eq!(tiles(cx.world()), ["o###"]);
     }
 
     fn check_dropped(cx: &Context, remaining: usize) {

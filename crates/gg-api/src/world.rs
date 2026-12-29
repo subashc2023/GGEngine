@@ -809,9 +809,10 @@ pub enum Operation {
 /// - While a copy plays, a gesture's set of a tile map's rows changes the world as edited only in
 ///   the tiles it changes, because the game may have changed others.
 ///   - A set of all the rows (`tiles`) is compared with the gesture's last set of them, so a stroke
-///     draws on the rows as it found them. A set of one row is compared with the row as it is.
-///   - The game's own world, copy or not, takes each set of all the rows after the gesture's first
-///     so too. What the game changed as the gesture went on stays, such as craters.
+///     draws on the rows as it found them. A set of one row is compared with the row as it is, and
+///     the next set of all that map's rows with the rows as they are.
+///   - The game's own world, copy or not, takes each set of all the rows that follows another so
+///     too. What the game or another client changed as the gesture went on stays, such as craters.
 ///   - A set that moves tiles, by fewer rows or by one row of another length, passes all it holds
 ///     from its first change to its last.
 ///   - A tile set, then set back as the game has it, counts as changed.

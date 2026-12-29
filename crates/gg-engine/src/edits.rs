@@ -36,7 +36,8 @@ pub(crate) enum Edit {
     /// and entities it sets. So the gesture undoes whole.
     ///
     /// A set of all a tile map's rows after the gesture's first changes only the tiles in which it
-    /// differs from the gesture's last. What the game did to others since, such as craters, stays.
+    /// differs from the gesture's last. What the game or another author did to others since, such
+    /// as craters, stays.
     Amend {
         author: String,
         gesture: u64,
@@ -110,8 +111,10 @@ struct Author {
     name: String,
     log: Log,
     gesture: Option<u64>,
-    /// The gesture's last sets of all a tile map's rows, as given. The world may hold other tiles,
-    /// because the game changes them meanwhile.
+    /// The gesture's last set of all the rows of each tile map it draws on, as given. The world may
+    /// hold other tiles, because the game and other authors change them meanwhile.
+    ///
+    /// The world depends on it, so peers and replays hold the same.
     drawn: Vec<Operation>,
 }
 
@@ -123,12 +126,25 @@ impl Author {
         self.drawn.clear();
     }
 
-    /// The rows its gesture's last amend gave, if `operation` sets the same map's.
+    /// The rows its gesture last gave the map whose rows `operation` sets, if both set them all.
     fn drawn(&self, operation: &Operation) -> Option<&Value> {
         self.drawn.iter().find_map(|set| match set {
             Operation::Set { value, .. } if rows::same_field(set, operation) => Some(value),
             _ => None,
         })
+    }
+
+    /// Keeps `sets`, of all or one of a tile map's rows, which its gesture just made.
+    ///
+    /// A set of one row is typed over the map's row as it is, so the next set of all the rows is
+    /// compared with them as they are too.
+    fn drew(&mut self, sets: Vec<Operation>) {
+        for set in sets {
+            self.drawn.retain(|kept| kept.entity() != set.entity());
+            if rows::all(&set) {
+                self.drawn.push(set);
+            }
+        }
     }
 }
 
@@ -170,8 +186,8 @@ impl Authors {
                     author.seal();
                     author.gesture = Some(gesture);
                 }
-                let drawn: Vec<Operation> = (operations.iter())
-                    .filter(|operation| rows::sets_all(world, operation))
+                let sets: Vec<Operation> = (operations.iter())
+                    .filter(|operation| rows::sets_rows(world, operation))
                     .cloned()
                     .collect();
                 for operation in &mut operations {
@@ -180,7 +196,7 @@ impl Authors {
                     }
                 }
                 author.log.amend_all(world, operations)?;
-                author.drawn = drawn;
+                author.drew(sets);
                 Ok(Done::Applied(Vec::new()))
             }
             // Nothing to log, nor any author to list.
@@ -231,12 +247,30 @@ impl Authors {
         }
     }
 
-    /// The rows `author` gave in its gesture's last amend, if `operation` sets the same map's
-    /// ([`rows`]).
+    /// Has `author`'s next edit in its gesture start an entry of its own.
+    ///
+    /// Unlike [`seal`](Self::seal), it leaves what that edit does to the world, because a lockstep
+    /// host's joiner doesn't split the gesture.
     #[cfg(feature = "dev")]
-    pub(crate) fn drawn(&self, author: &str, operation: &Operation) -> Option<&Value> {
-        let author = self.logs.iter().find(|logged| logged.name == author)?;
-        author.drawn(operation)
+    pub(crate) fn split(&mut self, author: &str) {
+        if let Some(author) = self.logs.iter_mut().find(|a| a.name == author) {
+            author.log.seal();
+        }
+    }
+
+    /// The rows that `author` last gave in `gesture`, going on in `world`, for the tile map whose
+    /// rows `operation` sets, if both set them all ([`rows`]).
+    #[cfg(feature = "dev")]
+    pub(crate) fn drawn(
+        &self,
+        world: &World,
+        author: &str,
+        gesture: u64,
+        operation: &Operation,
+    ) -> Option<&Value> {
+        let mut logs = self.logs.iter();
+        let author = logs.find(|a| a.name == author && a.gesture == Some(gesture))?;
+        (author.drawn(operation)).filter(|_| self.world == Some(world.serial()))
     }
 
     #[cfg(feature = "dev")]

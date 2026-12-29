@@ -20,11 +20,10 @@ pub(crate) fn sets_rows(world: &World, operation: &Operation) -> bool {
         && world.component_named(component) == map
 }
 
-/// Whether `operation` sets all of a tile map's rows, as a stroke of the editor's Paint does. A row
-/// typed in the Inspector is set alone, over the map's row as it is at each key.
-pub(super) fn sets_all(world: &World, operation: &Operation) -> bool {
+/// Whether `operation`, which [`sets_rows`], sets them all, as a stroke of the editor's Paint does.
+/// A row typed in the Inspector is set alone.
+pub(super) fn all(operation: &Operation) -> bool {
     matches!(operation, Operation::Set { path, .. } if path == "tiles")
-        && sets_rows(world, operation)
 }
 
 /// Whether `a` and `b` set one field of one entity.
