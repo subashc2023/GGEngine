@@ -165,7 +165,12 @@ impl Light {
     fn resolved(&self) -> (RenderLightKind, Vec3, Option<f32>, Option<f32>, f32) {
         // KHR_lights_punctual keeps a spot's angles to 0 <= inner < outer <= a quarter turn. The
         // renderer also keeps them apart once inner reaches outer.
-        let outer = self.outer_cone.clamp(0.0, FRAC_PI_2);
+        // A NaN is no angle.
+        let angle = |angle: f32, most: f32| match angle.is_nan() {
+            true => 0.0,
+            false => angle.clamp(0.0, most),
+        };
+        let outer = angle(self.outer_cone, FRAC_PI_2);
         let size = match self.kind {
             LightKind::Directional => (self.angle * 0.5).min(FRAC_PI_2),
             LightKind::Point | LightKind::Spot => self.radius,
@@ -180,7 +185,7 @@ impl Light {
             LightKind::Directional => RenderLightKind::Directional,
             LightKind::Point => RenderLightKind::Point,
             LightKind::Spot => RenderLightKind::Spot {
-                inner: self.inner_cone.clamp(0.0, outer),
+                inner: angle(self.inner_cone, outer),
                 outer,
             },
         };
@@ -1899,6 +1904,19 @@ mod tests {
             panic!("a spot: {light:?}");
         };
         assert_eq!((inner, outer), (FRAC_PI_2, FRAC_PI_2));
+        // Code may leave an angle that isn't a number, which opens no cone.
+        let nan = f32::NAN;
+        for (inner_cone, outer_cone, cone) in [(0.5, nan, (0.0, 0.0)), (nan, 0.5, (0.0, 0.5))] {
+            let spot = Light {
+                inner_cone,
+                outer_cone,
+                ..spot
+            };
+            let RenderLightKind::Spot { inner, outer } = spot.lit(Vec3::ZERO, Vec3::X).kind else {
+                panic!("a spot: {spot:?}");
+            };
+            assert_eq!((inner, outer), cone);
+        }
     }
 
     /// A light that casts shadows hands the renderer its shadow distance; one that doesn't, none.

@@ -16,6 +16,8 @@ use super::scene::{Expanding, Template};
 use super::table::{AnyColumn, ComponentId};
 use super::{Entity, EntityId, MAX_HIERARCHY_DEPTH, Parent, World};
 use crate::codes;
+#[cfg(feature = "dev")]
+use crate::reflect;
 use crate::reflect::{Shape, Type, Value};
 use crate::{ModelRoot, Prefab, PrefabRoot, Transform};
 
@@ -898,7 +900,7 @@ impl World {
         let old_handles = old.handles(self);
         let new_handles = new.handles(self);
         let parent_type = self.component::<Parent>().expect("registered");
-        let mut planned: Vec<(Entity, Vec<(ComponentId, RefitAction)>)> = Vec::new();
+        let mut planned: Vec<(usize, Vec<(ComponentId, RefitAction)>)> = Vec::new();
         for (part, &id) in new.ids.iter().enumerate() {
             let (Some(&was), Some(entity), false) =
                 (old_parts.get(&id), self.entity(id), fresh[part])
@@ -923,7 +925,7 @@ impl World {
                 }
             }
             if !actions.is_empty() {
-                planned.push((entity, actions));
+                planned.push((part, actions));
             }
         }
         let went: Vec<EntityId> = (old.ids[1..].iter().copied())
@@ -935,13 +937,14 @@ impl World {
                 self.despawn(entity).expect("alive");
             }
         }
-        for (entity, actions) in planned {
-            if !self.contains(entity) {
+        for (part, actions) in planned {
+            let Some(entity) = self.entity(new.ids[part]) else {
                 continue;
-            }
+            };
             let model = self.get::<ModelRoot>(entity).copied();
             for (component, action) in actions {
-                if self.apply_refit_component(entity, component, action) {
+                let given = || new.column_with(&new_handles, part, component);
+                if self.apply_refit_component(entity, component, action, given) {
                     exclusive.push((component, entity));
                 }
             }
@@ -1061,12 +1064,17 @@ impl World {
 
     /// Applies `action` from [`plan_refit_component`](Self::plan_refit_component) to live `entity`
     /// and returns whether it set or added an exclusive field that is now `true`.
+    ///
+    /// `given` makes the component as the prefab gives it now. A field that gains what's opaque
+    /// comes from that, because no value makes it. A field refused all the same stays, with a
+    /// warning.
     #[cfg(feature = "dev")]
     fn apply_refit_component(
         &mut self,
         entity: Entity,
         component: ComponentId,
         action: RefitAction,
+        given: impl Fn() -> Option<Box<dyn AnyColumn>>,
     ) -> bool {
         let name = self.components.name(component).to_owned();
         let exclusive = self.components.exclusive(component);
@@ -1079,8 +1087,28 @@ impl World {
                     }
                     // Writes a nested instance's link too. The outer instance's refit spawns and
                     // despawns its entities itself.
-                    let set = self.write_field(entity, &name, &path, &value, true);
-                    set.expect("a prefab's value, which loaded, sets");
+                    let mut set = self
+                        .write_field(entity, &name, &path, &value, true)
+                        .map(drop);
+                    if set
+                        .as_ref()
+                        .is_err_and(|error| error.code() == codes::REFLECT_OPAQUE)
+                        && let Some(mut given) = given()
+                    {
+                        let types = self.components.types();
+                        let to = reflect::resolve(types, &self.components.ty(component), &path);
+                        set = to.and_then(|to| {
+                            self.swap_field(entity, component, &to.steps, &mut *given)
+                        });
+                    }
+                    if let Err(error) = set {
+                        gg_core::log_warn!(
+                            error,
+                            entity = %self.id(entity).expect("alive"),
+                            "{error:#}; the prefab's file now gives it another value, and it keeps \
+                             its own"
+                        );
+                    }
                 }
                 wrote_exclusive
                     && exclusive.is_some_and(|field| {
@@ -1448,6 +1476,69 @@ mod tests {
         let fresh_child = world.children(inst).expect("alive").next().expect("child");
         assert!(world.get::<Solo>(fresh_child).expect("solo").primary);
         assert!(!world.get::<Solo>(outsider).expect("solo").primary);
+    }
+
+    /// Holds state reflection doesn't read or make, which a load takes from the type's base.
+    #[cfg(feature = "dev")]
+    #[derive(Clone, Debug, PartialEq, crate::Reflect)]
+    struct Held {
+        at: u32,
+        state: crate::ecs::ops::tests::Sealed,
+    }
+
+    #[cfg(feature = "dev")]
+    #[derive(Clone, Debug, PartialEq, crate::Reflect)]
+    struct Holder {
+        held: Option<Held>,
+        tag: u32,
+    }
+
+    #[cfg(feature = "dev")]
+    impl Component for Holder {
+        fn base() -> Option<Self> {
+            Some(holder(Some((0, 2)), 0))
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    impl Writable for Holder {}
+
+    /// A holder of `held`, its number and state.
+    #[cfg(feature = "dev")]
+    fn holder(held: Option<(u32, u32)>, tag: u32) -> Holder {
+        let held = held.map(|(at, state)| Held {
+            at,
+            state: crate::ecs::ops::tests::Sealed(state),
+        });
+        Holder { held, tag }
+    }
+
+    /// Refitting an option to what holds opaque state gives it the state the prefab's load took
+    /// from the type's base, because no value makes it. What code gave an instance stays.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_refit_gives_opaque_state_as_the_prefab_loaded_it() {
+        let mut world = World::seeded(41);
+        world.register::<Holder>().expect("registered");
+        let text = |given: &str| -> Arc<str> {
+            format!("(entities: {{\"0000000000000001\": (Holder: ({given}))}})\n").into()
+        };
+        let path = || "prefabs/holder.scene".into();
+        let without = text("held: None, tag: 1");
+        let prefab = (world.assets_mut()).add_prefab(path(), path(), Some(without));
+        let [fits, own] = [(); 2].map(|()| {
+            let spawned = prefab.spawn(&mut world, Transform::IDENTITY);
+            spawned.expect("spawned")
+        });
+        *world.get_mut::<Holder>(own).expect("given") = holder(Some((7, 9)), 1);
+        let with = text("held: Some((at: 4)), tag: 3");
+        let refits = world.refits(prefab, &with).expect("loads");
+        world.assets_mut().set_prefab_text(prefab, with);
+        world.refit_prefab(refits);
+        let given = holder(Some((4, 2)), 3);
+        assert_eq!(world.get::<Holder>(fits), Some(&given));
+        let kept = holder(Some((7, 9)), 3);
+        assert_eq!(world.get::<Holder>(own), Some(&kept));
     }
 
     #[cfg(feature = "dev")]

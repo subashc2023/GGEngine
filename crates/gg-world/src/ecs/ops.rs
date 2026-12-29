@@ -1058,44 +1058,7 @@ impl World {
         let to = reflect::resolve(types, &self.components.ty(id), path)?;
         reflect::check(types, &to.ty, &to.meta, value)?;
         let kept = self.copy_of(handle, component).expect("its field was read");
-        let mut set_back = before.cloned();
-        let at = self.location(handle).expect("alive");
-        let tick = self.change_tick.now();
-        let table = &mut self.tables[at.table as usize];
-        let column = table.position(id).expect("its field was read");
-        let row = at.row as usize;
-        let column = table.row_mut(column, row, tick);
-        if to.steps.is_empty() {
-            column.swap_row(row, &mut *set_back);
-        } else if let Some(root) = column.row_mut(row) {
-            let field = reflect::reach_mut(root, &to.steps)?;
-            let held_root = set_back.row_mut(0).expect("a Rust component");
-            let held = reflect::reach_mut(held_root, &to.steps).expect("where its value was read");
-            let swapped = field.swap_reflected(held);
-            assert!(
-                swapped,
-                "a field and the same field of a copy are of one type"
-            );
-            if let Err(err) = root.validate() {
-                let field = reflect::reach_mut(root, &to.steps).expect("field existed");
-                let held = reflect::reach_mut(held_root, &to.steps).expect("held existed");
-                assert!(field.swap_reflected(held), "restoring swapped field");
-                return Err(err);
-            }
-        } else if let Some((&Step::Part(first), rest)) = to.steps.split_first() {
-            let field = column.part_mut(row, first).expect("its field was read");
-            let field = reflect::reach_mut(field, rest)?;
-            let held = set_back.part_mut(0, first).expect("a field of its type");
-            let held = reflect::reach_mut(held, rest).expect("where its value was read");
-            let swapped = field.swap_reflected(held);
-            assert!(
-                swapped,
-                "a field and the same field of a copy are of one type"
-            );
-        } else {
-            unreachable!("only Rust components have non-Part leading steps");
-        }
-        self.note_component_write(id);
+        self.swap_field(handle, id, &to.steps, &mut *before.cloned())?;
         if fit_models && Some(id) == self.component::<ModelRoot>() && now != *value {
             self.despawn_nodes(handle);
             self.fit_nodes(handle, None);
@@ -1111,6 +1074,58 @@ impl World {
             kept: Some(kept),
             before,
         })
+    }
+
+    /// Swaps the field at `steps` of live `entity`'s component `id` with the same field of `held`, a
+    /// one-row column of its type. What's opaque goes along, which no set makes.
+    ///
+    /// Fails, changing nothing, where the component refuses the field or hasn't one there now.
+    /// `held` has it.
+    pub(super) fn swap_field(
+        &mut self,
+        entity: Entity,
+        id: ComponentId,
+        steps: &[Step],
+        held: &mut dyn AnyColumn,
+    ) -> Result<()> {
+        let at = self.location(entity).expect("alive");
+        let tick = self.change_tick.now();
+        let table = &mut self.tables[at.table as usize];
+        let column = table.position(id).expect("its field was read");
+        let row = at.row as usize;
+        let column = table.row_mut(column, row, tick);
+        if steps.is_empty() {
+            column.swap_row(row, held);
+        } else if let Some(root) = column.row_mut(row) {
+            let field = reflect::reach_mut(root, steps)?;
+            let held_root = held.row_mut(0).expect("a Rust component");
+            let held = reflect::reach_mut(held_root, steps).expect("where its value was read");
+            let swapped = field.swap_reflected(held);
+            assert!(
+                swapped,
+                "a field and the same field of a copy are of one type"
+            );
+            if let Err(err) = root.validate() {
+                let field = reflect::reach_mut(root, steps).expect("field existed");
+                let held = reflect::reach_mut(held_root, steps).expect("held existed");
+                assert!(field.swap_reflected(held), "restoring swapped field");
+                return Err(err);
+            }
+        } else if let Some((&Step::Part(first), rest)) = steps.split_first() {
+            let field = column.part_mut(row, first).expect("its field was read");
+            let field = reflect::reach_mut(field, rest)?;
+            let held = held.part_mut(0, first).expect("a field of its type");
+            let held = reflect::reach_mut(held, rest).expect("where its value was read");
+            let swapped = field.swap_reflected(held);
+            assert!(
+                swapped,
+                "a field and the same field of a copy are of one type"
+            );
+        } else {
+            unreachable!("only Rust components have non-Part leading steps");
+        }
+        self.note_component_write(id);
+        Ok(())
     }
 
     /// [`release`](crate::WorldInternal::release)s an inverse of world `world` holding `undo`.
