@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use gg_api::ListedAsset;
 use gg_api::asset::{AssetKind, Meta};
 use gg_engine::egui::{
-    self, Atom, Button, Color32, Id, Painter, Rect, ScrollArea, Sense, Shape, Stroke, TextEdit,
-    TextStyle, TextWrapMode, Vec2, WidgetText, pos2, vec2,
+    self, Align, Atom, Button, Color32, CornerRadius, Id, Label, Layout, Painter, Rect, ScrollArea,
+    Sense, Shape, Stroke, TextEdit, TextStyle, TextWrapMode, Vec2, WidgetText, pos2, vec2,
 };
 use tracing::warn;
 
@@ -31,6 +31,8 @@ const CELL: f32 = 88.0;
 const ICON: f32 = 48.0;
 /// The space around an entry's icon and its name, inside its cell, in points.
 const PAD: f32 = 4.0;
+/// The search field's widest and narrowest, in points.
+const SEARCH: [f32; 2] = [240.0, 96.0];
 /// The side of Back's icon, in points, the same as the toolbar's icons.
 const BACK: f32 = 16.0;
 /// How long a listing lasts before the folder is listed again.
@@ -369,16 +371,23 @@ impl Assets {
             if back.on_hover_text("Back to the folder above").clicked() {
                 chosen = above.map(|above| Chosen::Folder(above.to_path_buf()));
             }
-            ui.label(self.place(searching));
-            let tip = "Records from the microphone into this folder";
-            if ui.button("Record").on_hover_text(tip).clicked() {
-                chosen = Some(Chosen::Record(self.folder.clone()));
-            }
+            // Search and Record keep to the right end, and a long place is cut short before them.
+            let place = self.place(searching);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let tip = "Records from the microphone into this folder";
+                if ui.button("Record").on_hover_text(tip).clicked() {
+                    chosen = Some(Chosen::Record(self.folder.clone()));
+                }
+                let [widest, narrowest] = SEARCH;
+                let field = TextEdit::singleline(&mut self.search)
+                    .hint_text("Search assets")
+                    .desired_width((ui.available_width() / 2.0).clamp(narrowest, widest));
+                ui.add(field);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(Label::new(place).truncate());
+                });
+            });
         });
-        let field = TextEdit::singleline(&mut self.search)
-            .hint_text("Search assets")
-            .desired_width(f32::INFINITY);
-        ui.add(field);
         ui.separator();
         if let Some(Listed { entries, .. }) = &self.listed {
             match entries {
@@ -808,6 +817,10 @@ fn draw(ui: &mut egui::Ui, entry: &Entry, thumbnails: &mut Thumbnails) -> (Rect,
                 let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
                 painter.image(texture.id(), fitted, uv, Color32::WHITE);
             }
+            // A folder's shape is solid, so in its name's color it would outshine the names.
+            None if entry.kind == Kind::Folder && entry.problem.is_none() => {
+                paint(painter, icon, entry.kind, visuals.weak_text_color());
+            }
             None => paint(painter, icon, entry.kind, color),
         }
         let at = pos2(rect.center().x - galley.size().x / 2.0, icon.max.y + PAD);
@@ -825,10 +838,12 @@ fn paint(painter: &Painter, rect: Rect, kind: Kind, color: Color32) {
     let at = |x: f32, y: f32| rect.min + vec2(x, y) * scale;
     match kind {
         Kind::Folder => {
-            let tab = vec![at(1.5, 2.5), at(6.0, 2.5), at(7.5, 4.0), at(1.5, 4.0)];
-            painter.add(Shape::convex_polygon(tab, color, Stroke::NONE));
-            let body = Rect::from_min_max(at(1.5, 4.0), at(14.5, 13.0));
-            painter.rect_filled(body, 0.75 * scale, color);
+            // The tab runs into the body, whose corner under it is square.
+            let round = CornerRadius::from(scale);
+            let tab = Rect::from_min_max(at(1.5, 2.75), at(7.0, 6.0));
+            painter.rect_filled(tab, round, color);
+            let body = Rect::from_min_max(at(1.5, 4.25), at(14.5, 13.25));
+            painter.rect_filled(body, CornerRadius { nw: 0, ..round }, color);
         }
         Kind::Asset(_) | Kind::File => {
             let line = Stroke::new(0.75 * scale, color);

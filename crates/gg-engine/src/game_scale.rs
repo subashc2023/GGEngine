@@ -53,7 +53,9 @@ pub(crate) fn settings(ui: &mut egui::Ui, cx: &mut Context) {
     ui.horizontal(|ui| {
         ui.label(LABEL).on_hover_text(TIP);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let dropdown = ComboBox::from_id_salt(LABEL).selected_text(text(shown));
+            let dropdown = ComboBox::from_id_salt(LABEL)
+                .width(crate::chrome::DROPDOWN)
+                .selected_text(text(shown));
             dropdown.show_ui(ui, |ui| {
                 for scale in OFFERED {
                     ui.selectable_value(&mut picked, scale, text(scale));

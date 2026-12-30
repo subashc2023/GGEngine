@@ -37,7 +37,9 @@ const MIN_FLOATING: Vec2 = vec2(120.0, 80.0);
 /// How far a dragged tab goes past its tab bar before leaving its group, in points.
 const DETACH: f32 = 8.0;
 /// Where a group's first tab starts, from its tab bar's left, in points.
-const INSET: f32 = 4.0;
+const INSET: f32 = 8.0;
+/// The gap between tabs, in points.
+const TABS_APART: f32 = 4.0;
 /// The side of a drop target, in points.
 const TARGET: f32 = 32.0;
 /// The side of a floating group's resize grip, in points.
@@ -1133,6 +1135,14 @@ impl Dock {
                 .max_rect(bar.with_min_x(bar.min.x + INSET))
                 .layout(egui::Layout::left_to_right(Align::Center)),
         );
+        // The showing tab is lit in gray. Each group has one, so in the accent they'd outshine
+        // what's picked in the panels.
+        tab_bar.spacing_mut().item_spacing.x = TABS_APART;
+        let visuals = tab_bar.visuals_mut();
+        let (text, lit) = (visuals.text_color(), visuals.strong_text_color());
+        visuals.selection.bg_fill = visuals.widgets.inactive.weak_bg_fill;
+        visuals.selection.stroke.color = lit;
+        visuals.widgets.inactive.fg_stroke.color = text;
         for panel in tabs.panels.iter().filter(|p| shown.contains(*p)) {
             let tab = Button::selectable(showing == Some(panel.as_str()), panel.as_str())
                 .sense(Sense::click_and_drag());

@@ -341,9 +341,9 @@ impl<T, F> ViewTools<T, F> {
         if self.toolbar.tool == Tool::Paint && !self.toolbar.world_camera() {
             let target = self.target(picked);
             let paint = &mut self.paint;
-            let at = egui::Vec2::new(-8.0, -8.0);
-            ui.over_view("palette", Align2::RIGHT_BOTTOM, at, |ui| {
-                overlay::panel(ui.visuals()).show(ui, |ui| paint.palette(ui, target.as_ref()));
+            ui.over_view("palette", Align2::RIGHT_BOTTOM, egui::Vec2::ZERO, |ui| {
+                let panel = overlay::panel(ui.visuals()).inner_margin(8);
+                panel.show(ui, |ui| paint.palette(ui, target.as_ref()));
             });
         }
         let Self {

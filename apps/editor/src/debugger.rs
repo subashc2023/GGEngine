@@ -299,7 +299,7 @@ impl Debugger {
                         ui.selectable_value(&mut picked, Some(script.clone()), script);
                     }
                 });
-            let reload = ui.small_button("Reload");
+            let reload = ui.button("Reload");
             reload
                 .on_hover_text("Read the script again, as saved since")
                 .clicked()

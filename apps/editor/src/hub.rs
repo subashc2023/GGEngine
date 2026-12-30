@@ -24,9 +24,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gg_api::{Failure, Project};
 use gg_engine::egui::{
-    self, Align, Button, Color32, CornerRadius, CursorIcon, FontFamily, Key, Label, Layout, Rect,
-    RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, TextStyle, TextWrapMode, UiBuilder,
-    WidgetText, pos2, vec2,
+    self, Align, Align2, Button, Color32, CornerRadius, CursorIcon, FontFamily, Key, Label, Layout,
+    Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, TextStyle, TextWrapMode,
+    UiBuilder, WidgetText, pos2, vec2,
 };
 use gg_engine::{BOLD, Context};
 use serde_json::{Value, json};
@@ -49,6 +49,19 @@ const MARGIN: f32 = 32.0;
 const CARD: f32 = 64.0;
 const INSET: f32 = 12.0;
 const AVATAR: f32 = 40.0;
+/// The width of a card's right side: when its project was opened, and where it starts.
+const ASIDE: f32 = 200.0;
+/// The height of the header's buttons and of the form's fields and buttons, and the padding at
+/// their text's sides, in points. They're the screen's main controls, so they're larger than a
+/// panel's.
+const BUTTON: f32 = 32.0;
+const FIELD: f32 = 28.0;
+const PADDING: f32 = 14.0;
+/// The form's margin and the gap between its rows, in points.
+const FORM: f32 = 16.0;
+const FORM_APART: f32 = 12.0;
+/// The width of the form's labels, so its fields line up.
+const LABELS: f32 = 64.0;
 /// The avatars' colors. A project's color is chosen by its name.
 const AVATARS: [Color32; 8] = [
     Color32::from_rgb(0x4c, 0x8d, 0xf6),
@@ -609,16 +622,17 @@ impl Hub {
                 ui.weak("Pick a project to edit, or make one");
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().button_padding.x = PADDING;
                 let new = Button::new(RichText::new("New Project").color(Color32::WHITE))
                     .fill(accent)
-                    .min_size(vec2(0.0, 32.0));
+                    .min_size(vec2(0.0, BUTTON));
                 let new = ui.add_enabled(self.making.is_none(), new);
                 let tip = "Make a game with `gg new`: in the workspace's games folder, or a game \
                            of its own in a folder you choose";
                 if new.on_hover_text(tip).clicked() {
                     self.making = Some(Making::new(self.workspace.as_deref()));
                 }
-                let open = ui.add(Button::new("Open...").min_size(vec2(0.0, 32.0)));
+                let open = ui.add(Button::new("Open...").min_size(vec2(0.0, BUTTON)));
                 if open
                     .on_hover_text("Open a project by its manifest, project.ron")
                     .clicked()
@@ -634,9 +648,11 @@ impl Hub {
     ///
     /// The form has:
     ///
-    /// - The name, why it can't be a game's, Create and Cancel.
+    /// - The name.
     /// - The folder and Choose.
     /// - For a game of its own, the engine.
+    /// - Where the game is made, or why it can't be.
+    /// - Create and Cancel, at the right end.
     /// - While `gg new` runs, a spinner.
     ///
     /// Returns Folder for Choose's click.
@@ -648,7 +664,7 @@ impl Hub {
                 ui.horizontal(|ui| {
                     ui.colored_label(error, why.as_str());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        dismissed = ui.small_button("Dismiss").clicked();
+                        dismissed = ui.button("Dismiss").clicked();
                     });
                 });
             });
@@ -662,6 +678,8 @@ impl Hub {
         let mut chosen = None;
         card_frame(ui).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = FORM_APART;
+            ui.spacing_mut().interact_size.y = FIELD;
             ui.label(
                 RichText::new("New Project")
                     .size(16.0)
@@ -677,46 +695,37 @@ impl Hub {
             }
             let fine = new_project(&making.name);
             let ready = fine.is_ok() && making.ready();
-            ui.horizontal(|ui| {
-                let field = TextEdit::singleline(&mut making.name)
-                    .hint_text("Name, such as my_game")
-                    .desired_width(240.0);
+            let mut entered = false;
+            form_row(ui, "Name", |ui| {
+                let field = field(&mut making.name).hint_text("Such as my_game");
                 let typed = ui.add(field);
-                let entered = typed.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                let create = ui.add_enabled(ready, Button::new("Create"));
-                if (create.clicked() || entered)
-                    && ready
-                    && let Some(command) = making.command()
-                {
-                    making.failed = None;
-                    making.run = Some(make(command));
-                }
-                cancelled = ui.button("Cancel").clicked();
+                entered = typed.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             });
-            ui.horizontal(|ui| {
-                ui.label("In");
-                let choose = ui.button("Choose...");
-                let tip = "Choose the folder to make the game in, with the OS's dialog";
-                if choose.on_hover_text(tip).clicked() {
-                    let start = making.place.as_ref().map(|place| place.folder.clone());
-                    chosen = Some(Chosen::Folder(start));
-                }
-                // Cut short, with the whole folder showing under the pointer, instead of widening
-                // the hub's column.
-                match &making.place {
-                    Some(place) => {
-                        ui.add(Label::new(place.folder.display().to_string()).truncate())
+            form_row(ui, "Folder", |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let choose = ui.button("Choose...");
+                    let tip = "Choose the folder to make the game in, with the OS's dialog";
+                    if choose.on_hover_text(tip).clicked() {
+                        let start = making.place.as_ref().map(|place| place.folder.clone());
+                        chosen = Some(Chosen::Folder(start));
                     }
-                    None => ui.weak("no folder chosen"),
-                };
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        // Cut short, with the whole folder showing under the pointer, instead of
+                        // widening the hub's column.
+                        match &making.place {
+                            Some(place) => {
+                                ui.add(Label::new(place.folder.display().to_string()).truncate())
+                            }
+                            None => ui.weak("No folder chosen"),
+                        };
+                    });
+                });
             });
             let outside = (making.place.as_ref()).is_some_and(|place| place.workspace.is_none());
             if outside {
-                ui.horizontal(|ui| {
-                    ui.label("Engine");
-                    let field = TextEdit::singleline(&mut making.engine)
-                        .hint_text("An engine checkout's folder, or <git URL>#<revision>")
-                        .desired_width(f32::INFINITY);
+                form_row(ui, "Engine", |ui| {
+                    let field = field(&mut making.engine)
+                        .hint_text("An engine checkout's folder, or <git URL>#<revision>");
                     let tip = "The engine the game builds against, as `gg new --engine` takes it";
                     ui.add(field).on_hover_text(tip);
                 });
@@ -742,6 +751,24 @@ impl Hub {
                     ui.weak(format!("Made in {} by `gg new`", place.dir().display()));
                 }
             }
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), FIELD),
+                Layout::right_to_left(Align::Center),
+                |ui| {
+                    ui.spacing_mut().button_padding.x = PADDING;
+                    let accent = ui.visuals().selection.bg_fill;
+                    let create = Button::new(RichText::new("Create").color(Color32::WHITE));
+                    let create = ui.add_enabled(ready, create.fill(accent));
+                    if (create.clicked() || entered)
+                        && ready
+                        && let Some(command) = making.command()
+                    {
+                        making.failed = None;
+                        making.run = Some(make(command));
+                    }
+                    cancelled = ui.button("Cancel").clicked();
+                },
+            );
         });
         if cancelled {
             self.making = None;
@@ -783,7 +810,7 @@ impl Hub {
             }
             any = true;
             ui.label(RichText::new(title).size(11.0).family(bold()).weak());
-            ui.add_space(4.0);
+            ui.add_space(2.0);
             for shown in shown {
                 let open = current == Some(shown.found.as_path());
                 let response = card(ui, shown, open, now);
@@ -804,9 +831,9 @@ impl Hub {
                         removed = Some(shown.dir.clone());
                     }
                 });
-                ui.add_space(6.0);
+                ui.add_space(4.0);
             }
-            ui.add_space(10.0);
+            ui.add_space(12.0);
         }
         if !any {
             let none = if search.is_empty() {
@@ -939,9 +966,8 @@ fn card(ui: &mut egui::Ui, shown: &Shown, open: bool, now: u64) -> egui::Respons
         .family(bold())
         .color(Color32::WHITE);
     paint_centered(ui, avatar, initial);
-    let right = 200.0;
     let text_left = avatar.max.x + INSET;
-    let text_width = (rect.max.x - INSET - right - text_left).max(0.0);
+    let text_width = (rect.max.x - 2.0 * INSET - ASIDE - text_left).max(0.0);
     let name = RichText::new(shown.name.as_str()).size(15.0).family(bold());
     let name_at = pos2(text_left, rect.min.y + 13.0);
     paint_left(ui, name_at, name, text_width, visuals.strong_text_color());
@@ -958,25 +984,21 @@ fn card(ui: &mut egui::Ui, shown: &Shown, open: bool, now: u64) -> egui::Respons
         color,
     );
     let weak = visuals.weak_text_color();
-    if let Some(at) = shown.opened {
-        let ago = RichText::new(ago(at, now)).size(12.0);
-        paint_right(
-            ui,
-            pos2(rect.max.x - INSET, rect.min.y + 15.0),
-            ago,
-            right,
-            weak,
-        );
-    }
-    if let Ok(project) = &shown.project {
-        let start = RichText::new(format!("Starts in {}", project.start)).size(12.0);
-        paint_right(
-            ui,
-            pos2(rect.max.x - INSET, rect.min.y + 36.0),
-            start,
-            right,
-            weak,
-        );
+    let ago = shown.opened.map(|at| ago(at, now));
+    let start = (shown.project.as_ref().ok()).map(|project| format!("Starts in {}", project.start));
+    let aside = |text: String, y: f32| {
+        let text = galley(ui, RichText::new(text).size(12.0), ASIDE);
+        let at = pos2(rect.max.x - INSET - text.size().x, y - text.size().y / 2.0);
+        ui.painter().galley(at, text, weak);
+    };
+    match (ago, start) {
+        // In line with the name and the folder.
+        (Some(ago), Some(start)) => {
+            aside(ago, rect.min.y + 22.0);
+            aside(start, rect.min.y + 43.5);
+        }
+        (Some(text), None) | (None, Some(text)) => aside(text, rect.center().y),
+        (None, None) => {}
     }
     if open {
         let tip = "The project open: a click goes back to it";
@@ -988,13 +1010,6 @@ fn card(ui: &mut egui::Ui, shown: &Shown, open: bool, now: u64) -> egui::Respons
 /// Paints `text` in `ui` from `at`, its top left, cut short with an ellipsis past `width`.
 fn paint_left(ui: &egui::Ui, at: egui::Pos2, text: RichText, width: f32, color: Color32) {
     let galley = galley(ui, text, width);
-    ui.painter().galley(at, galley, color);
-}
-
-/// Paints `text` in `ui` back from `at`, its top right, cut short with an ellipsis past `width`.
-fn paint_right(ui: &egui::Ui, at: egui::Pos2, text: RichText, width: f32, color: Color32) {
-    let galley = galley(ui, text, width);
-    let at = pos2(at.x - galley.size().x, at.y);
     ui.painter().galley(at, galley, color);
 }
 
@@ -1011,6 +1026,25 @@ fn galley(ui: &egui::Ui, text: RichText, width: f32) -> std::sync::Arc<egui::Gal
     text.into_galley(ui, Some(TextWrapMode::Truncate), width, TextStyle::Body)
 }
 
+/// Draws a row of the form: `label`, then `add_contents` in line with the other rows' fields.
+fn form_row(ui: &mut egui::Ui, label: &str, add_contents: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(LABELS, FIELD), Sense::hover());
+        let text = galley(ui, RichText::new(label), LABELS);
+        let at = pos2(rect.min.x, rect.center().y - text.size().y / 2.0);
+        ui.painter().galley(at, text, ui.visuals().text_color());
+        add_contents(ui);
+    });
+}
+
+/// The form's field for `text`, as wide as its row and as tall as its buttons.
+fn field(text: &mut String) -> TextEdit<'_> {
+    TextEdit::singleline(text)
+        .desired_width(f32::INFINITY)
+        .min_size(vec2(0.0, FIELD))
+        .align(Align2::LEFT_CENTER)
+}
+
 /// The frame of a card that holds a form or a message, in `ui`.
 fn card_frame(ui: &egui::Ui) -> egui::Frame {
     let visuals = ui.visuals();
@@ -1018,7 +1052,7 @@ fn card_frame(ui: &egui::Ui) -> egui::Frame {
         .fill(visuals.faint_bg_color)
         .stroke(visuals.widgets.noninteractive.bg_stroke)
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(INSET)
+        .inner_margin(FORM)
 }
 
 fn bold() -> FontFamily {
@@ -1392,7 +1426,7 @@ mod tests {
         making.name = "probe".to_owned();
         assert!(!making.ready() && making.command().is_none(), "no folder");
         let (_, shown) = frame(&ctx, &mut hub, None, Vec::new());
-        find(&shown, "no folder chosen");
+        find(&shown, "No folder chosen");
         let choose = click(&ctx, &mut hub, None, find(&shown, "Choose...").center());
         assert_eq!(choose, Some(Chosen::Folder(None)));
         hub.make_in(outside.clone());

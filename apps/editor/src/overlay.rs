@@ -30,6 +30,18 @@ use crate::shortcuts::{Does, SHORTCUTS};
 const FILE: &str = "toolbar.json";
 /// The side of a toolbar icon, in points.
 const ICON: f32 = 16.0;
+/// The side of the toolbar's buttons, in points, and the height of all it holds.
+const BUTTON: f32 = 24.0;
+/// The size of the toolbar's grip, and of the button beside it that folds the toolbar. As they're
+/// as wide, the folded toolbar's two marks are as far from its ends.
+const HANDLE: egui::Vec2 = vec2(16.0, BUTTON);
+/// The gap between the toolbar's controls, and between its rows, in points.
+const APART: egui::Vec2 = vec2(2.0, 4.0);
+/// The size of the run controls' buttons, in points: the title bar's own buttons'.
+const RUN: egui::Vec2 = vec2(28.0, 20.0);
+/// The gap between the run controls, and what's added to it before Render, in points.
+const RUN_APART: f32 = 4.0;
+const RENDER_APART: f32 = 12.0;
 /// How far the gizmo's balls are from its middle, in points.
 const REACH: f32 = 34.0;
 /// The radius of the gizmo's balls, in points.
@@ -164,6 +176,11 @@ pub struct Toolbar {
     /// aren't kept between runs, so no pass is left out unawares.
     pub skip: Vec<Pass>,
     pub placement: Placement,
+    /// How wide the toolbar may be, left of the gizmo, in points ([`place`](Self::place)).
+    room: f32,
+    /// How wide the toolbar last was, or would have been, in one row. Wider than `room`, it takes
+    /// two.
+    across: f32,
 }
 
 impl Default for Toolbar {
@@ -183,6 +200,8 @@ impl Default for Toolbar {
             ask_images: false,
             skip: Vec::new(),
             placement: Placement::default(),
+            room: f32::INFINITY,
+            across: 0.0,
         }
     }
 }
@@ -315,8 +334,9 @@ impl Toolbar {
     /// offset for [`DevUi::over_view`](gg_engine::DevUi::over_view), kept within the view as it is
     /// now. Unfolded, or in a smaller view, the toolbar shows further in than its grip left it. It
     /// goes back as it folds or the view grows. Call this before the toolbar shows, so it keeps up
-    /// with the pointer.
+    /// with the pointer, and takes a second row where one would run under the gizmo.
     pub fn place(&mut self, egui: &egui::Context, view: Rect) -> egui::Vec2 {
+        self.room = view.width() - 3.0 * INSET - GIZMO;
         let placement = &mut self.placement;
         let room = view.size() - egui::Vec2::splat(2.0 * INSET) - placement.size;
         let room = room.max(egui::Vec2::ZERO);
@@ -333,7 +353,8 @@ impl Toolbar {
         within(placement.offset)
     }
 
-    /// Draws the toolbar, each control with a tooltip:
+    /// Draws the toolbar in a row, or in two where the view is too narrow for one. Each control has
+    /// a tooltip:
     ///
     /// - Its grip ([`place`](Self::place)) and the button that folds and unfolds it.
     /// - The tools, Pixel last. Their tooltips name their keys.
@@ -349,14 +370,12 @@ impl Toolbar {
     /// off, because what they change doesn't show. The two lists are popups that take the view's
     /// keys while open.
     pub fn show(&mut self, ui: &mut egui::Ui, camera: &mut OrbitCamera) {
-        // The key that snaps a drag of the handles, which egui's shortcuts take as the command key.
-        let snaps = if cfg!(target_os = "macos") {
-            "Cmd"
-        } else {
-            "Ctrl"
-        };
+        let stacked = self.across > self.room;
         let shown = panel(ui.visuals()).show(ui, |ui| {
-            ui.horizontal(|ui| {
+            let spacing = ui.spacing_mut();
+            spacing.interact_size.y = BUTTON;
+            spacing.item_spacing = egui::Vec2::ZERO;
+            ui.horizontal_top(|ui| {
                 grip(ui);
                 // Beside the grip, so that it stays under the pointer as it folds and unfolds.
                 let placement = &mut self.placement;
@@ -365,225 +384,291 @@ impl Toolbar {
                 } else {
                     (Icon::Fold, "Fold the toolbar to its grip")
                 };
-                if icon_button(ui, icon, false).on_hover_text(tip).clicked() {
+                if sized_button(ui, icon, false, HANDLE)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
                     placement.folded = !placement.folded;
                     placement.changed = true;
                 }
                 if placement.folded {
                     return;
                 }
-                ui.separator();
-                for (tool, icon, tip) in [
+                let line = divider(ui);
+                let lead = ui.min_rect().width();
+                ui.spacing_mut().item_spacing = APART;
+                let (tools, rest) = if stacked {
+                    let rows = ui.vertical(|ui| {
+                        let tools = ui.horizontal(|ui| self.show_tools(ui)).response;
+                        (
+                            tools,
+                            ui.horizontal(|ui| self.show_view(ui, camera)).response,
+                        )
+                    });
+                    // Beside both rows.
+                    let rows_y = rows.response.rect.y_range();
+                    paint_divider(ui, line.with_max_y(rows_y.max));
+                    rows.inner
+                } else {
+                    paint_divider(ui, line);
+                    let tools = ui.horizontal(|ui| self.show_tools(ui)).response;
+                    let line = divider(ui);
+                    paint_divider(ui, line);
                     (
-                        Tool::Select,
-                        Icon::Select,
-                        "Select (Q): the left button picks what the view shows there".to_owned(),
-                    ),
-                    (
-                        Tool::Move,
-                        Icon::Move,
-                        format!(
-                            "Move (W): the handles move what's picked along its axes, across its \
-                             planes, or in the view's plane; {snaps} snaps to the grid's half units"
-                        ),
-                    ),
-                    (
-                        Tool::Rotate,
-                        Icon::Rotate,
-                        format!(
-                            "Rotate (E): the rings turn what's picked about its axes, and the \
-                             outer one about the view's; {snaps} snaps to 45°"
-                        ),
-                    ),
-                    (
-                        Tool::Scale,
-                        Icon::Scale,
-                        format!(
-                            "Scale (R): the handles scale what's picked along its axes, and the \
-                             middle one all three ways; {snaps} snaps to halves"
-                        ),
-                    ),
-                    (
-                        Tool::Pan,
-                        Icon::Pan,
-                        "Pan: the left button trucks and pedestals, as the middle button does"
-                            .to_owned(),
-                    ),
-                    (
-                        Tool::Orbit,
-                        Icon::Orbit,
-                        "Orbit: the left button turns the view about its pivot, as Alt and the \
-                         left button do"
-                            .to_owned(),
-                    ),
-                    (
-                        Tool::Paint,
-                        Icon::Paint,
-                        format!(
-                            "Paint (B): the left button draws, fills or erases the picked tile \
-                             map's tiles, as the palette chooses; {snaps}-click takes the tile \
-                             clicked. Off the map, it picks"
-                        ),
-                    ),
-                    (
-                        Tool::Pixel,
-                        Icon::Pixel,
-                        "Pixel: the left button reads what shading took and made at the pixel \
-                         clicked, as `gg pixel` does: its material's values, its normal, its light \
-                         and its depth, beside it; Escape closes them"
-                            .to_owned(),
-                    ),
-                ] {
-                    if icon_button(ui, icon, self.tool == tool)
-                        .on_hover_text(tip)
-                        .clicked()
-                    {
-                        self.tool = tool;
-                    }
-                }
-                let (label, tip) = match self.space {
-                    Space::Local => (
-                        "Local",
-                        "Local (X): Move's and Rotate's handles go along the picked entity's own \
-                         axes; click, or press X, for the world's",
-                    ),
-                    Space::World => (
-                        "World",
-                        "World (X): Move's and Rotate's handles go along the world's axes; click, \
-                         or press X, for the entity's own. Scale's always go along its own",
-                    ),
-                };
-                if ui.button(label).on_hover_text(tip).clicked() {
-                    self.space = self.space.flipped();
-                }
-                let (label, tip) = match self.pivot {
-                    Pivot::Individual => (
-                        "Individual",
-                        "Individual: Rotate and Scale turn and scale each picked entity about its \
-                         own origin; click for the group's",
-                    ),
-                    Pivot::Group => (
-                        "Group",
-                        "Group: Rotate and Scale turn and scale the picked entities as one, about \
-                         the active pick's origin, where the handles are; click for each one's own",
-                    ),
-                };
-                if ui.button(label).on_hover_text(tip).clicked() {
-                    self.pivot = self.pivot.flipped();
-                }
-                ui.separator();
-                ui.add_enabled_ui(!self.world_camera, |ui| {
-                    let (label, tip) = projection(camera);
-                    if ui.button(label).on_hover_text(tip).clicked() {
-                        camera.perspective = !camera.perspective;
-                    }
-                    ui.separator();
-                    if icon_button(ui, Icon::Grid, self.grid)
-                        .on_hover_text("Grid")
-                        .clicked()
-                    {
-                        self.grid = !self.grid;
-                    }
-                    let tip = "The grid's plane; a view along an axis without perspective shows \
-                               the plane facing it";
-                    for (plane, name) in [(Plane::XY, "XY"), (Plane::XZ, "XZ"), (Plane::YZ, "YZ")] {
-                        let button = Button::selectable(self.plane == plane, name);
-                        if ui.add(button).on_hover_text(tip).clicked() {
-                            self.plane = plane;
-                        }
-                    }
-                });
-                ui.separator();
-                if icon_button(ui, Icon::Camera, self.world_camera)
-                    .on_hover_text(
-                        "Game camera: while the game plays, the view sees through its camera, \
-                         which gets the view's input, as Play; the editor's camera is Simulate. \
-                         Stopped, the view shows what the game's camera sees, the input staying \
-                         the editor's; moving the editor's camera comes back to it",
+                        tools,
+                        ui.horizontal(|ui| self.show_view(ui, camera)).response,
                     )
-                    .clicked()
-                {
-                    self.set_world_camera(!self.world_camera);
-                }
-                if icon_button(ui, Icon::Colliders, self.colliders)
-                    .on_hover_text(
-                        "Colliders: outlines each collider where its entity draws, as physics \
-                         shapes it, whether the game plays or not",
-                    )
-                    .clicked()
-                {
-                    self.colliders = !self.colliders;
-                }
-                // An image shows by its label, or its name, whether the list has it or not. An
-                // image another client shows may not be listed. Render's paths aren't listed.
-                let selected = match (CHANNELS.iter()).find(|(_, shown)| *shown == self.view_mode) {
-                    Some((label, _)) => (*label).to_owned(),
-                    None => match &self.view_mode {
-                        Some(ViewMode::Image(name)) => image_label(name).to_owned(),
-                        Some(ViewMode::PathTraced) => "Path traced".to_owned(),
-                        _ => "Lit".to_owned(),
-                    },
                 };
-                // As tall as the window, past egui's default, so that the parts and the first
-                // images show without scrolling. egui opens an area no taller than its style's
-                // default area, 400 points, at any height the list asks. So the default area is as
-                // tall as the window while this list opens.
-                let ctx = ui.ctx().clone();
-                let tall = ctx.content_rect().height();
-                let default_area = ctx.global_style().spacing.default_area_size;
-                ctx.global_style_mut(|style| style.spacing.default_area_size.y = tall);
-                let list = egui::ComboBox::from_id_salt("toolbar view mode")
-                    .selected_text(selected)
-                    .height(tall)
-                    .show_ui(ui, |ui| {
-                        for (label, shown) in CHANNELS {
-                            ui.selectable_value(&mut self.view_mode, shown.clone(), *label);
-                        }
-                        ui.separator();
-                        if self.images.is_empty() {
-                            match &self.images_refused {
-                                Some(why) => ui.weak(format!("No images listed: {why}")),
-                                None => ui.weak("No images listed"),
-                            };
-                        }
-                        for FrameImage { name, kind, size } in &self.images {
-                            let image = Some(ViewMode::Image(name.clone()));
-                            let [width, height] = size;
-                            let tip = format!("{name}: {}, {width}×{height}", kind_label(*kind));
-                            (ui.selectable_value(&mut self.view_mode, image, image_label(name)))
-                                .on_hover_text(tip);
-                        }
-                    })
-                    .response;
-                ctx.global_style_mut(|style| style.spacing.default_area_size = default_area);
-                let list = list.on_hover_text(
-                    "What the view shows in place of its light, to see how it's made: a part of \
-                     its shading, or an image its frame makes, as the game lists them as the list \
-                     opens; agents can set it too",
-                );
-                // The images are asked for when the pointer comes over the list, so they're there
-                // when it opens, and the list sizes to them. They're asked for again as it opens.
-                let hovered = list.hovered();
-                let was_hovered = (ui.ctx()).data(|data| data.get_temp(list.id).unwrap_or(false));
-                ui.ctx().data_mut(|data| data.insert_temp(list.id, hovered));
-                self.ask_images |= (hovered && !was_hovered) || list.clicked();
-                let label = match self.skip.len() {
-                    0 => "Passes".to_owned(),
-                    off => format!("Passes: {off} off"),
-                };
-                let passes = ui
-                    .add(Button::selectable(!self.skip.is_empty(), label))
-                    .on_hover_text(
-                        "The passes the view draws, to narrow down which one makes what it shows: \
-                         untick one to leave it out, as the game would draw without it, the game \
-                         itself unchanged; agents can set them too",
-                    );
-                Popup::menu(&passes)
-                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| self.show_passes(ui));
+                let between = DIVIDER + 2.0 * APART.x;
+                self.across = lead
+                    + tools.rect.width()
+                    + between
+                    + rest.rect.width()
+                    + panel(ui.visuals()).total_margin().sum().x;
+                if stacked != (self.across > self.room) {
+                    ui.request_discard("the toolbar changed how many rows it takes");
+                }
             });
         });
         self.placement.size = shown.response.rect.size();
+    }
+
+    /// Draws the tools, then what Move's, Rotate's and Scale's handles go by.
+    fn show_tools(&mut self, ui: &mut egui::Ui) {
+        // The key that snaps a drag of the handles, which egui's shortcuts take as the command key.
+        let snaps = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        for (tool, icon, tip) in [
+            (
+                Tool::Select,
+                Icon::Select,
+                "Select (Q): the left button picks what the view shows there".to_owned(),
+            ),
+            (
+                Tool::Move,
+                Icon::Move,
+                format!(
+                    "Move (W): the handles move what's picked along its axes, across its \
+                     planes, or in the view's plane; {snaps} snaps to the grid's half units"
+                ),
+            ),
+            (
+                Tool::Rotate,
+                Icon::Rotate,
+                format!(
+                    "Rotate (E): the rings turn what's picked about its axes, and the \
+                     outer one about the view's; {snaps} snaps to 45°"
+                ),
+            ),
+            (
+                Tool::Scale,
+                Icon::Scale,
+                format!(
+                    "Scale (R): the handles scale what's picked along its axes, and the \
+                     middle one all three ways; {snaps} snaps to halves"
+                ),
+            ),
+            (
+                Tool::Pan,
+                Icon::Pan,
+                "Pan: the left button trucks and pedestals, as the middle button does".to_owned(),
+            ),
+            (
+                Tool::Orbit,
+                Icon::Orbit,
+                "Orbit: the left button turns the view about its pivot, as Alt and the \
+                 left button do"
+                    .to_owned(),
+            ),
+            (
+                Tool::Paint,
+                Icon::Paint,
+                format!(
+                    "Paint (B): the left button draws, fills or erases the picked tile \
+                     map's tiles, as the palette chooses; {snaps}-click takes the tile \
+                     clicked. Off the map, it picks"
+                ),
+            ),
+            (
+                Tool::Pixel,
+                Icon::Pixel,
+                "Pixel: the left button reads what shading took and made at the pixel \
+                 clicked, as `gg pixel` does: its material's values, its normal, its light \
+                 and its depth, beside it; Escape closes them"
+                    .to_owned(),
+            ),
+        ] {
+            if icon_button(ui, icon, self.tool == tool)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                self.tool = tool;
+            }
+        }
+        let (label, tip) = match self.space {
+            Space::Local => (
+                "Local",
+                "Local (X): Move's and Rotate's handles go along the picked entity's own \
+                 axes; click, or press X, for the world's",
+            ),
+            Space::World => (
+                "World",
+                "World (X): Move's and Rotate's handles go along the world's axes; click, \
+                 or press X, for the entity's own. Scale's always go along its own",
+            ),
+        };
+        ui.add_space(4.0);
+        if switch(ui, ["Local", "World"], label)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            self.space = self.space.flipped();
+        }
+        let (label, tip) = match self.pivot {
+            Pivot::Individual => (
+                "Individual",
+                "Individual: Rotate and Scale turn and scale each picked entity about its \
+                 own origin; click for the group's",
+            ),
+            Pivot::Group => (
+                "Group",
+                "Group: Rotate and Scale turn and scale the picked entities as one, about \
+                 the active pick's origin, where the handles are; click for each one's own",
+            ),
+        };
+        if switch(ui, ["Individual", "Group"], label)
+            .on_hover_text(tip)
+            .clicked()
+        {
+            self.pivot = self.pivot.flipped();
+        }
+    }
+
+    /// Draws what the view shows, and through which camera.
+    fn show_view(&mut self, ui: &mut egui::Ui, camera: &mut OrbitCamera) {
+        ui.add_enabled_ui(!self.world_camera, |ui| {
+            let (label, tip) = projection(camera);
+            if switch(ui, ["Persp", "Ortho"], label)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                camera.perspective = !camera.perspective;
+            }
+            ui.add_space(4.0);
+            if icon_button(ui, Icon::Grid, self.grid)
+                .on_hover_text("Grid")
+                .clicked()
+            {
+                self.grid = !self.grid;
+            }
+            let tip = "The grid's plane; a view along an axis without perspective shows \
+                       the plane facing it";
+            for (plane, name) in [(Plane::XY, "XY"), (Plane::XZ, "XZ"), (Plane::YZ, "YZ")] {
+                let button = Button::selectable(self.plane == plane, name);
+                if ui.add(button).on_hover_text(tip).clicked() {
+                    self.plane = plane;
+                }
+            }
+        });
+        let line = divider(ui);
+        paint_divider(ui, line);
+        if icon_button(ui, Icon::Camera, self.world_camera)
+            .on_hover_text(
+                "Game camera: while the game plays, the view sees through its camera, \
+                 which gets the view's input, as Play; the editor's camera is Simulate. \
+                 Stopped, the view shows what the game's camera sees, the input staying \
+                 the editor's; moving the editor's camera comes back to it",
+            )
+            .clicked()
+        {
+            self.set_world_camera(!self.world_camera);
+        }
+        if icon_button(ui, Icon::Colliders, self.colliders)
+            .on_hover_text(
+                "Colliders: outlines each collider where its entity draws, as physics \
+                 shapes it, whether the game plays or not",
+            )
+            .clicked()
+        {
+            self.colliders = !self.colliders;
+        }
+        // An image shows by its label, or its name, whether the list has it or not. An
+        // image another client shows may not be listed. Render's paths aren't listed.
+        let selected = match (CHANNELS.iter()).find(|(_, shown)| *shown == self.view_mode) {
+            Some((label, _)) => (*label).to_owned(),
+            None => match &self.view_mode {
+                Some(ViewMode::Image(name)) => image_label(name).to_owned(),
+                Some(ViewMode::PathTraced) => "Path traced".to_owned(),
+                _ => "Lit".to_owned(),
+            },
+        };
+        // As tall as the window, past egui's default, so that the parts and the first
+        // images show without scrolling. egui opens an area no taller than its style's
+        // default area, 400 points, at any height the list asks. So the default area is as
+        // tall as the window while this list opens.
+        let ctx = ui.ctx().clone();
+        let tall = ctx.content_rect().height();
+        let default_area = ctx.global_style().spacing.default_area_size;
+        ctx.global_style_mut(|style| style.spacing.default_area_size.y = tall);
+        ui.add_space(4.0);
+        let list = egui::ComboBox::from_id_salt("toolbar view mode")
+            .selected_text(selected)
+            .height(tall)
+            .show_ui(ui, |ui| {
+                for (label, shown) in CHANNELS {
+                    ui.selectable_value(&mut self.view_mode, shown.clone(), *label);
+                }
+                ui.separator();
+                if self.images.is_empty() {
+                    let none = match &self.images_refused {
+                        Some(why) => format!("No images listed: {why}"),
+                        None => "No images listed".to_owned(),
+                    };
+                    // In line with the items' text.
+                    let [x, y] = ui.spacing().button_padding.into();
+                    let margin = Margin::symmetric(x as i8, y as i8);
+                    Frame::NONE
+                        .inner_margin(margin)
+                        .show(ui, |ui| ui.weak(none));
+                }
+                for FrameImage { name, kind, size } in &self.images {
+                    let image = Some(ViewMode::Image(name.clone()));
+                    let [width, height] = size;
+                    let tip = format!("{name}: {}, {width}×{height}", kind_label(*kind));
+                    (ui.selectable_value(&mut self.view_mode, image, image_label(name)))
+                        .on_hover_text(tip);
+                }
+            })
+            .response;
+        ctx.global_style_mut(|style| style.spacing.default_area_size = default_area);
+        let list = list.on_hover_text(
+            "What the view shows in place of its light, to see how it's made: a part of \
+             its shading, or an image its frame makes, as the game lists them as the list \
+             opens; agents can set it too",
+        );
+        // The images are asked for when the pointer comes over the list, so they're there
+        // when it opens, and the list sizes to them. They're asked for again as it opens.
+        let hovered = list.hovered();
+        let was_hovered = (ui.ctx()).data(|data| data.get_temp(list.id).unwrap_or(false));
+        ui.ctx().data_mut(|data| data.insert_temp(list.id, hovered));
+        self.ask_images |= (hovered && !was_hovered) || list.clicked();
+        let label = match self.skip.len() {
+            0 => "Passes".to_owned(),
+            off => format!("Passes: {off} off"),
+        };
+        let passes = ui
+            .add(Button::selectable(!self.skip.is_empty(), label))
+            .on_hover_text(
+                "The passes the view draws, to narrow down which one makes what it shows: \
+                 untick one to leave it out, as the game would draw without it, the game \
+                 itself unchanged; agents can set them too",
+            );
+        Popup::menu(&passes)
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| self.show_passes(ui));
     }
 
     /// Draws the passes, each ticked while drawn, then Draw all. A click toggles a pass.
@@ -612,11 +697,41 @@ fn grip_id() -> Id {
     Id::unique("gg editor toolbar grip")
 }
 
+/// The width of the toolbar's dividers, in points: the line and the room beside it.
+const DIVIDER: f32 = 9.0;
+
+/// Takes the place of a line between two groups of the toolbar's controls, a row tall. Paint it
+/// with [`paint_divider`].
+fn divider(ui: &mut egui::Ui) -> Rect {
+    ui.allocate_exact_size(vec2(DIVIDER, BUTTON), Sense::hover())
+        .0
+}
+
+/// Paints a divider's line down the middle of `rect`, short of its ends.
+fn paint_divider(ui: &egui::Ui, rect: Rect) {
+    let stroke = ui.visuals().widgets.noninteractive.bg_stroke;
+    ui.painter()
+        .vline(rect.center().x, rect.y_range().shrink(4.0), stroke);
+}
+
+/// A button of the toolbar that shows `label`, one of two, and switches to the other. It's as wide
+/// as the wider needs, so that a click moves none of the controls after it.
+fn switch(ui: &mut egui::Ui, labels: [&str; 2], label: &str) -> Response {
+    let font = TextStyle::Button.resolve(ui.style());
+    let width = labels.map(|label| {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE);
+        galley.size().x
+    });
+    let width = width[0].max(width[1]) + 2.0 * ui.spacing().button_padding.x;
+    ui.add(Button::new(label).min_size(vec2(width.ceil(), BUTTON)))
+}
+
 /// Draws the grip: two columns of dots, as tall as the buttons, lit under the pointer like a
 /// button.
 fn grip(ui: &mut egui::Ui) {
-    let size = vec2(ICON / 2.0, ICON + 2.0 * ui.spacing().button_padding.y);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(HANDLE, Sense::hover());
     let response = ui.interact(rect, grip_id(), Sense::drag());
     let color = ui.style().interact(&response).fg_stroke.color;
     for x in [-2.0, 2.0] {
@@ -672,6 +787,8 @@ pub fn show_run(
     play_only: bool,
 ) -> Option<Clicked> {
     let stopped = current == Mode::Edit;
+    ui.spacing_mut().item_spacing.x = RUN_APART;
+    let icon_button = |ui: &mut egui::Ui, icon, lit| sized_button(ui, icon, lit, RUN);
     let ctx = ui.ctx().clone();
     let keyed = |tip: &str, does: Does| {
         let shortcut = SHORTCUTS.iter().find(|shortcut| shortcut.does == does);
@@ -744,7 +861,7 @@ pub fn show_run(
         clicked = Some(Clicked::Step);
     }
     // Set apart: it changes what the view shows, not how the game runs.
-    ui.add_space(ICON);
+    ui.add_space(RENDER_APART);
     let tip = if traced {
         "Rendering: the view's light is path traced. A click shows the game's own again"
     } else {
@@ -778,16 +895,33 @@ pub fn panel(visuals: &Visuals) -> Frame {
     Frame::NONE
         .fill(visuals.window_fill)
         .stroke(visuals.window_stroke)
-        .corner_radius(6)
-        .inner_margin(Margin::same(3))
+        .corner_radius(8)
+        .inner_margin(Margin::same(4))
 }
 
-/// A button showing `icon`, lit while `selected`.
+/// [`panel`] round text, which has no padding of its own.
+fn text_panel(visuals: &Visuals) -> Frame {
+    panel(visuals).inner_margin(Margin::symmetric(8, 4))
+}
+
+/// A square button of the toolbar, showing `icon`, lit while `selected`.
 fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool) -> Response {
+    sized_button(ui, icon, selected, egui::Vec2::splat(BUTTON))
+}
+
+/// A button of `size` with `icon` in its middle, lit while `selected`.
+///
+/// Its padding is what `size` leaves round the icon. A text button's would be four times as wide
+/// at its sides as over it.
+fn sized_button(ui: &mut egui::Ui, icon: Icon, selected: bool, size: egui::Vec2) -> Response {
     let atom = Atom::paint(egui::Vec2::splat(ICON), move |ui, args| {
         icon.paint(ui.painter(), args.rect, args.fallback_text_color);
     });
-    ui.add(Button::selectable(selected, atom))
+    let around = (size - egui::Vec2::splat(ICON)) / 2.0;
+    let padding = std::mem::replace(&mut ui.spacing_mut().button_padding, around);
+    let response = ui.add(Button::selectable(selected, atom).min_size(size));
+    ui.spacing_mut().button_padding = padding;
+    response
 }
 
 /// The toolbar's icons, painted as shapes instead of drawn from a font.
@@ -966,12 +1100,12 @@ impl Icon {
                 painter.circle_filled(at(8.0, 8.0), 6.0 * scale, color);
             }
             Self::Fold => {
-                let chevron = vec![at(10.5, 3.0), at(5.5, 8.0), at(10.5, 13.0)];
-                painter.add(Shape::line(chevron, Stroke::new(2.0, color)));
+                let chevron = vec![at(10.0, 4.0), at(6.0, 8.0), at(10.0, 12.0)];
+                painter.add(Shape::line(chevron, line));
             }
             Self::Unfold => {
-                let chevron = vec![at(5.5, 3.0), at(10.5, 8.0), at(5.5, 13.0)];
-                painter.add(Shape::line(chevron, Stroke::new(2.0, color)));
+                let chevron = vec![at(6.0, 4.0), at(10.0, 8.0), at(6.0, 12.0)];
+                painter.add(Shape::line(chevron, line));
             }
         }
     }
@@ -1067,13 +1201,11 @@ pub fn gizmo(ui: &mut egui::Ui, camera: &mut OrbitCamera, aligned: Option<Side>)
     } else {
         visuals.text_color()
     };
-    painter.text(
-        label.center(),
-        Align2::CENTER_CENTER,
-        text,
-        FontId::proportional(12.0),
-        color,
-    );
+    // On a ground of its own, as the scene behind it may be as light or as dark as the text.
+    let text = painter.layout_no_wrap(text, FontId::proportional(12.0), color);
+    let ground = Rect::from_center_size(label.center(), vec2(text.size().x + 12.0, LABEL));
+    painter.rect_filled(ground, 4.0, visuals.window_fill.gamma_multiply(0.75));
+    painter.galley(ground.center() - text.size() / 2.0, text, color);
     if switch
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text(tip)
@@ -1214,7 +1346,7 @@ pub fn label(
     let global = egui.global_style();
     let color = global.visuals.text_color();
     let galley = painter.layout_no_wrap(text, style.resolve(&global), color);
-    let frame = panel(&global.visuals);
+    let frame = text_panel(&global.visuals);
     let margin = frame.total_margin();
     let at = corner.pos_in_rect(&view.rect.shrink(INSET));
     let outer = corner.anchor_size(at, galley.size() + margin.sum());
@@ -1290,7 +1422,7 @@ pub fn pixel_readout(egui: &egui::Context, view: &Response, at: Pos2, text: Stri
         Stroke::new(1.5, global.visuals.selection.stroke.color),
     );
     let galley = painter.layout_no_wrap(text, TextStyle::Monospace.resolve(&global), color);
-    let frame = panel(&global.visuals);
+    let frame = text_panel(&global.visuals);
     let margin = frame.total_margin();
     let size = galley.size() + margin.sum();
     // Below and to the right of the pixel, moved back inside the view where it would leave it.
@@ -1520,17 +1652,31 @@ mod tests {
         assert_eq!(shown, grip + by);
     }
 
+    /// Where a row would run under the gizmo, the toolbar takes two, and shows whole left of it.
+    #[test]
+    fn a_toolbar_too_wide_for_the_view_takes_two_rows_clear_of_the_gizmo() {
+        let ctx = egui::Context::default();
+        let mut toolbar = Toolbar::default();
+        for (width, rows) in [(1200.0, 1.0), (700.0, 2.0), (1200.0, 1.0)] {
+            let view = Rect::from_min_size(Pos2::ZERO, vec2(width, 400.0));
+            // The first pass finds how wide a row is.
+            show_toolbar(&ctx, &mut toolbar, view, Vec::new());
+            show_toolbar(&ctx, &mut toolbar, view, Vec::new());
+            let size = toolbar.placement.size;
+            assert_eq!((size.y / BUTTON).floor(), rows, "{size:?} in {width}");
+            let gizmo = view.max.x - INSET - GIZMO;
+            assert!(INSET + size.x <= gizmo - INSET, "{size:?} in {width}");
+        }
+    }
+
     /// What a click of title bar control `i` (Play, Simulate, Stop, Step, Render) asks, for
     /// `current`, `paused` and `traced`. It runs a pass each to move, press and let go, with the
     /// controls from (10, 10).
     fn click_control(current: Mode, paused: bool, traced: bool, i: usize) -> Option<Clicked> {
         let ctx = egui::Context::default();
-        let spacing = ctx.global_style().spacing.clone();
-        let width = ICON + 2.0 * spacing.button_padding.x;
-        let height = (ICON + 2.0 * spacing.button_padding.y).max(spacing.interact_size.y);
-        // Render is set apart by an icon's side.
-        let apart = if i == 4 { ICON } else { 0.0 };
-        let across = i as f32 * (width + spacing.item_spacing.x) + apart + width / 2.0;
+        let [width, height] = RUN.into();
+        let apart = if i == 4 { RENDER_APART } else { 0.0 };
+        let across = i as f32 * (width + RUN_APART) + apart + width / 2.0;
         let at = pos2(10.0 + across, 10.0 + height / 2.0);
         let button = |pressed| egui::Event::PointerButton {
             pos: at,

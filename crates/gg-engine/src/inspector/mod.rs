@@ -1347,6 +1347,8 @@ impl Inspector {
         let scope = egui::UiBuilder::new().scope_id(ui.make_persistent_id(id));
         ui.scope_builder(scope, |ui| {
             let types = world.types();
+            // A row that runs past the panel widens only its own component, not the headers after.
+            let width = ui.available_width();
             for component in world.components(id) {
                 // Drawn as the next tick will leave it.
                 if pending.change(id, component) == Some(false) {
@@ -1384,39 +1386,47 @@ impl Inspector {
                 };
                 let header = egui::CollapsingHeader::new(title)
                     .id_salt(component)
-                    .default_open(true)
-                    .show(ui, |ui| {
-                        let value = match &value {
-                            Ok(value) => value,
-                            Err(error) => {
-                                ui.label(format!("Can't read `{component}`: {error}"));
-                                return;
+                    .default_open(true);
+                let place = egui::Rect::from_min_size(
+                    ui.cursor().min,
+                    egui::vec2(width, ui.available_height()),
+                );
+                let header = ui
+                    .scope_builder(egui::UiBuilder::new().max_rect(place), |ui| {
+                        header.show(ui, |ui| {
+                            let value = match &value {
+                                Ok(value) => value,
+                                Err(error) => {
+                                    ui.label(format!("Can't read `{component}`: {error}"));
+                                    return;
+                                }
+                            };
+                            let mut fields = Fields {
+                                world,
+                                types,
+                                entity: id,
+                                component,
+                                refusals: &self.refusals,
+                                edits: &mut pass.sets,
+                                angle: &mut pass.angle,
+                                waiting: &pending.waiting,
+                                overridden,
+                                prefab,
+                                operations: &mut pass.operations,
+                            };
+                            let (ty, meta) = (Type::Named(index), Meta::default());
+                            let slot = Slot {
+                                ty: &ty,
+                                meta: &meta,
+                                default: None,
+                            };
+                            if let Some(value) = fields.value(ui, slot, value, "", false) {
+                                fields.edit("", value);
                             }
-                        };
-                        let mut fields = Fields {
-                            world,
-                            types,
-                            entity: id,
-                            component,
-                            refusals: &self.refusals,
-                            edits: &mut pass.sets,
-                            angle: &mut pass.angle,
-                            waiting: &pending.waiting,
-                            overridden,
-                            prefab,
-                            operations: &mut pass.operations,
-                        };
-                        let (ty, meta) = (Type::Named(index), Meta::default());
-                        let slot = Slot {
-                            ty: &ty,
-                            meta: &meta,
-                            default: None,
-                        };
-                        if let Some(value) = fields.value(ui, slot, value, "", false) {
-                            fields.edit("", value);
-                        }
-                        fields.refusal(ui, &ty, "");
+                            fields.refusal(ui, &ty, "");
+                        })
                     })
+                    .inner
                     .header_response;
                 if component != PARENT {
                     let copied = self.copied.as_ref();

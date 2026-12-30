@@ -1815,9 +1815,10 @@ fn each_click_is_an_edit_and_a_text_field_keeps_its_keys() {
         texts = run(&mut inspector, &mut world, Vec::new());
     }
     let on = |world: &World| world.get::<Everything>(entity).expect("everything").on;
-    // The checkbox has no text: find it in the column where its neighbor's number starts.
+    // The checkbox has no text: find it in the column where its neighbor's field starts, whose
+    // number is in its middle.
     let checkbox = egui::pos2(
-        find(&texts, "count", "42").min.x + 4.0,
+        find(&texts, "count", "42").center().x - fields::NUMBER / 2.0 + 8.0,
         find(&texts, "Everything", "on").center().y,
     );
     run(&mut inspector, &mut world, click(Primary, checkbox));

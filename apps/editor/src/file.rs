@@ -3,12 +3,21 @@
 //! Over the UI, the editor shows the prompt to save unsaved edits first, the prompt to recover the
 //! unsaved edits an earlier run kept, and a message saying why a scene couldn't be opened or saved.
 
-use gg_engine::egui::{self, Button, Id, KeyboardShortcut, Modal};
+use gg_engine::egui::{
+    self, Button, Color32, Frame, Id, InnerResponse, KeyboardShortcut, Modal, ModalResponse,
+    RichText, vec2,
+};
 
 use crate::shortcuts::{Does, SHORTCUTS};
 
 /// The widest the prompt and a message get, in points, so a long error wraps.
 const WIDTH: f32 = 400.0;
+/// A dialog's margin, and the gap between its parts, in points.
+const MARGIN: f32 = 16.0;
+const APART: f32 = 12.0;
+/// The height of a dialog's buttons, and the padding at their text's sides, in points.
+const BUTTON: f32 = 28.0;
+const PADDING: f32 = 14.0;
 
 /// A File menu item. Its shortcut chooses it too. Quit, below the items, has no shortcut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,13 +131,12 @@ pub fn prompt(
     text: &str,
     save_mode: SaveMode<'_>,
 ) -> Option<Choice> {
-    let shown = Modal::new(Id::unique("editor prompt")).show(egui, |ui| {
-        ui.set_max_width(WIDTH);
-        ui.heading(title);
+    let shown = dialog(egui, "editor prompt", |ui| {
+        ui.heading(RichText::new(title).strong());
         ui.label(text);
-        let buttons = ui.horizontal(|ui| {
+        let buttons = buttons(ui, |ui| {
             let first = match save_mode {
-                SaveMode::Enabled => (ui.button("Save"), Choice::Save),
+                SaveMode::Enabled => (main_button(ui, "Save"), Choice::Save),
                 SaveMode::Waiting => (ui.add_enabled(false, Button::new("Save")), Choice::Save),
                 SaveMode::Disabled(why) => {
                     let save = ui
@@ -137,7 +145,7 @@ pub fn prompt(
                     (save, Choice::Save)
                 }
                 SaveMode::KeepForRecovery(why) => {
-                    let keep = ui.button("Keep for recovery").on_hover_text(why);
+                    let keep = main_button(ui, "Keep for recovery").on_hover_text(why);
                     (keep, Choice::Keep)
                 }
             };
@@ -154,6 +162,41 @@ pub fn prompt(
     });
     let cancelled = shown.should_close().then_some(Choice::Cancel);
     shown.inner.or(cancelled)
+}
+
+/// Shows `add_contents` in a dialog over the UI, blocking clicks to it. `id` tells it from the
+/// others.
+fn dialog<R>(
+    egui: &egui::Context,
+    id: &str,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> ModalResponse<R> {
+    let frame = Frame::popup(&egui.global_style()).inner_margin(MARGIN);
+    Modal::new(Id::unique(id)).frame(frame).show(egui, |ui| {
+        ui.set_max_width(WIDTH);
+        ui.spacing_mut().item_spacing.y = APART;
+        add_contents(ui)
+    })
+}
+
+/// Lays a dialog's buttons out in a row.
+fn buttons<R>(
+    ui: &mut egui::Ui,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> InnerResponse<R> {
+    ui.horizontal(|ui| {
+        let spacing = ui.spacing_mut();
+        spacing.interact_size.y = BUTTON;
+        spacing.button_padding.x = PADDING;
+        add_contents(ui)
+    })
+}
+
+/// The button of what a dialog is there for, in the accent.
+fn main_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let accent = ui.visuals().selection.bg_fill;
+    let label = RichText::new(label).color(Color32::WHITE);
+    ui.add(Button::new(label).fill(accent).min_size(vec2(0.0, BUTTON)))
 }
 
 /// A snapshot an earlier run kept and the label the prompt offers it by.
@@ -177,9 +220,8 @@ pub enum Recovery {
 /// Shows the recoveries, newest first. Escape and a click outside leave the prompt open.
 pub fn recovery(egui: &egui::Context, kept: &[Kept], selected: &mut usize) -> Option<Recovery> {
     let current = kept.get(*selected)?;
-    let shown = Modal::new(Id::unique("editor recovery")).show(egui, |ui| {
-        ui.set_max_width(WIDTH);
-        ui.heading("Recover unsaved edits?");
+    let shown = dialog(egui, "editor recovery", |ui| {
+        ui.heading(RichText::new("Recover unsaved edits?").strong());
         if kept.len() == 1 {
             ui.label(&current.label);
         } else {
@@ -192,8 +234,8 @@ pub fn recovery(egui: &egui::Context, kept: &[Kept], selected: &mut usize) -> Op
                 });
         }
         ui.label("Recover restarts the game and keeps current unsaved edits for next time.");
-        let buttons = ui.horizontal(|ui| {
-            let recover = ui.button("Recover");
+        let buttons = buttons(ui, |ui| {
+            let recover = main_button(ui, "Recover");
             let discard = ui.button("Discard").on_hover_text("Delete this snapshot");
             let later = ui.button("Later").on_hover_text("Ask again next time");
             let buttons = [
@@ -223,11 +265,10 @@ impl Message {
     ///
     /// Returns whether its OK, Escape or a click outside dismissed it this frame.
     pub fn show(&self, egui: &egui::Context) -> bool {
-        let shown = Modal::new(Id::unique("editor message")).show(egui, |ui| {
-            ui.set_max_width(WIDTH);
-            ui.heading(self.title.as_str());
+        let shown = dialog(egui, "editor message", |ui| {
+            ui.heading(RichText::new(self.title.as_str()).strong());
             ui.label(self.text.as_str());
-            ui.button("OK").clicked()
+            buttons(ui, |ui| main_button(ui, "OK").clicked()).inner
         });
         shown.inner || shown.should_close()
     }

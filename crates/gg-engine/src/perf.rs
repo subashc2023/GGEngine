@@ -698,15 +698,19 @@ fn show(perf: &Perf, ui: &mut egui::Ui) {
         1000.0 / mean_ms,
         draws_text(last)
     ));
+    ui.add_space(4.0);
     graph(perf, ui);
-    egui::Grid::new("performance parts")
+    ui.add_space(4.0);
+    parts_grid("performance parts")
         .striped(true)
         .show(ui, |ui| {
-            ui.label("");
-            ui.label(format!("{frames} frames"))
+            row_name(ui, None, &format!("{frames} frames"))
                 .on_hover_text("The frames of the last second");
-            ui.label("Mean");
-            ui.label("Max");
+            // Over the numbers' ends.
+            for name in ["Mean", "Max"] {
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                ui.with_layout(right, |ui| ui.label(name));
+            }
             ui.end_row();
             let row = |ui: &mut egui::Ui, color, (name, tip): (&str, &str), total: Total| {
                 row_name(ui, color, name).on_hover_text(tip);
@@ -728,7 +732,7 @@ fn show(perf: &Perf, ui: &mut egui::Ui) {
             }
             // The parts of the last, over the last whole second.
             for stage in perf.stages.iter().filter(|stage| stage.last > 0) {
-                row_name(ui, None, &format!("  {}", stage.name));
+                row_name(ui, None, &format!("   {}", stage.name));
                 ui.label(millis_text(stage.last as f64 / perf.last.gpu_frames as f64));
                 ui.end_row();
             }
@@ -793,13 +797,15 @@ fn graph(perf: &Perf, ui: &mut egui::Ui) {
         }
     }
     let paused = if response.hovered() { ", paused" } else { "" };
-    painter.text(
-        rect.left_top() + egui::vec2(4.0, 2.0),
-        egui::Align2::LEFT_TOP,
+    // On a ground of its own, clear of the bars and the lines it may be over.
+    let said = painter.layout_no_wrap(
         format!("{:.1} ms{paused}", top / 1e6),
         egui::FontId::monospace(10.0),
         visuals.text_color(),
     );
+    let place = egui::Rect::from_min_size(rect.min, said.size() + egui::vec2(8.0, 4.0));
+    painter.rect_filled(place, 0.0, visuals.extreme_bg_color);
+    painter.galley(place.min + egui::vec2(4.0, 2.0), said, visuals.text_color());
     if let Some(i) = response.hover_pos().and_then(|pointer| bars.at(pointer.x))
         && let Some(sample) = frames().nth(i)
     {
@@ -863,7 +869,7 @@ fn draws_text(sample: &Sample) -> String {
 
 #[cfg(feature = "dev")]
 fn frame_tooltip(ui: &mut egui::Ui, sample: &Sample) {
-    egui::Grid::new("performance frame").show(ui, |ui| {
+    parts_grid("performance frame").show(ui, |ui| {
         let row = |ui: &mut egui::Ui, color, name: &str, time: u64| {
             row_name(ui, color, name);
             ui.label(millis_text(time as f64));
@@ -884,18 +890,28 @@ fn frame_tooltip(ui: &mut egui::Ui, sample: &Sample) {
     ui.label(draws_text(sample));
 }
 
-/// Adds a row's first two cells: a `color` square and the name.
+/// A grid of the parts' rows, with columns only as wide as their text, so that three fit the
+/// narrow panel they're in. egui's are 40 points or more.
+#[cfg(feature = "dev")]
+fn parts_grid(id: &str) -> egui::Grid {
+    egui::Grid::new(id)
+        .min_col_width(0.0)
+        .spacing(egui::vec2(8.0, 4.0))
+}
+
+/// Adds a row's first cell: a `color` square and the name.
 ///
-/// Rows the graph doesn't stack have no square. Returns the name's label.
+/// Rows the graph doesn't stack have the square's room. Returns the name's label.
 #[cfg(feature = "dev")]
 fn row_name(ui: &mut egui::Ui, color: Option<egui::Color32>, name: &str) -> egui::Response {
-    if let Some(color) = color {
+    ui.horizontal(|ui| {
         let (square, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-        ui.painter().rect_filled(square, 2.0, color);
-    } else {
-        ui.label("");
-    }
-    ui.label(name)
+        if let Some(color) = color {
+            ui.painter().rect_filled(square, 2.0, color);
+        }
+        ui.label(name)
+    })
+    .inner
 }
 
 /// `nanos` in milliseconds, to the microsecond.
@@ -1254,7 +1270,10 @@ mod tests {
         let mut labels = std::collections::BTreeMap::new();
         for shape in crate::testing::painted(&output.shapes) {
             match shape {
-                egui::Shape::Rect(rect) if rect.fill == background => graph = Some(rect.rect),
+                // The first: the graph's label has a ground of the same color, over it.
+                egui::Shape::Rect(rect) if rect.fill == background => {
+                    graph.get_or_insert(rect.rect);
+                }
                 egui::Shape::Text(text) => {
                     let rect = text.galley.rect.translate(text.pos.to_vec2());
                     labels.insert(text.galley.text().to_owned(), rect);

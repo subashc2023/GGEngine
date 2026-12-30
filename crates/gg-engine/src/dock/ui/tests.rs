@@ -497,7 +497,12 @@ impl Run {
 
 /// Points on the first tab of the group at `min`, and on its tab bar's background.
 fn first_tab(min: Pos2) -> Pos2 {
-    min + vec2(INSET + 4.0, 12.0)
+    min + on_first_tab()
+}
+
+/// [`first_tab`]'s point from the group's top left.
+fn on_first_tab() -> Vec2 {
+    vec2(INSET + 4.0, 12.0)
 }
 
 fn bar(min: Pos2) -> Pos2 {
@@ -588,8 +593,9 @@ fn a_group_docks_on_the_target_its_dropped_on_and_floats_elsewhere() {
     assert!(run.layout().floating.is_empty());
 
     // Out of the bar, clear of targets: the pointer keeps its place on the tab.
-    run.drag(first_tab(a.min), pos2(150.0, 150.0));
-    assert_eq!(run.floating("A"), on_main([142.0, 138.0]));
+    let to = pos2(150.0, 150.0);
+    run.drag(first_tab(a.min), to);
+    assert_eq!(run.floating("A"), on_main((to - on_first_tab()).into()));
     assert_eq!(run.docked("B"), a);
 }
 
@@ -1117,7 +1123,8 @@ fn the_view_pulled_out_and_dropped_on_the_empty_dock_fills_it_again() {
     let mut run = Run::dockspace(Chrome::Os);
     let dock = Rect::from_min_size(Pos2::ZERO, SCREEN);
     run.hold(first_tab(Pos2::ZERO), dock.center());
-    assert_eq!(run.floating(VIEW), on_main([392.0, 288.0]));
+    let min = dock.center() - on_first_tab();
+    assert_eq!(run.floating(VIEW), on_main(min.into()));
     run.release();
     assert_eq!(run.docked(VIEW), dock);
     assert!(run.layout().floating.iter().all(|f| !f.tabs.holds(VIEW)));

@@ -1920,23 +1920,56 @@ fn egui_context() -> egui::Context {
         fonts.families.insert(family, chain);
     }
     egui.set_fonts(fonts);
-    egui.all_styles_mut(|style| style.visuals.collapsing_header_frame = true);
+    egui.all_styles_mut(dev_style);
     egui
+}
+
+/// The developer UI's look, in the light and dark themes: egui's, changed where it's cramped or
+/// faint.
+///
+/// - Gaps are multiples of 4 points.
+/// - Widgets are rounded 4 points, and what frames them 8, so corners inside a frame's 4 points of
+///   margin run parallel to it.
+/// - Text reads at a contrast of 4.5 to 1 or more on a panel, weak text too. egui's weak text has
+///   2.3 to 1 in the dark theme.
+#[cfg(feature = "dev")]
+fn dev_style(style: &mut egui::Style) {
+    style.spacing.item_spacing = egui::vec2(8.0, 4.0);
+    style.spacing.window_margin = egui::Margin::same(8);
+    let visuals = &mut style.visuals;
+    visuals.collapsing_header_frame = true;
+    visuals.window_corner_radius = egui::CornerRadius::same(8);
+    visuals.menu_corner_radius = egui::CornerRadius::same(8);
+    let (text, weak) = if visuals.dark_mode {
+        (190, 135)
+    } else {
+        (70, 110)
+    };
+    visuals.weak_text_color = Some(egui::Color32::from_gray(weak));
+    if visuals.dark_mode {
+        visuals.error_fg_color = egui::Color32::from_rgb(240, 100, 90);
+    }
+    let widgets = &mut visuals.widgets;
+    widgets.noninteractive.fg_stroke.color = egui::Color32::from_gray(text);
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        state.corner_radius = egui::CornerRadius::same(4);
+    }
 }
 
 /// The engine's menu style, for each menu the engine shows.
 ///
 /// It is egui's style, with items padded 8 points across and 4 down (egui's are 2 and 0). That is
-/// as roomy as Fluent's and JetBrains', so the hover highlight frames an item's text. Items are
-/// rounded 4 points, like theirs. Submenus take their parent's style.
+/// as roomy as Fluent's and JetBrains', so the hover highlight frames an item's text. Submenus take
+/// their parent's style.
 #[cfg(feature = "dev")]
 pub(crate) fn menu_style(style: &mut egui::Style) {
     egui::menu::menu_style(style);
     style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    let widgets = &mut style.visuals.widgets;
-    for state in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
-        state.corner_radius = egui::CornerRadius::same(4);
-    }
 }
 
 /// Directory `name` beside the executable, such as `target/debug/logs` under `cargo run`.

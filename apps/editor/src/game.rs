@@ -238,6 +238,9 @@ pub(crate) fn app(dir: Option<PathBuf>, workspace: Option<PathBuf>, release: boo
 /// The client name the editor uses with the game, and the author of its edits.
 const CLIENT: &str = "editor";
 
+/// The widest the title bar's word on how the run goes gets, in points.
+const STATUS: f32 = 280.0;
+
 /// What the Entities and Inspector panels say while no project is open.
 ///
 /// It replaces the message about waiting for the project's game.
@@ -755,7 +758,17 @@ impl Layer for Game {
             if let Some((scene, tip)) = scene {
                 ui.label(scene).on_hover_text(tip);
             }
-            ui.label(label);
+            // Cut short, whole under the pointer: why a run ended can be longer than the bar, and
+            // would push the controls out of it.
+            let status = egui::WidgetText::from(egui::RichText::new(&label).weak());
+            let cut = Some(egui::TextWrapMode::Truncate);
+            let status = status.into_galley(ui, cut, STATUS, egui::TextStyle::Body);
+            let elided = status.elided;
+            let status = ui.label(status);
+            if elided {
+                status.on_hover_text(label);
+            }
+            ui.add_space(8.0);
             let run = |ui: &mut egui::Ui| overlay::show_run(ui, mode, paused, traced, play_only);
             let clicked = ui.add_enabled_ui(serves, run);
             clicked.inner

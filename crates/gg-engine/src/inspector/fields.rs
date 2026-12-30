@@ -286,7 +286,10 @@ impl Fields<'_> {
     fn string(&self, ui: &mut egui::Ui, text: &str, path: &str) -> Option<Value> {
         if text.len() <= super::MAX_INLINE_STRING {
             let mut text = text.to_owned();
-            let changed = ui.text_edit_singleline(&mut text).changed();
+            // To the row's end, as an axes' row goes.
+            let width = (shown_right(ui) - ui.cursor().min.x).max(NUMBER);
+            let field = egui::TextEdit::singleline(&mut text).desired_width(width);
+            let changed = ui.add(field).changed();
             return changed.then_some(Value::String(text));
         }
         let state_id = egui::Id::unique(("inspector_long_string", self.component, path));
@@ -336,19 +339,28 @@ impl Fields<'_> {
         let mut changed: Option<Vec<(Ident, Value)>> = None;
         egui::Grid::new((self.component, path))
             .num_columns(2)
+            .min_col_width(LEAST)
             .show(ui, |ui| {
+                // So numbers line up at both ends, however many digits they have.
+                ui.spacing_mut().interact_size.x = NUMBER;
                 for (i, (field, (_, value))) in fields.iter().zip(given).enumerate() {
                     let own = path.is_empty();
                     let path = reflect::join(path, &field.name);
                     let overridden = own && self.overridden.iter().any(|f| *f == *field.name);
-                    if overridden {
-                        self.overridden_label(ui, field, &path);
-                    } else {
-                        let name = ui.label(field.name.as_ref());
-                        if !field.meta.doc.is_empty() {
-                            name.on_hover_text(field.meta.doc.as_ref());
-                        }
-                    }
+                    // In line with its value's first line. A grid would center it beside all of a
+                    // value of several, as if it named the middle one.
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            if overridden {
+                                self.overridden_label(ui, field, &path);
+                                return;
+                            }
+                            let name = ui.label(field.name.as_ref());
+                            if !field.meta.doc.is_empty() {
+                                name.on_hover_text(field.meta.doc.as_ref());
+                            }
+                        });
+                    });
                     let new = self.value(ui, Slot::of(field, defaults), value, &path, whole);
                     ui.end_row();
                     self.refusal(ui, &field.ty, &path);
@@ -433,6 +445,7 @@ impl Fields<'_> {
         let mut changed: Option<Vec<Value>> = None;
         egui::Grid::new((self.component, path))
             .num_columns(2)
+            .min_col_width(LEAST)
             .show(ui, |ui| {
                 for (i, value) in items.iter().enumerate() {
                     let path = format!("{path}[{i}]");
@@ -967,30 +980,52 @@ fn signed(n: f64, decimals: std::ops::RangeInclusive<usize>) -> String {
 /// first just wide enough for numbers such as −1.875, centered in their fields.
 const AXIS_GAP: f32 = 4.0;
 const FIELD_PADDING: f32 = 2.0;
+/// The narrowest a column of fields or an axis's field gets, in points.
+const LEAST: f32 = 40.0;
+/// The width of a number's field by itself, in points: a dropdown's.
+pub(super) const NUMBER: f32 = 100.0;
 
 /// Spaces `ui`, a row of `axes` axes (button and field), [`AXIS_GAP`] apart.
 ///
 /// Returns each field's width. The visible row from `ui`'s cursor is shared equally, like Unity
-/// does, so a widening number doesn't push later fields. In a too-narrow row, the width is egui's
-/// narrowest, and the row runs past the edge.
+/// does, so a widening number doesn't push later fields. In a too-narrow row, the width is
+/// [`LEAST`], and the row runs past the edge.
 fn axes_row(ui: &mut egui::Ui, axes: usize) -> f32 {
     ui.spacing_mut().item_spacing.x = AXIS_GAP;
     let spacing = ui.spacing();
     let gaps = AXIS_GAP * (axes - 1) as f32;
     let row = shown_right(ui) - ui.cursor().min.x;
     let axis = (row - gaps) / axes as f32;
-    (axis - spacing.interact_size.y).max(spacing.interact_size.x)
+    (axis - spacing.interact_size.y).max(LEAST)
 }
 
 /// Spaces `ui`, an axis of a row whose fields are `width` wide.
 ///
-/// The button sits against the field, and the number is padded [`FIELD_PADDING`]. A field takes
-/// its least size from egui's `interact_size`.
+/// The button sits against the field, square where they meet, and the number is padded
+/// [`FIELD_PADDING`]. A field takes its least size from egui's `interact_size`.
 fn axis_spacing(ui: &mut egui::Ui, width: f32) {
     let spacing = ui.spacing_mut();
     spacing.item_spacing.x = 0.0;
     spacing.interact_size.x = width;
     spacing.button_padding.x = FIELD_PADDING;
+    round(ui, |all| egui::CornerRadius {
+        nw: 0,
+        sw: 0,
+        ..all
+    });
+}
+
+/// Rounds `ui`'s buttons and fields as `corners` makes of how they're rounded.
+fn round(ui: &mut egui::Ui, corners: fn(egui::CornerRadius) -> egui::CornerRadius) {
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        state.corner_radius = corners(state.corner_radius);
+    }
 }
 
 /// How much a drag of a pixel changes a field's number.
@@ -1067,6 +1102,13 @@ fn axis_button(ui: &mut egui::Ui, axis: usize) -> bool {
     // height.
     ui.scope(|ui| {
         ui.spacing_mut().button_padding.x = 0.0;
+        // The field's rounding, the other way round.
+        round(ui, |field| egui::CornerRadius {
+            nw: field.ne,
+            sw: field.se,
+            ne: 0,
+            se: 0,
+        });
         let widgets = &mut ui.visuals_mut().widgets;
         widgets.inactive.weak_bg_fill = rgb(fill);
         widgets.hovered.weak_bg_fill = rgb(hovered);

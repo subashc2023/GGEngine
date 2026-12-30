@@ -288,8 +288,7 @@ impl Game {
              zooms; a click fits it to the view"
         };
         let zoom = &mut self.zoom;
-        let at = egui::Vec2::new(-8.0, -8.0);
-        ui.over_view("zoom", Align2::RIGHT_BOTTOM, at, |ui| {
+        ui.over_view("zoom", Align2::RIGHT_BOTTOM, egui::Vec2::ZERO, |ui| {
             overlay::panel(ui.visuals()).show(ui, |ui| {
                 let fits = zoom.fits();
                 let button = egui::Button::selectable(!fits, label);

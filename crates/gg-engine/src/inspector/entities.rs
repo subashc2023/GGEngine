@@ -59,6 +59,8 @@ struct Moved(EntityId);
 
 /// The side of the header's glyphs, in points.
 const GLYPH: f32 = 12.0;
+/// The narrowest the component filter gets before the header leaves the count out, in points.
+const FILTER: f32 = 72.0;
 
 /// A glyph of the header's buttons, painted because neither Inter nor egui's fonts have it.
 #[derive(Clone, Copy)]
@@ -149,10 +151,19 @@ impl Inspector {
             ui.with_layout(right, |ui| {
                 self.header(world, ui, &mut pass.operations);
                 if let Ok(count) = counted {
-                    ui.label(match count {
+                    let count = egui::WidgetText::from(match count {
                         1 => "1 entity".to_owned(),
                         n => format!("{n} entities"),
                     });
+                    let wrap = Some(egui::TextWrapMode::Extend);
+                    let style = egui::TextStyle::Body;
+                    let count = count.into_galley(ui, wrap, f32::INFINITY, style);
+                    // The filter takes at least its room, over the magnifier if the count left it
+                    // none.
+                    let least = count.size().x + ui.spacing().item_spacing.x + FILTER;
+                    if ui.available_width() >= least {
+                        ui.label(count);
+                    }
                 }
                 self.with_menu(world, ui);
             });
@@ -275,12 +286,17 @@ impl Inspector {
     fn header(&mut self, world: &dyn Inspected, ui: &mut egui::Ui, operations: &mut Vec<Command>) {
         let live = self.picked.filter(|&id| world.alive(id) == Some(true));
         let config = egui::menu::MenuConfig::new().style(crate::menu_style);
-        let create = egui::menu::MenuButton::new("+").config(config);
+        // Square, like the glyphs' buttons.
+        let square = egui::Vec2::splat(ui.spacing().interact_size.y);
+        let plus = egui::Button::new("+").min_size(square);
+        let create = egui::menu::MenuButton::from_button(plus).config(config);
+        let padding = mem::replace(&mut ui.spacing_mut().button_padding.x, 0.0);
         let (create, _) = create.ui(ui, |ui| {
             self.create_items(world, ui, "Create Empty Entity", None, true, operations);
             let child = live.is_some();
             self.create_items(world, ui, "Create Empty Child", live, child, operations);
         });
+        ui.spacing_mut().button_padding.x = padding;
         create.on_hover_text("Creates an entity");
         if self.with.is_none() {
             let collapse = ui.add_enabled_ui(!self.expanded.is_empty(), |ui| {
@@ -329,6 +345,8 @@ impl Inspector {
         ui.scope_builder(scope, |ui| {
             ui.horizontal(|ui| {
                 if let Some(depth) = depth {
+                    // Against its label, whose own padding parts them.
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     self.arrow(world, ui, id, depth);
                 }
                 let across = egui::Layout::top_down_justified(egui::Align::LEFT);

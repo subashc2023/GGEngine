@@ -36,7 +36,12 @@ const TRAFFIC_LIGHTS: f32 = 72.0;
 const DRAWER: f32 = 200.0;
 const SLIDE: f32 = 0.15;
 /// The settings' width in points.
-const SETTINGS: f32 = 240.0;
+const SETTINGS: f32 = 272.0;
+/// The settings' margin and the gap between their lines, in points.
+const SETTINGS_MARGIN: i8 = 12;
+const SETTINGS_APART: f32 = 8.0;
+/// The width of a setting's dropdown, in points, so that they line up at both ends.
+pub(crate) const DROPDOWN: f32 = 128.0;
 /// A window edge's thickness, and its diagonal-resize reach from either end, in points.
 const EDGE: f32 = 5.0;
 const CORNER: f32 = 16.0;
@@ -366,8 +371,10 @@ impl TitleBar {
             .layout(Layout::top_down(Align::Min))
             .align(RectAlign::BOTTOM_END)
             .align_alternatives(&[])
+            .frame(Frame::popup(ui.style()).inner_margin(SETTINGS_MARGIN))
             .open_bool(&mut self.settings_open)
             .show(|ui| {
+                ui.spacing_mut().item_spacing.y = SETTINGS_APART;
                 ui.set_width(SETTINGS);
                 ui.set_min_height(height);
                 settings = Some(ui.new_child(UiBuilder::new()));

@@ -308,7 +308,9 @@ fn line(ui: &mut egui::Ui, label: &str, tip: &str, shown: Limit) -> Option<Limit
     ui.horizontal(|ui| {
         ui.label(label).on_hover_text(tip);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let dropdown = ComboBox::from_id_salt(label).selected_text(shown.text());
+            let dropdown = ComboBox::from_id_salt(label)
+                .width(crate::chrome::DROPDOWN)
+                .selected_text(shown.text());
             dropdown.show_ui(ui, |ui| {
                 for limit in OFFERED {
                     ui.selectable_value(&mut picked, limit, limit.text());
