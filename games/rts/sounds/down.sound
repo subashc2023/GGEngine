@@ -1,0 +1,18 @@
+// An enemy's end: a blast that falls away, over a deep drop.
+Sound(
+    seconds: 0.9,
+    variants: 3,
+    level: 0.9,
+    layers: [
+        Noise(level: Envelope(decay: 0.05, peak: 0.5), filter: HighPass(hz: 1500)),
+        Noise(
+            color: Brown,
+            level: Envelope(attack: 0.002, decay: 0.8, peak: 0.8),
+            filter: LowPass(hz: Curve([(0, 3500), (0.4, 500)])),
+        ),
+        Tone(
+            hz: Curve([(0, Range(140, 165)), (0.3, 38)]),
+            level: Envelope(attack: 0.001, decay: 0.5, peak: 0.6),
+        ),
+    ],
+)

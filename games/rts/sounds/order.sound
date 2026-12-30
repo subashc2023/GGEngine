@@ -1,0 +1,14 @@
+// An order taken: two soft notes, a fifth up.
+Sound(
+    seconds: 0.2,
+    level: 0.5,
+    layers: [
+        Tone(wave: Triangle, hz: 587.3, level: Envelope(attack: 0.003, decay: 0.07, peak: 0.4)),
+        Tone(
+            wave: Triangle,
+            hz: 880,
+            at: 0.055,
+            level: Envelope(attack: 0.003, decay: 0.13, peak: 0.45),
+        ),
+    ],
+)

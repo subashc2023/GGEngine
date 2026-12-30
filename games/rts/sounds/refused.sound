@@ -1,0 +1,20 @@
+// An order refused, since every route is full: two low, dull notes on one pitch.
+Sound(
+    seconds: 0.26,
+    level: 0.5,
+    layers: [
+        Tone(
+            wave: Square,
+            hz: 164.8,
+            level: Envelope(attack: 0.003, decay: 0.08, peak: 0.35),
+            filter: LowPass(hz: 900),
+        ),
+        Tone(
+            wave: Square,
+            hz: 164.8,
+            at: 0.1,
+            level: Envelope(attack: 0.003, decay: 0.14, peak: 0.35),
+            filter: LowPass(hz: 900),
+        ),
+    ],
+)

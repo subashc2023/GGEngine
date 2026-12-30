@@ -1,0 +1,20 @@
+// An attack landing on an enemy: a dull metal knock with grit on it.
+Sound(
+    seconds: 0.2,
+    variants: 6,
+    layers: [
+        Noise(
+            level: Envelope(decay: 0.06, peak: 0.45),
+            filter: BandPass(hz: Range(1800, 2800), q: 0.9),
+        ),
+        Tone(
+            wave: Triangle,
+            hz: Range(560, 680),
+            level: Envelope(attack: 0.001, decay: 0.09, peak: 0.35),
+        ),
+        Tone(
+            hz: Curve([(0, Range(170, 200)), (0.06, 80)]),
+            level: Envelope(attack: 0.001, decay: 0.13, peak: 0.4),
+        ),
+    ],
+)

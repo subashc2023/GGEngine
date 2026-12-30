@@ -8,12 +8,17 @@
 //! - A double click on a unit selects all the units on the screen.
 //! - A right click on the ground orders the selected units there. With Shift held, it adds the
 //!   place to the end of the units' [`Route`]. The units walk their route in order.
+//! - Each order sounds, and a ring closes in on its place: green for one the units set off on at
+//!   once, blue for one added to their routes, and red for one their full routes refuse.
 //!
 //! Each unit has [`Health`], shown as a small bar above it: green while it's healthy, red as it
 //! runs low. Red [`Enemy`] units stand at the far side. A selected unit with an [`Attack`] hits the
-//! nearest enemy in its range each time its cooldown ends. Whatever has no health left is removed.
+//! nearest enemy in its range each time its cooldown ends. A streak of light joins the two, and the
+//! enemy flashes and throws sparks. Whatever has no health left bursts and is removed.
 //!
-//! The HUD (`ui/hud.ui`) shows the controls. The mouse becomes [`Command`]s that name units by entity. Recordings keep those entities by ID.
+//! The HUD (`ui/hud.ui`) shows the controls, and the sounds are the sound files in `sounds/`.
+//!
+//! The mouse becomes [`Command`]s that name units by entity. Recordings keep those entities by ID.
 //! Ticks apply the commands, so a run replays and a restart from a snapshot loses nothing.
 
 // A build without `dev`, as it ships, opens no console window on Windows. Its JSON log still
@@ -27,7 +32,10 @@ use std::time::{Duration, Instant};
 
 use gg_engine::math::libm;
 use gg_engine::prelude::*;
-use gg_engine::{CANVAS_HEIGHT, Circle, Ray};
+use gg_engine::{
+    CANVAS_HEIGHT, Circle, Curve, DespawnWhenDone, Ease, EmitterShape, ParticleBlend,
+    ParticleEmitter, Ray, SoundOptions, Tween,
+};
 
 fn main() -> ExitCode {
     gg_engine::run(app())
@@ -65,6 +73,17 @@ const UNIT_BOX: [f32; 2] = [0.4, 1.0];
 /// A health bar: its width in world units, how far above the ground it floats, and its thickness
 /// in view pixels.
 const BAR: [f32; 3] = [1.2, 1.5, 5.0];
+/// How far above the ground a shot flies: just over the units, so it clears those in its way.
+const SHOT_HEIGHT: f32 = 1.05;
+/// How wide a shot's streak is as it's fired, in units, and how long it shows, in seconds.
+const SHOT_WIDTH: f32 = 0.34;
+const SHOT: f32 = 0.12;
+/// How long an enemy flashes when it's hit, in seconds.
+const FLASH: f32 = 0.14;
+/// An order's ring: how far across it is at first and as it goes, in units, and how long it shows,
+/// in seconds.
+const RING: [f32; 2] = [3.4, 0.9];
+const RING_SHOWS: f32 = 0.5;
 
 /// The camera's rig: its focus on the ground and how far it hovers.
 /// Each tick turns the rig into the camera's transform.
@@ -132,6 +151,15 @@ struct Attack {
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Enemy;
 
+/// A shot's streak or an order's ring. It's only seen: its `Tweens` fade it, and it changes nothing
+/// else in the world.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+struct Passing {
+    /// How many seconds it still shows.
+    #[reflect(min = 0.0)]
+    left: f32,
+}
+
 /// Something units walk round: a disc on the ground.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Obstacle {
@@ -165,10 +193,35 @@ enum Act {
     Order,
 }
 
+/// What the selected units made of an order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Taken {
+    /// One or more set off for it at once.
+    Now,
+    /// They go there later, after the rest of their routes.
+    Later,
+    /// None goes there, because their routes are full.
+    Refused,
+}
+
+/// The game's sounds, from `sounds/`.
+#[derive(Clone, Copy)]
+struct Sounds {
+    /// A unit's attack, where it lands, and an enemy's end.
+    attack: Sound,
+    hit: Sound,
+    down: Sound,
+    /// An order taken and one refused.
+    order: Sound,
+    refused: Sound,
+}
+
 /// The game's layer.
 struct Game {
     actions: Actions<Act>,
     commands: Queue<Command>,
+    /// The game's sounds, once they're loaded.
+    sounds: Option<Sounds>,
     /// Where the left button went down, in window pixels, while it's down.
     drag: Option<[f64; 2]>,
     /// When and where the last click on a unit let go, if no other click has happened since.
@@ -184,18 +237,23 @@ struct Game {
 /// The game's ticks: the commands, then the camera, the units' walks and routes, and the fights.
 struct Play {
     commands: Queued<Command>,
+    sounds: Option<Sounds>,
     scratch: Scratch,
 }
 
 impl Ticker for Play {
     fn tick(&mut self, world: &mut World, _: Tick) {
+        // First, so that what this tick's orders and fights show starts whole. Animation's step
+        // fades it, and ends the sparks that are done.
+        step_animation(world);
+        let_pass(world);
         for command in self.commands.drain() {
-            apply(world, command);
+            apply(world, command, self.sounds);
         }
         steer_camera(world);
         walk_units(world, &mut self.scratch);
         advance_routes(world);
-        fight(world, &mut self.scratch);
+        fight(world, &mut self.scratch, self.sounds);
     }
 
     fn commands(&mut self) -> Option<&mut dyn Commands> {
@@ -209,9 +267,19 @@ struct Scratch {
     units: Vec<(Entity, Vec2)>,
     obstacles: Vec<(Vec2, f32)>,
     foes: Vec<(Entity, Vec2)>,
-    /// The enemies hit this tick and the health each loses.
-    hits: Vec<(Entity, f32)>,
+    hits: Vec<Hit>,
     dead: Vec<Entity>,
+}
+
+/// An attack that landed this tick.
+struct Hit {
+    /// The unit that attacked and the enemy it hit, and where each stands, as x and z.
+    unit: Entity,
+    foe: Entity,
+    from: Vec2,
+    to: Vec2,
+    /// The health the enemy loses.
+    damage: f32,
 }
 
 impl Game {
@@ -254,7 +322,9 @@ impl Game {
              `Route.points`. With Shift held, a unit still walking instead adds the place to \
              `Route.points`, up to {ROUTE_MAX}, and takes each as it arrives. A unit that \
              gains little for {STALL} ticks in a row, or {NEAR_STALL} within its radius of its \
-             target, stops short"
+             target, stops short. A ring closes in on the place for {RING_SHOWS} s: green if any \
+             unit sets off for it at once, blue if it's added to routes, and red if every route \
+             was full. With no unit selected, nothing shows"
         );
         actions.describe(Act::Order, order);
         let cursor = "Where the cursor is picks what a click selects or the ground an order goes \
@@ -263,6 +333,7 @@ impl Game {
         Self {
             actions,
             commands: Queue::new(),
+            sounds: None,
             drag: None,
             last_click: None,
             rings: Vec::new(),
@@ -275,6 +346,7 @@ impl Game {
     fn play(&self) -> Play {
         Play {
             commands: self.commands.queued(),
+            sounds: self.sounds,
             scratch: Scratch::default(),
         }
     }
@@ -323,7 +395,7 @@ impl Game {
 }
 
 impl Layer for Game {
-    /// Registers the components the start scene names.
+    /// Registers the components the start scene names, and loads the game's sounds.
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         let world = cx.world_mut();
         world.register::<RtsCamera>()?;
@@ -333,6 +405,16 @@ impl Layer for Game {
         world.register::<Route>()?;
         world.register::<Enemy>()?;
         world.register::<Obstacle>()?;
+        world.register::<Passing>()?;
+        let sound =
+            |cx: &mut Context, name: &str| cx.add_sound(name, format!("sounds/{name}.sound"));
+        self.sounds = Some(Sounds {
+            attack: sound(cx, "attack")?,
+            hit: sound(cx, "hit")?,
+            down: sound(cx, "down")?,
+            order: sound(cx, "order")?,
+            refused: sound(cx, "refused")?,
+        });
         self.hud = Some(cx.add_ui("hud", "ui/hud.ui")?);
         Ok(())
     }
@@ -568,8 +650,20 @@ fn on_ground(at: &Transform) -> Vec2 {
     Vec2::new(at.translation.x as f32, at.translation.z as f32)
 }
 
+/// Where something `height` above the ground point `at`, given as x and z, is.
+fn above(at: Vec2, height: f32) -> DVec3 {
+    Vec3::new(at.x, height, at.y).as_dvec3()
+}
+
+/// Plays `of` the game's sounds from `place`, once they're loaded.
+fn play(world: &mut World, sounds: Option<Sounds>, of: fn(&Sounds) -> Sound, place: Place) {
+    if let Some(sounds) = &sounds {
+        world.play_sound(of(sounds), place);
+    }
+}
+
 /// Applies one command to the world.
-fn apply(world: &mut World, command: Command) {
+fn apply(world: &mut World, command: Command, sounds: Option<Sounds>) {
     match command {
         Command::Pan { dir } => {
             for rig in world.query_mut::<&mut RtsCamera>() {
@@ -598,7 +692,10 @@ fn apply(world: &mut World, command: Command) {
         }
         Command::Order { to, queue } => {
             let chosen = world.query::<&Unit>().filter(|unit| unit.selected).count();
-            let columns = (chosen as f32).sqrt().ceil().max(1.0) as usize;
+            if chosen == 0 {
+                return;
+            }
+            let columns = (chosen as f32).sqrt().ceil() as usize;
             let rows = chosen.div_ceil(columns);
             let middle = Vec2::new(columns as f32 - 1.0, rows as f32 - 1.0) / 2.0;
             // A unit that's walking keeps its route's places, then this one. The others start.
@@ -621,6 +718,11 @@ fn apply(world: &mut World, command: Command) {
                     started.push(entity);
                 }
             }
+            let mut taken = if started.is_empty() {
+                Taken::Refused
+            } else {
+                Taken::Now
+            };
             for entity in started {
                 if let Some(route) = world.get_mut::<Route>(entity) {
                     route.points.clear();
@@ -628,14 +730,20 @@ fn apply(world: &mut World, command: Command) {
             }
             for (entity, slot) in later {
                 if let Some(route) = world.get_mut::<Route>(entity) {
-                    if route.points.len() < ROUTE_MAX {
-                        route.points.push(slot);
+                    if route.points.len() >= ROUTE_MAX {
+                        continue;
                     }
+                    route.points.push(slot);
                 } else {
                     let points = vec![slot];
                     world.insert(entity, Route { points }).expect("alive");
                 }
+                if taken == Taken::Refused {
+                    taken = Taken::Later;
+                }
             }
+            let to = to.clamp(Vec2::splat(-BOUND), Vec2::splat(BOUND));
+            show_order(world, to, taken, sounds);
         }
     }
 }
@@ -732,33 +840,41 @@ fn advance_routes(world: &mut World) {
     }
 }
 
-/// Has each selected unit hit the nearest enemy in its range once its cooldown ends.
+/// Has each selected unit hit the nearest enemy in its range once its cooldown ends, and shows it.
 /// Then removes what has no health left.
-fn fight(world: &mut World, scratch: &mut Scratch) {
+fn fight(world: &mut World, scratch: &mut Scratch, sounds: Option<Sounds>) {
     scratch.foes.clear();
     for (entity, _, at) in world.query::<(Entity, &Enemy, &Transform)>() {
         scratch.foes.push((entity, on_ground(at)));
     }
     scratch.hits.clear();
-    for (unit, attack, at) in world.query_mut::<(&Unit, &mut Attack, &Transform)>() {
+    for (entity, unit, attack, at) in world.query_mut::<(Entity, &Unit, &mut Attack, &Transform)>()
+    {
         attack.wait = attack.wait.saturating_sub(1);
         if !unit.selected || attack.wait > 0 {
             continue;
         }
-        let here = on_ground(at);
+        let from = on_ground(at);
         let nearest = (scratch.foes.iter())
-            .map(|&(foe, there)| (foe, (there - here).length()))
-            .filter(|&(_, away)| away <= attack.range)
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((foe, _)) = nearest {
-            scratch.hits.push((foe, attack.damage));
+            .map(|&(foe, to)| (foe, to, (to - from).length()))
+            .filter(|&(.., away)| away <= attack.range)
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        if let Some((foe, to, _)) = nearest {
             attack.wait = attack.cooldown;
+            scratch.hits.push(Hit {
+                unit: entity,
+                foe,
+                from,
+                to,
+                damage: attack.damage,
+            });
         }
     }
-    for &(foe, damage) in &scratch.hits {
-        if let Some(health) = world.get_mut::<Health>(foe) {
-            health.current -= damage;
+    for hit in &scratch.hits {
+        if let Some(health) = world.get_mut::<Health>(hit.foe) {
+            health.current -= hit.damage;
         }
+        show_attack(world, hit, sounds);
     }
     scratch.dead.clear();
     for (entity, health) in world.query::<(Entity, &Health)>() {
@@ -767,12 +883,229 @@ fn fight(world: &mut World, scratch: &mut Scratch) {
         }
     }
     for &entity in &scratch.dead {
+        if let Some(at) = world.get::<Transform>(entity) {
+            let at = on_ground(at);
+            show_end(world, at, sounds);
+        }
         // Fails only for an entity that's gone. A parent's removal may have taken it.
         #[expect(
             clippy::let_underscore_must_use,
             reason = "a parent removal may have taken the entity already"
         )]
         let _ = world.despawn(entity);
+    }
+}
+
+/// Removes each streak and ring whose time is up.
+fn let_pass(world: &mut World) {
+    let (passing, later) = world.query_deferred::<(Entity, &mut Passing)>();
+    for (entity, passing) in passing {
+        passing.left -= Tick::SECONDS;
+        if passing.left <= 0.0 {
+            later.despawn(entity);
+        }
+    }
+    world.apply_deferred();
+}
+
+/// Starts easing `field` of `entity`'s `component`, which it has.
+fn ease(world: &mut World, entity: Entity, curve: Curve, ease: Ease, tween: Tween) {
+    let tween = Tween {
+        curve,
+        ease,
+        ..tween
+    };
+    world.tween(entity, tween).expect("it has the field");
+}
+
+/// Closes a ring in on `at`, the place of an order, as x and z, and sounds the answer to it.
+fn show_order(world: &mut World, at: Vec2, taken: Taken, sounds: Option<Sounds>) {
+    let color = match taken {
+        Taken::Now => Vec4::new(0.25, 1.0, 0.3, 1.0),
+        Taken::Later => Vec4::new(0.2, 0.65, 1.0, 1.0),
+        Taken::Refused => Vec4::new(1.0, 0.12, 0.08, 1.0),
+    };
+    let ring = Circle {
+        color,
+        thickness: 0.2,
+        ..Circle::default()
+    };
+    // Over the selected units' rings.
+    let at = Transform::from_translation(above(at, 0.07))
+        .with_rotation(Quat::from_rotation_x(-FRAC_PI_2))
+        .with_scale(Vec3::splat(RING[0]));
+    let left = RING_SHOWS;
+    let ring = world.spawn((at, ring, Passing { left }));
+    let [wide, narrow] = RING.map(Vec3::splat);
+    let close = Tween::new("Transform", "scale", wide, narrow, left);
+    ease(world, ring, Curve::Cubic, Ease::Out, close);
+    let fade = Tween::new("Circle", "color.w", 1.0, 0.0, left);
+    ease(world, ring, Curve::Cubic, Ease::In, fade);
+    let Some(sounds) = sounds else {
+        return;
+    };
+    // A place added to a route answers a major third higher.
+    let (sound, pitch) = match taken {
+        Taken::Now => (sounds.order, 1.0),
+        Taken::Later => (sounds.order, 1.26),
+        Taken::Refused => (sounds.refused, 1.0),
+    };
+    let options = SoundOptions {
+        pitch,
+        ..SoundOptions::default()
+    };
+    world.play_sound_with(sound, Place::Nowhere, options);
+}
+
+/// Shows an attack: a flash at the unit, a streak of light from its side to the enemy's, and there
+/// sparks and the enemy's own flash.
+fn show_attack(world: &mut World, hit: &Hit, sounds: Option<Sounds>) {
+    let away = hit.to - hit.from;
+    let way = away.normalize_or(Vec2::X);
+    // Between the two's sides. A unit may stand in an enemy, whose streak is still seen.
+    let side = UNIT_BOX[0];
+    let length = (away.length() - 2.0 * side).max(side);
+    let start = hit.from + way * side;
+    let end = start + way * length;
+
+    let streak = Circle {
+        color: Vec4::new(2.5, 9.0, 14.0, 1.0),
+        fade: 0.8,
+        ..Circle::default()
+    };
+    // Flat, facing up, since the camera looks down.
+    let turn = Quat::from_rotation_y(libm::atan2f(-way.y, way.x));
+    let at = Transform::from_translation(above((start + end) / 2.0, SHOT_HEIGHT))
+        .with_rotation(turn * Quat::from_rotation_x(-FRAC_PI_2))
+        .with_scale(Vec3::new(length, SHOT_WIDTH, 1.0));
+    let left = SHOT;
+    let streak = world.spawn((at, streak, Passing { left }));
+    let thin = Tween::new("Transform", "scale.y", SHOT_WIDTH, SHOT_WIDTH / 4.0, left);
+    ease(world, streak, Curve::Linear, Ease::Out, thin);
+    let fade = Tween::new("Circle", "color.w", 1.0, 0.0, left);
+    ease(world, streak, Curve::Quad, Ease::In, fade);
+
+    let muzzle = ParticleEmitter {
+        color: [
+            Vec4::new(2.5, 9.0, 14.0, 1.0),
+            Vec4::new(0.5, 2.0, 4.0, 0.0),
+        ],
+        ..glow(0.9)
+    };
+    burst(world, above(start, SHOT_HEIGHT), Quat::IDENTITY, muzzle);
+    // Back along the shot and up, clear of the enemy.
+    let out = Vec3::new(-way.x, 1.0, -way.y).normalize();
+    let out = Quat::from_rotation_arc(Vec3::Y, out);
+    burst(world, above(end, SHOT_HEIGHT), out, sparks());
+
+    // An enemy's own color is its shape's, a child of it. This multiplies it.
+    let bright = Vec4::new(9.0, 9.0, 9.0, 1.0);
+    world.insert(hit.foe, Tint(bright)).expect("alive");
+    let calm = Tween::new("Tint", "0", bright, Vec4::ONE, FLASH);
+    ease(world, hit.foe, Curve::Quad, Ease::Out, calm);
+
+    play(world, sounds, |sounds| sounds.attack, Place::On(hit.unit));
+    let landed = Place::At(above(end, SHOT_HEIGHT));
+    play(world, sounds, |sounds| sounds.hit, landed);
+}
+
+/// Shows the end of what stood at `at`, as x and z: a flash, sparks, debris and smoke.
+fn show_end(world: &mut World, at: Vec2, sounds: Option<Sounds>) {
+    let middle = above(at, UNIT_BOX[1] / 2.0);
+    let flash = ParticleEmitter {
+        lifetime: [0.18, 0.18],
+        ..glow(3.4)
+    };
+    let sparks = ParticleEmitter {
+        burst_size: 40,
+        lifetime: [0.25, 0.7],
+        speed: [3.0, 9.0],
+        ..sparks()
+    };
+    let debris = ParticleEmitter {
+        burst_size: 18,
+        lifetime: [0.4, 0.8],
+        speed: [2.5, 6.5],
+        size: [0.3, 0.12],
+        stretch: 0.0,
+        color: [
+            Vec4::new(0.35, 0.04, 0.03, 1.0),
+            Vec4::new(0.05, 0.03, 0.03, 1.0),
+        ],
+        blend: ParticleBlend::Alpha,
+        lit: true,
+        ..sparks
+    };
+    let smoke = ParticleEmitter {
+        rate: 0.0,
+        burst_size: 12,
+        burst_count: 1,
+        lifetime: [0.6, 1.3],
+        speed: [0.4, 1.6],
+        shape: EmitterShape::Sphere { radius: 0.4 },
+        acceleration: Vec3::new(0.0, 1.5, 0.0),
+        drag: 1.5,
+        size: [0.7, 1.7],
+        color: [
+            Vec4::new(0.12, 0.11, 0.1, 0.7),
+            Vec4::new(0.2, 0.19, 0.18, 0.0),
+        ],
+        softness: 0.3,
+        lit: true,
+        ..ParticleEmitter::default()
+    };
+    for emitter in [smoke, debris, sparks, flash] {
+        burst(world, middle, Quat::IDENTITY, emitter);
+    }
+    play(world, sounds, |sounds| sounds.down, Place::At(middle));
+}
+
+/// Puts a one-shot emitter in the world, which goes once its particles are done.
+fn burst(world: &mut World, at: DVec3, turn: Quat, emitter: ParticleEmitter) {
+    let at = Transform::from_translation(at).with_rotation(turn);
+    world.spawn((at, emitter, DespawnWhenDone::default()));
+}
+
+/// One soft, still glow, `size` units across, which shrinks as it goes.
+fn glow(size: f32) -> ParticleEmitter {
+    ParticleEmitter {
+        rate: 0.0,
+        burst_size: 1,
+        burst_count: 1,
+        lifetime: [0.08, 0.08],
+        speed: [0.0, 0.0],
+        shape: EmitterShape::Point,
+        size: [size, size * 0.4],
+        color: [Vec4::new(5.0, 2.4, 0.7, 1.0), Vec4::new(2.0, 0.5, 0.1, 0.0)],
+        // So the ground doesn't cut a large one off.
+        softness: size * 0.3,
+        blend: ParticleBlend::Additive,
+        ..ParticleEmitter::default()
+    }
+}
+
+/// A burst of sparks along +Y.
+fn sparks() -> ParticleEmitter {
+    ParticleEmitter {
+        rate: 0.0,
+        burst_size: 16,
+        burst_count: 1,
+        lifetime: [0.15, 0.4],
+        speed: [2.5, 6.0],
+        shape: EmitterShape::Cone {
+            angle: 0.9,
+            radius: 0.05,
+        },
+        acceleration: Vec3::new(0.0, -9.81, 0.0),
+        drag: 0.5,
+        size: [0.2, 0.06],
+        stretch: 0.05,
+        color: [
+            Vec4::new(8.0, 4.0, 1.0, 1.0),
+            Vec4::new(2.5, 0.5, 0.05, 0.0),
+        ],
+        blend: ParticleBlend::Additive,
+        ..ParticleEmitter::default()
     }
 }
 
@@ -789,6 +1122,7 @@ mod tests {
         world.register::<Route>().expect("registers");
         world.register::<Enemy>().expect("registers");
         world.register::<Obstacle>().expect("registers");
+        world.register::<Passing>().expect("registers");
         world
     }
 
@@ -1022,6 +1356,104 @@ mod tests {
         run(&mut play, &mut world, cooldown);
         assert_eq!(world.get::<Health>(far).expect("alive").current, 50.0);
         assert_eq!(world.get::<Health>(bystander), Some(&health));
+    }
+
+    /// The rings and streaks in the world, each with its place.
+    fn passing(world: &World) -> Vec<(Circle, Transform)> {
+        (world.query::<(&Passing, &Circle, &Transform)>())
+            .map(|(_, circle, at)| (*circle, *at))
+            .collect()
+    }
+
+    fn emitters(world: &World) -> usize {
+        world.query::<&ParticleEmitter>().count()
+    }
+
+    #[test]
+    fn every_attack_shows_and_so_does_the_end_of_what_it_kills() {
+        let mut world = world();
+        let game = Game::new();
+        let mut play = game.play();
+        let hero = unit(&mut world, Vec2::new(1.0, 2.0));
+        let attack = Attack {
+            range: 6.0,
+            damage: 30.0,
+            cooldown: 64,
+            wait: 0,
+        };
+        world.insert(hero, attack).expect("alive");
+        let health = Health {
+            current: 50.0,
+            max: 50.0,
+        };
+        let foe = world.spawn((Enemy, health, Transform::from_xyz(4.0, 0.0, -2.0)));
+        run(&mut play, &mut world, 1);
+        assert_eq!((passing(&world).len(), emitters(&world)), (0, 0));
+
+        world.get_mut::<Unit>(hero).expect("alive").selected = true;
+        run(&mut play, &mut world, 1);
+        // The unit and the enemy are 5 apart, and the streak joins their sides.
+        let shown = passing(&world);
+        let [(_, streak)] = shown[..] else {
+            panic!("one streak, not {}", shown.len());
+        };
+        let half = (streak.rotation * Vec3::X * streak.scale.x / 2.0).as_dvec3();
+        let ends = [streak.translation - half, streak.translation + half];
+        let way = Vec2::new(0.6, -0.8) * UNIT_BOX[0];
+        let sides = [Vec2::new(1.0, 2.0) + way, Vec2::new(4.0, -2.0) - way];
+        for (end, side) in ends.into_iter().zip(sides) {
+            assert!((end - above(side, SHOT_HEIGHT)).length() < 1e-4, "{end}");
+        }
+        assert!((streak.rotation * Vec3::Z - Vec3::Y).length() < 1e-4);
+        assert!(world.get::<Tint>(foe).expect("it flashes").0.x > 1.0);
+        assert_eq!(emitters(&world), 2, "a muzzle's flash and sparks");
+
+        // All of it is over before the next attack.
+        run(&mut play, &mut world, 63);
+        assert_eq!((passing(&world).len(), emitters(&world)), (0, 0));
+        assert_eq!(world.get::<Tint>(foe), Some(&Tint(Vec4::ONE)));
+
+        run(&mut play, &mut world, 1);
+        assert!(!world.contains(foe));
+        assert_eq!(emitters(&world), 2 + 4, "the attack's and the end's");
+        run(&mut play, &mut world, 128);
+        assert_eq!((passing(&world).len(), emitters(&world)), (0, 0));
+    }
+
+    #[test]
+    fn every_order_shows_where_and_how_it_was_taken() {
+        let mut world = world();
+        let game = Game::new();
+        let mut play = game.play();
+        let walker = unit(&mut world, Vec2::new(-20.0, 0.0));
+        let order = |to: Vec2, queue| game.commands.push(Command::Order { to, queue });
+        let place = Vec2::new(20.0, 5.0);
+        order(place, false);
+        run(&mut play, &mut world, 1);
+        assert_eq!(passing(&world).len(), 0, "nothing is selected to take it");
+
+        world.get_mut::<Unit>(walker).expect("alive").selected = true;
+        let mut colors = Vec::new();
+        // One that it sets off on, as many as its route takes, and one more.
+        for nth in 0..ROUTE_MAX + 2 {
+            order(place, nth > 0);
+            run(&mut play, &mut world, 1);
+            let (ring, at) = *passing(&world).last().expect("a ring");
+            assert_eq!(on_ground(&at), place);
+            assert_eq!(at.scale, Vec3::splat(RING[0]), "it starts wide");
+            if colors.last() != Some(&ring.color) {
+                colors.push(ring.color);
+            }
+            run(&mut play, &mut world, 40);
+            assert_eq!(passing(&world).len(), 0, "it goes");
+        }
+        assert_eq!(colors.len(), 3, "sent, queued and refused differ");
+        let route = world.get::<Route>(walker).expect("queued");
+        assert_eq!(route.points, [place; ROUTE_MAX]);
+        order(Vec2::new(90.0, 0.0), false);
+        run(&mut play, &mut world, 1);
+        let (_, at) = *passing(&world).last().expect("a ring");
+        assert_eq!(on_ground(&at), Vec2::new(BOUND, 0.0), "where they go");
     }
 
     #[test]

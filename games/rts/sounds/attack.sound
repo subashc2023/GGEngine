@@ -1,0 +1,20 @@
+// A unit's attack: a short zap falling from 2,000 Hz over a soft thump. A group fires many at once,
+// so it's brief.
+Sound(
+    seconds: 0.24,
+    variants: 6,
+    level: 0.9,
+    layers: [
+        Noise(level: Envelope(decay: 0.025, peak: 0.35), filter: HighPass(hz: 2500)),
+        Tone(
+            wave: Saw,
+            hz: Curve([(0, Range(1850, 2250)), (0.07, 420), (0.16, 160)]),
+            level: Envelope(attack: 0.001, decay: 0.15, peak: 0.4),
+            filter: LowPass(hz: Curve([(0, 8000), (0.1, 1200)])),
+        ),
+        Tone(
+            hz: Curve([(0, Range(200, 240)), (0.08, 80)]),
+            level: Envelope(attack: 0.001, decay: 0.14, peak: 0.45),
+        ),
+    ],
+)
