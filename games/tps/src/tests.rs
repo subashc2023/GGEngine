@@ -146,11 +146,12 @@ fn a_shot_removes_the_target_it_hits() {
         &Command::Look {
             by: Vec2::new(0.0, -400.0),
         },
+        None,
     );
     run(&mut cx, &mut ticks, 2);
     let (_, _, forward) = view(cx.world()).expect("a camera");
     assert!(forward.y > 0.0, "looking up: {forward}");
-    apply(cx.world_mut(), &Command::Fire);
+    apply(cx.world_mut(), &Command::Fire, None);
     assert_eq!(targets(cx.world()), 5);
     // Aim at the red target from where the camera is, as the rig turns toward it.
     let (aimed, at) = {
@@ -173,7 +174,7 @@ fn a_shot_removes_the_target_it_hits() {
         }
         run(&mut cx, &mut ticks, 1);
     }
-    apply(cx.world_mut(), &Command::Fire);
+    apply(cx.world_mut(), &Command::Fire, None);
     // Knocked, not gone: it tumbles, and goes after TOPPLE seconds.
     assert_eq!(targets(cx.world()), 5);
     let fallen = *cx.world().get::<Target>(aimed).expect("it still tumbles");
@@ -181,7 +182,7 @@ fn a_shot_removes_the_target_it_hits() {
     let body = *cx.world().get::<RigidBody3D>(aimed).expect("a body");
     assert_eq!(body.body_type, BodyType::Dynamic);
     // A second shot at it scores nothing more.
-    apply(cx.world_mut(), &Command::Fire);
+    apply(cx.world_mut(), &Command::Fire, None);
     assert_eq!(
         cx.world().query::<&Score>().next().expect("a score").hits,
         1
@@ -195,6 +196,106 @@ fn a_shot_removes_the_target_it_hits() {
     let score = *cx.world().query::<&Score>().next().expect("a score");
     assert_eq!(score.hits, 1);
     assert_eq!(score.points, 3);
+}
+
+/// Every shot turns the player to face it, kicks and flashes the gun, and sends a round from it to
+/// where the shot lands, whether that's the ground, a target or nothing. Only a target marks the
+/// crosshair, and only what isn't one takes a mark, which goes in time.
+#[test]
+fn every_shot_shows_whatever_it_meets() {
+    let (mut cx, _, mut ticks) = loaded();
+    let count = |cx: &Context| {
+        let world = cx.world();
+        [
+            world.query::<&Round>().count(),
+            world.query::<&Mark>().count(),
+        ]
+    };
+    let gun = |cx: &Context| *cx.world().query::<&Gun>().next().expect("a gun");
+    run(&mut cx, &mut ticks, 64);
+    // Where it looks, and whether it leaves a mark and hits a target.
+    for (yaw, pitch, marks, hits) in [
+        (2.0, 0.4, 0, false),
+        (0.0, -0.2, 1, false),
+        (0.0, 0.0, 1, true),
+    ] {
+        // Until the last shot's round got there, and its kick and marker went.
+        run(&mut cx, &mut ticks, 128);
+        assert_eq!(count(&cx)[0], 0);
+        assert_eq!((gun(&cx).kick, gun(&cx).marker), (0.0, 0.0));
+        for look in cx.world_mut().query_mut::<&mut Look>() {
+            (look.yaw, look.pitch) = (yaw, pitch);
+        }
+        run(&mut cx, &mut ticks, 1);
+        if hits {
+            // A target where the crosshair is, 10 units past the camera.
+            let (_, eye, forward) = view(cx.world()).expect("a camera");
+            let target = cx
+                .world_mut()
+                .query_mut::<(&Target, &mut Transform)>()
+                .next();
+            let at = eye + (forward * 14.0).as_dvec3();
+            target.expect("a target").1.translation = at;
+            run(&mut cx, &mut ticks, 1);
+        }
+        apply(cx.world_mut(), &Command::Fire, None);
+        let aim = aimed(cx.world()).expect("it aims");
+        assert_eq!(count(&cx), [1, marks], "at {pitch}");
+        assert_eq!((gun(&cx).kick, gun(&cx).marker > 0.0), (1.0, hits));
+        let world = cx.world();
+        let at = world.get::<Transform>(aim.shooter).expect("placed");
+        let flat = |way: Vec3| way.with_y(0.0).normalize();
+        assert!(
+            flat(at.forward()).dot(flat(aim.way)) > 0.999,
+            "it faces its shot"
+        );
+        // Its way ends where the shot landed.
+        let (round, streak) = (world.query::<(&Round, &Transform)>()).next().expect("one");
+        let ahead = (round.left + ROUND_LENGTH / 2.0) * round.way;
+        let end = streak.translation + ahead.as_dvec3();
+        let landed = aim
+            .hit
+            .map_or(aim.from + (aim.way * RANGE).as_dvec3(), |hit| hit.point);
+        assert!((end - landed).length() < 0.05, "{end}, not {landed}");
+    }
+    run(&mut cx, &mut ticks, (MARK / Tick::SECONDS).ceil() as u64);
+    assert_eq!(count(&cx), [0, 0], "marks go");
+}
+
+/// A shot goes from the player to what the crosshair is on. So what stands between the camera and
+/// the player doesn't take it, and cover right before the player does.
+#[test]
+fn a_shot_leaves_the_player_and_not_the_camera() {
+    let (mut cx, _, mut ticks) = loaded();
+    run(&mut cx, &mut ticks, 64);
+    let fixed = RigidBody3D {
+        body_type: BodyType::Static,
+        ..RigidBody3D::default()
+    };
+    let hit = |cx: &Context| {
+        let aim = aimed(cx.world()).expect("it aims");
+        aim.hit.expect("the ground, at least").entity
+    };
+    let open = hit(&cx);
+    // Two units ahead of the camera, across all it sees, and short of the player.
+    let (_, eye, forward) = view(cx.world()).expect("a camera");
+    let at = Transform::from_translation(eye + (forward * 2.0).as_dvec3());
+    let behind = (at.with_scale(Vec3::new(0.5, 0.5, 0.1)), fixed);
+    let behind = cx
+        .world_mut()
+        .spawn((behind.0, behind.1, BoxCollider3D::default()));
+    run(&mut cx, &mut ticks, 2);
+    assert_eq!(hit(&cx), open);
+    cx.world_mut().despawn(behind).expect("alive");
+    // Before the player, off to the left of what the camera's middle passes.
+    let (_, at) = player(cx.world());
+    let cover = Transform::from_translation(at + DVec3::new(0.0, 0.0, -1.0));
+    let cover = cover.with_scale(Vec3::new(0.8, 2.0, 0.1));
+    let cover = cx
+        .world_mut()
+        .spawn((cover, fixed, BoxCollider3D::default()));
+    run(&mut cx, &mut ticks, 2);
+    assert_eq!(hit(&cx), cover);
 }
 
 /// A click grabs the cursor without firing. Escape releases the cursor and cancels aim.

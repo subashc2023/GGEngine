@@ -5,7 +5,15 @@
 //! - The mouse turns the camera while the cursor is grabbed (`Look`). The camera follows the
 //!   player over its shoulder (`CameraFollow`), pulled in by walls.
 //! - Holding the right button aims. Aiming zooms in over the shoulder and slows the walk.
-//! - The left button fires a ray from the view's center at the targets, which tumble over and go.
+//! - The left button fires at what the crosshair is on, which it turns red over a target. A target
+//!   tumbles over and goes.
+//! - Every shot answers, whatever it meets. The player turns to face it. The gun kicks, flashes and
+//!   sounds, and a round flies from its muzzle to where the shot lands (`Round`). A target throws
+//!   sparks, and the crosshair marks the hit. Anything else throws dust and keeps a mark for a
+//!   while (`Mark`).
+//!
+//! The gun is `models/blaster.model`, in the player's hand, and its sounds are the sound files in
+//! `sounds/`.
 //!
 //! Pickups spin and bob until the player walks into one. The HUD (`ui/hud.ui`) counts them and shows
 //! the controls. A click in the view grabs the cursor, and Escape lets it go.
@@ -18,14 +26,17 @@
     allow(clippy::let_underscore_must_use, reason = "tests discard freely")
 )]
 
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::{FRAC_PI_4, PI, TAU};
 use std::ops::ControlFlow;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use gg_engine::math::libm;
+use gg_engine::math::{Mat3, libm};
 use gg_engine::prelude::*;
-use gg_engine::{CursorGrab, Grab, Look, turn_looks};
+use gg_engine::{
+    Canvas, CursorGrab, DespawnWhenDone, EmitterShape, Grab, Hit3D, Light, Look, Parent,
+    ParticleBlend, ParticleEmitter, turn_looks,
+};
 
 #[cfg(test)]
 mod tests;
@@ -56,6 +67,76 @@ const REACH: f32 = 1.1;
 
 /// How far a shot goes, in units.
 const RANGE: f32 = 200.0;
+
+/// How long the player goes on facing the way it shot, in seconds.
+const FACES: f32 = 0.6;
+
+/// The gun in the player's hand, its child. It shows what the last shot did.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+struct Gun {
+    /// Where it's held, from the player, who faces -Z. Each tick places it from this, so a
+    /// `Transform` edit of its place doesn't last. Edit this instead.
+    rest: Vec3,
+    /// How far the last shot still kicks it back and spreads the crosshair, from 1 to 0.
+    #[reflect(min = 0.0, max = 1.0)]
+    kick: f32,
+    /// How many seconds the crosshair still marks the last hit.
+    #[reflect(min = 0.0)]
+    marker: f32,
+}
+
+/// The end of a gun's barrel, a child of the gun: a glow and a light, which each shot flashes.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+struct Muzzle {
+    /// How bright the flash still is, from 1 to 0.
+    #[reflect(min = 0.0, max = 1.0)]
+    flash: f32,
+    /// Its light's intensity at its brightest, in candela.
+    #[reflect(min = 0.0, default = 40_000.0)]
+    light: f32,
+}
+
+/// A shot's round, on its way to where its ray landed. It's only seen: the ray has already hit.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+struct Round {
+    /// Its way, of length 1.
+    way: Vec3,
+    /// How much further its tip goes, in units. It's gone the tick after it gets there.
+    left: f32,
+}
+
+/// A shot's mark on a wall, a crate or the floor.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+struct Mark {
+    /// How many seconds it stays. It fades out over the last of them.
+    #[reflect(min = 0.0)]
+    left: f32,
+}
+
+/// The turn that points the blaster's model, whose barrel is along +Z, ahead of the player.
+const AHEAD: Quat = Quat::from_xyzw(0.0, 1.0, 0.0, 0.0);
+
+/// How long the gun kicks and its muzzle flashes, in seconds.
+const KICK: f32 = 0.16;
+const MUZZLE_FLASH: f32 = 0.05;
+
+/// How long the crosshair marks a hit, in seconds.
+const MARKER: f32 = 0.22;
+
+/// How fast a round flies, in units a second, and how long it is, in units.
+const ROUND_SPEED: f32 = 120.0;
+const ROUND_LENGTH: f32 = 2.2;
+
+/// How wide a round is as it leaves, and how much wider it gets a unit it flies, in units. So the
+/// shooter sees it as wide all the way.
+const ROUND_WIDTH: f32 = 0.11;
+const ROUND_WIDENS: f32 = 0.009;
+
+/// How long a mark stays, in seconds, how much of that it glows for, and how much it fades out
+/// over.
+const MARK: f32 = 12.0;
+const MARK_COOLS: f32 = 1.2;
+const MARK_FADE: f32 = 2.0;
 
 /// What the keys steer.
 /// It walks `speed` units a second and turns toward where it walks.
@@ -95,6 +176,9 @@ struct Player {
     cooldown: f32,
     /// The way a roll goes, on the level, of length 1, as set where the roll started.
     roll_way: Vec2,
+    /// Seconds it still faces the camera's way after a shot, as it does while aiming.
+    #[reflect(min = 0.0)]
+    faces: f32,
 }
 
 /// Puts its entity, a camera, behind its [`CameraFollow`]'s target's shoulder, turned by its
@@ -192,6 +276,15 @@ enum Act {
     Fire,
 }
 
+/// The game's sounds, from `sounds/`.
+#[derive(Clone, Copy)]
+struct Sounds {
+    shot: Sound,
+    /// A target hit, and anything else.
+    hit: Sound,
+    impact: Sound,
+}
+
 /// The game's layer.
 struct Game {
     actions: Actions<Act>,
@@ -251,26 +344,33 @@ impl Game {
     }
 }
 
-/// The game's ticks: the commands, then the player, the level, the step, the rigs and cameras,
-/// and the scripts.
+/// The game's ticks: the rounds and marks of earlier shots, the commands, then the player, the
+/// level, the step, the rigs and cameras, the gun and the scripts.
 struct Play {
     commands: Queued<Command>,
+    sounds: Option<Sounds>,
     scripts: Scripts,
 }
 
 impl Ticker for Play {
     fn tick(&mut self, world: &mut World, _: Tick) {
+        // First, so that a shot's round shows at the muzzle for a tick.
+        fly_rounds(world);
+        fade_marks(world);
         for command in self.commands.drain() {
-            apply(world, &command);
+            apply(world, &command, self.sounds);
         }
         act(world);
         walk(world);
         fall_away(world);
         float(world);
         collect(world);
+        // Animation's step ends the sparks that are done.
+        step_animation(world);
         step_physics(world);
         orbit(world);
         step_cameras(world);
+        hold_gun(world);
         self.scripts.run(world);
     }
 
@@ -279,16 +379,69 @@ impl Ticker for Play {
     }
 }
 
+/// Draws the crosshair in the middle of `canvas`: a dot and four bars, red `on_target`. A shot
+/// spreads the bars, and how far the rig has zoomed in, `aim`, closes them. Four more cross them
+/// for a moment after a hit.
+fn draw_crosshair(canvas: &mut Canvas<'_>, gun: Option<Gun>, aim: f32, on_target: bool) {
+    // A bar of `size` from `from` out, each way, turned by `turn`, over a dark edge that shows it
+    // on anything.
+    let mut bars = |turn: f32, from: f32, size: Vec2, color: Vec4| {
+        let length = size.x;
+        let edge = (size + 2.5, Vec4::new(0.0, 0.0, 0.0, 0.45 * color.w));
+        for (size, color) in [edge, (size, color)] {
+            let sprite = Sprite {
+                color,
+                ..Sprite::default()
+            };
+            for quarter in 0..4 {
+                let turn = Quat::from_rotation_z(turn + PI / 2.0 * quarter as f32);
+                let middle = turn * Vec3::new(from + length / 2.0, 0.0, 0.0);
+                let at = Mat4::from_scale_rotation_translation(size.extend(1.0), turn, middle);
+                canvas.draw_sprite(at, sprite);
+            }
+        }
+    };
+    let color = match on_target {
+        true => Vec4::new(1.0, 0.16, 0.1, 0.95),
+        false => Vec4::new(1.0, 1.0, 1.0, 0.85),
+    };
+    let spread = gun.map_or(0.0, |gun| 14.0 * gun.kick);
+    let apart = 11.0 - 5.0 * aim + spread;
+    bars(0.0, apart, Vec2::new(10.0, 3.0), color);
+    if let Some(gun) = gun.filter(|gun| gun.marker > 0.0) {
+        let color = Vec4::new(1.0, 1.0, 1.0, gun.marker / MARKER);
+        bars(FRAC_PI_4, 16.0, Vec2::new(16.0, 4.0), color);
+    }
+    let dot = Sprite {
+        color,
+        ..Sprite::default()
+    };
+    canvas.draw_sprite(Mat4::from_scale(Vec3::new(3.0, 3.0, 1.0)), dot);
+}
+
 impl Layer for Game {
-    /// Registers the game's components, which the start scene names, and loads its script.
+    /// Registers the game's components, which the start scene names, and loads its sounds and
+    /// script.
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         // Registered first: the script names Score.
-        cx.world_mut()
-            .register_all::<(Player, Rig, Look, Target, Pickup, Score)>()?;
+        let world = cx.world_mut();
+        world.register_all::<(Player, Rig, Look, Target, Pickup, Score)>()?;
+        world.register_all::<(Gun, Muzzle, Round, Mark)>()?;
+        let sound =
+            |cx: &mut Context, name: &str| cx.add_sound(name, format!("sounds/{name}.sound"));
+        let sounds = Some(Sounds {
+            shot: sound(cx, "shot")?,
+            hit: sound(cx, "hit")?,
+            impact: sound(cx, "impact")?,
+        });
         let mut scripts = Scripts::new()?;
         scripts.load_folder(cx, "scripts")?;
         let commands = self.commands.queued();
-        self.play = Some(Play { commands, scripts });
+        self.play = Some(Play {
+            commands,
+            sounds,
+            scripts,
+        });
         self.hud = Some(cx.add_ui("hud", "ui/hud.ui")?);
         Ok(())
     }
@@ -322,10 +475,12 @@ impl Layer for Game {
                    button aims only while the cursor is grabbed";
         let fire = format!(
             "A click in the view grabs the cursor, unless it is over the UI, and fires nothing. \
-             Once it's grabbed, each click fires a ray from the camera's center, as a pad's \
-             trigger does at any time, knocking over the `Target` it hits first, up to {RANGE} \
-             units: it tumbles {TOPPLE} seconds, then goes. A hit adds to `Score.hits` and \
-             `Score.points`, once for each target"
+             Once it's grabbed, each click fires from the player at what the crosshair is on, as a \
+             pad's trigger does at any time, up to {RANGE} units: cover beside the player stops \
+             it. The player turns to face it. A `Target` it hits tumbles {TOPPLE} seconds, then \
+             goes. A hit adds to `Score.hits` and `Score.points`, once for each target. Anything \
+             else throws dust and keeps a `Mark` for {MARK} seconds. Each shot kicks the `Gun` \
+             and sends a `Round`"
         );
         controls.described = [
             ("Steer", walk),
@@ -358,6 +513,14 @@ impl Layer for Game {
             hud.set(&mut uis, "pickups", pickups);
             hud.draw(cx);
         }
+        let world = cx.world();
+        let gun = world.query::<&Gun>().next().copied();
+        let rig = world.query::<&Rig>().next().copied();
+        let on = aimed(world).and_then(|aimed| world.get::<Target>(aimed.hit?.entity));
+        let on_target = on.is_some_and(|target| target.fall <= 0.0);
+        if let Some(rig) = rig {
+            draw_crosshair(&mut cx.canvas([Align::Center; 2]), gun, rig.aim, on_target);
+        }
         self.grab
             .set_allowed(cx.world().query::<&Rig>().next().is_some());
         cx.set_stick_as_mouse(Some(Stick::Right));
@@ -389,7 +552,7 @@ impl Layer for Game {
 }
 
 /// Applies `command` to `world`.
-fn apply(world: &mut World, command: &Command) {
+fn apply(world: &mut World, command: &Command, sounds: Option<Sounds>) {
     match *command {
         Command::Look { by } => turn_looks(world, by),
         Command::Aim { on } => {
@@ -397,7 +560,7 @@ fn apply(world: &mut World, command: &Command) {
                 rig.aiming = on;
             }
         }
-        Command::Fire => fire(world),
+        Command::Fire => fire(world, sounds),
     }
 }
 
@@ -420,28 +583,271 @@ fn view(world: &World) -> Option<(Option<Entity>, DVec3, Vec3)> {
     Some((follow.target, at.translation, at.forward()))
 }
 
-/// Shoots a ray from the camera's middle, knocking over the target it hits first.
-fn fire(world: &mut World) {
-    let Some((shooter, origin, direction)) = view(world) else {
+/// Where a rig aims, from the player it follows.
+struct Aimed {
+    shooter: Entity,
+    /// The player's middle, at the gun's height, where a shot sets out from.
+    from: DVec3,
+    /// Where the camera is.
+    eye: DVec3,
+    /// From `from` toward what the crosshair is on, of length 1.
+    way: Vec3,
+    /// What a shot hits first, if anything within [`RANGE`]: what the crosshair is on, unless
+    /// something beside the player is in the way.
+    hit: Option<Hit3D>,
+}
+
+/// Aims from the player at what the camera's middle shows.
+///
+/// The camera looks past the player from behind, so its ray starts abreast of the player. What
+/// stands between the two is never aimed at.
+fn aimed(world: &World) -> Option<Aimed> {
+    let (shooter, eye, forward) = view(world)?;
+    let shooter = shooter?;
+    let player = world.get::<Transform>(shooter)?.translation;
+    let height = world.query::<&Gun>().next().map_or(0.0, |gun| gun.rest.y);
+    let from = player + DVec3::Y * f64::from(height);
+    let abreast = (from - eye).as_vec3().dot(forward).max(0.0);
+    let cast = |origin: DVec3, way: Vec3, range: f32| {
+        let mut ray = Ray::new(origin, way).within(range);
+        ray.exclude = Some(shooter);
+        world.cast_ray(ray)
+    };
+    let start = eye + (forward * abreast).as_dvec3();
+    let seen = cast(start, forward, RANGE);
+    let on = seen.map_or(start + (forward * RANGE).as_dvec3(), |hit| hit.point);
+    let way = (on - from).as_vec3().try_normalize()?;
+    let hit = cast(from, way, RANGE);
+    Some(Aimed {
+        shooter,
+        from,
+        eye,
+        way,
+        hit,
+    })
+}
+
+/// Fires at what the crosshair is on, knocks it over if it's a target, and shows the shot whether
+/// it's a target, a wall or nothing.
+fn fire(world: &mut World, sounds: Option<Sounds>) {
+    let Some(Aimed {
+        shooter,
+        from,
+        eye,
+        way,
+        hit,
+    }) = aimed(world)
+    else {
         return;
     };
-    let mut ray = Ray::new(origin, direction).within(RANGE);
-    ray.exclude = shooter;
-    let Some(hit) = world.cast_ray(ray) else {
-        return;
-    };
-    let Some(&Target { points, fall }) = world.get::<Target>(hit.entity) else {
-        return;
-    };
-    // One already down scores nothing more.
-    if fall > 0.0 {
-        return;
+    // The player faces the shot at once, so its gun points along it.
+    let facing = libm::atan2f(-way.x, -way.z).rem_euclid(TAU);
+    let turn = Quat::from_rotation_y(facing);
+    let mut middle = from;
+    if let Some((player, at)) = world.fetch_mut::<(&mut Player, &mut Transform)>(shooter) {
+        (player.facing, player.faces) = (facing, FACES);
+        at.rotation = turn;
+        middle = at.translation;
     }
-    knock(world, hit.entity, direction);
-    for score in world.query_mut::<&mut Score>() {
-        score.hits += 1;
-        score.points += points;
-        score.last = hit.point.as_vec3();
+    let target = hit.map(|hit| world.get::<Target>(hit.entity).copied());
+    let struck = match (hit, target) {
+        // One already down scores nothing more.
+        (Some(hit), Some(Some(target))) => {
+            spawn_sparks(world, hit);
+            play(world, sounds, |sounds| sounds.hit, Place::At(hit.point));
+            if target.fall <= 0.0 {
+                knock(world, hit.entity, way);
+                for score in world.query_mut::<&mut Score>() {
+                    score.hits += 1;
+                    score.points += target.points;
+                    score.last = hit.point.as_vec3();
+                }
+            }
+            true
+        }
+        (Some(hit), _) => {
+            spawn_impact(world, hit);
+            play(world, sounds, |sounds| sounds.impact, Place::At(hit.point));
+            false
+        }
+        _ => false,
+    };
+    if let Some(muzzle) = muzzle(world) {
+        let end = hit.map_or(from + (way * RANGE).as_dvec3(), |hit| hit.point);
+        spawn_round(world, middle + (turn * muzzle).as_dvec3(), end, eye);
+    }
+    for gun in world.query_mut::<&mut Gun>() {
+        gun.kick = 1.0;
+        if struck {
+            gun.marker = MARKER;
+        }
+    }
+    for muzzle in world.query_mut::<&mut Muzzle>() {
+        muzzle.flash = 1.0;
+    }
+    for shake in world.query_mut::<&mut CameraShake>() {
+        shake.add(0.3);
+    }
+    play(world, sounds, |sounds| sounds.shot, Place::On(shooter));
+    let duration = Duration::from_millis(70);
+    let (low, high) = (0.25, 0.6);
+    world.rumble(
+        0,
+        Rumble {
+            low,
+            high,
+            duration,
+        },
+    );
+}
+
+/// Plays `of` the game's sounds from `place`, once they're loaded.
+fn play(world: &mut World, sounds: Option<Sounds>, of: fn(&Sounds) -> Sound, place: Place) {
+    if let Some(sounds) = &sounds {
+        world.play_sound(of(sounds), place);
+    }
+}
+
+/// Where the barrel of the gun ends as it rests, from the player.
+fn muzzle(world: &World) -> Option<Vec3> {
+    let (_, muzzle, gun) = world.query::<(&Muzzle, &Transform, &Parent)>().next()?;
+    let (held, at) = (world.get::<Gun>(gun.0)?, world.get::<Transform>(gun.0)?);
+    Some(held.rest + AHEAD * (at.scale * muzzle.translation.as_vec3()))
+}
+
+/// Sends a round from `from` to `to`, a streak of light one [`ROUND_LENGTH`] long unless it hasn't
+/// the room. It's flat, and faces `eye`, past which it flies.
+fn spawn_round(world: &mut World, from: DVec3, to: DVec3, eye: DVec3) {
+    let there = (to - from).as_vec3();
+    let (Some(way), distance) = (there.try_normalize(), there.length()) else {
+        return;
+    };
+    let length = distance.min(ROUND_LENGTH);
+    let facing = (eye - from).as_vec3().reject_from_normalized(way);
+    let facing = (facing.try_normalize()).unwrap_or_else(|| way.any_orthonormal_vector());
+    let turn = Mat3::from_cols(way, facing.cross(way), facing);
+    let at = Transform::from_translation(from + (way * length / 2.0).as_dvec3())
+        .with_rotation(Quat::from_mat3(&turn))
+        .with_scale(Vec3::new(length, ROUND_WIDTH, 1.0));
+    let light = Circle {
+        color: Vec4::new(12.0, 5.5, 1.6, 1.0),
+        fade: 0.7,
+        ..Circle::default()
+    };
+    let left = distance - length;
+    world.spawn((at, light, Round { way, left }));
+}
+
+/// Flies each round on, and removes those that got where they were going.
+fn fly_rounds(world: &mut World) {
+    let (rounds, later) = world.query_deferred::<(Entity, &mut Round, &mut Transform)>();
+    for (entity, round, at) in rounds {
+        if round.left <= 0.0 {
+            later.despawn(entity);
+            continue;
+        }
+        let step = round.left.min(ROUND_SPEED * Tick::SECONDS);
+        at.translation += (round.way * step).as_dvec3();
+        at.scale.y += ROUND_WIDENS * step;
+        round.left -= step;
+    }
+    world.apply_deferred();
+}
+
+/// Cools each mark, fades it over its last [`MARK_FADE`] seconds, then removes it.
+fn fade_marks(world: &mut World) {
+    let (marks, later) = world.query_deferred::<(Entity, &mut Mark, &mut Circle)>();
+    for (entity, mark, circle) in marks {
+        mark.left -= Tick::SECONDS;
+        circle.color = mark_color(mark.left);
+        if mark.left <= 0.0 {
+            later.despawn(entity);
+        }
+    }
+    world.apply_deferred();
+}
+
+/// The color of a mark with `left` seconds to stay: glowing as it's made, and scorched once it has
+/// cooled.
+fn mark_color(left: f32) -> Vec4 {
+    let heat = (1.0 - (MARK - left) / MARK_COOLS).max(0.0);
+    let glow = Vec3::new(7.0, 1.9, 0.25) * heat * heat;
+    let shown = (left / MARK_FADE).clamp(0.0, 1.0);
+    (Vec3::splat(0.01) + glow).extend(0.85 * shown)
+}
+
+/// Throws dust and a few sparks out of the surface a shot hit, along its normal, and marks it.
+fn spawn_impact(world: &mut World, hit: Hit3D) {
+    let out = Quat::from_rotation_arc(Vec3::Y, hit.normal);
+    let at = Transform::from_translation(hit.point + (hit.normal * 0.02).as_dvec3());
+    let dust = ParticleEmitter {
+        rate: 0.0,
+        burst_size: 9,
+        burst_count: 1,
+        lifetime: [0.25, 0.6],
+        speed: [0.6, 2.4],
+        shape: EmitterShape::Cone {
+            angle: 0.7,
+            radius: 0.03,
+        },
+        acceleration: Vec3::new(0.0, 0.4, 0.0),
+        drag: 3.0,
+        size: [0.1, 0.45],
+        color: [
+            Vec4::new(0.95, 0.85, 0.75, 0.6),
+            Vec4::new(0.95, 0.85, 0.75, 0.0),
+        ],
+        softness: 0.1,
+        lit: true,
+        ..ParticleEmitter::default()
+    };
+    world.spawn((at.with_rotation(out), dust, DespawnWhenDone::default()));
+    let sparks = ParticleEmitter {
+        burst_size: 10,
+        lifetime: [0.08, 0.2],
+        speed: [3.0, 7.0],
+        ..sparks()
+    };
+    world.spawn((at.with_rotation(out), sparks, DespawnWhenDone::default()));
+    let mark = Circle {
+        color: mark_color(MARK),
+        fade: 0.5,
+        ..Circle::default()
+    };
+    let flat = at
+        .with_rotation(Quat::from_rotation_arc(Vec3::Z, hit.normal))
+        .with_scale(Vec3::splat(0.16));
+    world.spawn((flat, mark, Mark { left: MARK }));
+}
+
+/// Bursts sparks out of the surface a shot hit, along its normal. They go once they're done.
+fn spawn_sparks(world: &mut World, hit: Hit3D) {
+    let at = Transform::from_translation(hit.point + (hit.normal * 0.02).as_dvec3())
+        .with_rotation(Quat::from_rotation_arc(Vec3::Y, hit.normal));
+    world.spawn((at, sparks(), DespawnWhenDone::default()));
+}
+
+/// A burst of sparks along +Y.
+fn sparks() -> ParticleEmitter {
+    ParticleEmitter {
+        rate: 0.0,
+        burst_size: 24,
+        burst_count: 1,
+        lifetime: [0.15, 0.4],
+        speed: [3.0, 7.0],
+        shape: EmitterShape::Cone {
+            angle: 0.9,
+            radius: 0.02,
+        },
+        acceleration: Vec3::new(0.0, -9.81, 0.0),
+        drag: 0.5,
+        size: [0.35, 0.06],
+        color: [
+            Vec4::new(6.0, 3.0, 0.8, 1.0),
+            Vec4::new(2.0, 0.4, 0.05, 0.0),
+        ],
+        blend: ParticleBlend::Additive,
+        ..ParticleEmitter::default()
     }
 }
 
@@ -528,6 +934,7 @@ fn walk(world: &mut World) {
         let speed = player.speed + (player.aim_speed - player.speed) * aim;
         player.cooldown = (player.cooldown - dt).max(0.0);
         player.rolling = (player.rolling - dt).max(0.0);
+        player.faces = (player.faces - dt).max(0.0);
         if player.dodge && player.cooldown <= 0.0 && character.grounded {
             // The way it walks, else the way it faces.
             let way = if across.xz().length_squared() > 1e-6 {
@@ -550,8 +957,8 @@ fn walk(world: &mut World) {
             continue;
         }
         character.velocity = (across * speed).with_y(up);
-        // Facing the camera's way while aiming, else the way it walks.
-        let wants = if aiming {
+        // Facing the camera's way while aiming and just after a shot, else the way it walks.
+        let wants = if aiming || player.faces > 0.0 {
             Some(yaw)
         } else {
             (across.xz().length_squared() > 1e-6).then(|| libm::atan2f(-across.x, -across.z))
@@ -584,5 +991,29 @@ fn orbit(world: &mut World) {
         follow.aim = pivot;
         follow.offset = pivot + turn * Vec3::new(shoulder, 0.0, distance);
         at.rotation = turn;
+    }
+}
+
+/// Holds each gun where it rests, along the look, kicked back by its last shot, and lets its
+/// muzzle's flash die down.
+fn hold_gun(world: &mut World) {
+    let dt = Tick::SECONDS;
+    // Level while the player faces its own way.
+    let rig = world.query::<(&Rig, &Look)>().next();
+    let (aim, pitch) = rig.map_or((0.0, 0.0), |(rig, look)| (rig.aim, look.pitch));
+    let shot = world.query::<&Player>().any(|player| player.faces > 0.0);
+    let pitch = pitch * if shot { 1.0 } else { aim };
+    for (gun, at) in world.query_mut::<(&mut Gun, &mut Transform)>() {
+        // Sharp at first, then settling.
+        let kick = gun.kick * gun.kick;
+        at.translation = (gun.rest + Vec3::new(0.0, 0.02 * kick, 0.14 * kick)).as_dvec3();
+        at.rotation = Quat::from_rotation_x(pitch + 0.3 * kick) * AHEAD;
+        gun.kick = (gun.kick - dt / KICK).max(0.0);
+        gun.marker = (gun.marker - dt).max(0.0);
+    }
+    for (muzzle, glow, light) in world.query_mut::<(&mut Muzzle, &mut Circle, &mut Light)>() {
+        glow.color.w = muzzle.flash;
+        light.intensity = muzzle.light * muzzle.flash;
+        muzzle.flash = (muzzle.flash - dt / MUZZLE_FLASH).max(0.0);
     }
 }

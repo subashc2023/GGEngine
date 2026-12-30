@@ -18,6 +18,13 @@
                 lag: 0.0,
                 pull_in: 0.2,
             ),
+            CameraShake: (
+                trauma: 0.0,
+                decay: 3.0,
+                amplitude: 0.3,
+                roll: 0.05,
+                frequency: 15.0,
+            ),
             Look: (
                 yaw: 0.0,
                 pitch: -0.2,
@@ -332,6 +339,7 @@
                 rolling: 0.0,
                 cooldown: 0.0,
                 roll_way: (0.0, 0.0),
+                faces: 0.0,
             ),
             Transform: (
                 translation: (0.0, 1.0, 2.0),
@@ -364,6 +372,39 @@
                 translation: (0.0, 2.0, 30.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (62.0, 4.0, 1.0),
+            ),
+        ),
+        "7c16177994e9bfc7": (
+            Billboard: (
+                pivot: (0.0, 0.0),
+            ),
+            Circle: (
+                color: (3.6, 2.0, 0.7, 0.0),
+                thickness: 1.0,
+                fade: 1.0,
+            ),
+            Light: (
+                kind: Point,
+                color: (1.0, 0.7, 0.35),
+                intensity: 0.0,
+                range: Some(9.0),
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: false,
+                shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
+            ),
+            Muzzle: (
+                flash: 0.0,
+                light: 60000.0,
+            ),
+            Name: ("Muzzle"),
+            Parent: ("ec1443743ed18a3e"),
+            Transform: (
+                translation: (0.0, 0.172, 0.3),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.2, 0.2, 0.2),
             ),
         ),
         "7f00b1baf755b824": (
@@ -705,6 +746,21 @@
                 translation: (30.5, 2.0, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 4.0, 62.0),
+            ),
+        ),
+        "ec1443743ed18a3e": (
+            Gun: (
+                rest: (0.56, -0.05, -0.3),
+                kick: 0.0,
+                marker: 0.0,
+            ),
+            ModelRoot: ("584bf14d3d3a353b"),
+            Name: ("Gun"),
+            Parent: ("74f6e829d918c205"),
+            Transform: (
+                translation: (0.56, -0.05, -0.3),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (1.7, 1.7, 1.7),
             ),
         ),
         "f25258aca03ba7a6": (

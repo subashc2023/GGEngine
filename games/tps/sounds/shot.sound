@@ -1,0 +1,24 @@
+// A blaster's shot: a crack, a zap falling from 1,500 Hz, a thump under them, and the room after.
+Sound(
+    seconds: 0.45,
+    variants: 4,
+    level: 0.7,
+    layers: [
+        Noise(level: Envelope(decay: 0.05, peak: 0.55), filter: HighPass(hz: 1400)),
+        Tone(
+            wave: Saw,
+            hz: Curve([(0, Range(1400, 1600)), (0.09, 240), (0.2, 90)]),
+            level: Envelope(attack: 0.001, decay: 0.2, peak: 0.4),
+            filter: LowPass(hz: Curve([(0, 7000), (0.12, 900)])),
+        ),
+        Tone(
+            hz: Curve([(0, Range(170, 190)), (0.1, 52)]),
+            level: Envelope(attack: 0.001, decay: 0.24, peak: 0.65),
+        ),
+        Noise(
+            color: Pink,
+            level: Envelope(attack: 0.01, decay: 0.42, peak: 0.16),
+            filter: LowPass(hz: 1300),
+        ),
+    ],
+)

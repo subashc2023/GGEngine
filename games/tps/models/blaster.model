@@ -1,0 +1,22 @@
+-- A blaster, 0.4 m long: a slab-sided body, a square barrel that glows at its mouth, a raked grip.
+-- Its barrel's mouth is at {0, -0.277, 0.172}.
+local steel, dark, trim = "#5b6675", "#22272f", "#e8762c"
+local function made(shape, color, rough)
+    return shape:paint(color):surface{ rough = rough or 0.45, metal = 0.4 }
+end
+local body = made(gg.box({0, 0, 0}, {0.052, 0.24, 0.078}, 0.012, {facets = 2}), steel)
+local spine = made(gg.box({0, 0.005, 0.046}, {0.03, 0.2, 0.022}, 0.006, {facets = 1}), dark)
+local barrel = made(gg.box({0, -0.19, 0.012}, {0.036, 0.16, 0.04}, 0.007, {facets = 1}), dark, 0.35)
+local ring = made(gg.box({0, -0.262, 0.012}, {0.046, 0.022, 0.05}, 0.008, {facets = 1}), trim)
+local mouth = gg.box({0, -0.274, 0.012}, {0.018, 0.006, 0.02}, 0)
+    :paint("#ffd9a0"):surface{ glow = 2, glow_color = "#ff9a3c" }
+local stripe = made(gg.box({0.0265, -0.02, 0.006}, {0.005, 0.14, 0.014}, 0), trim):mirrored()
+local grip = made(gg.box({0, 0, 0}, {0.04, 0.06, 0.14}, 0.014, {facets = 2}), dark, 0.8)
+    :turned("x", -16):moved({0, 0.085, -0.085})
+local guard = made(gg.box({0, 0.012, -0.046}, {0.016, 0.08, 0.026}, 0.003), dark)
+local sight = made(gg.box({0, -0.09, 0.062}, {0.012, 0.03, 0.016}, 0.003), trim)
+local parts = { body, spine, barrel, ring, mouth, stripe, grip, guard, sight }
+for i, part in parts do
+    parts[i] = part:moved({0, 0, 0.16})
+end
+return { parts = parts }
