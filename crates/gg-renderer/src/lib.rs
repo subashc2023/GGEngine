@@ -30,9 +30,9 @@
 //! through a lens's vignette, chromatic aberration and grain, and tonemapped for an SDR or HDR
 //! display. A menu can have it all out of focus behind it.
 //!
-//! Picks read back the ID of the draw at a pixel. An outline rings what the view shows of a set of
-//! IDs. Each frame's passes are a render graph, which places their barriers and makes the view's
-//! images and the shadow maps.
+//! Picks read back the ID of the draw at a pixel. An outline rings the shape a set of IDs' draws
+//! make, whatever is in front. Each frame's passes are a render graph, which places their barriers
+//! and makes the view's images and the shadow maps.
 
 #![cfg_attr(
     test,
@@ -703,7 +703,7 @@ impl Renderer {
     /// Renders a frame from `data` and presents it.
     ///
     /// It reads `data.picks`, unless `data.read_picks` is false, and answers picks as [`PixelPick`]
-    /// says. Then it outlines what `data.outline` says from this frame's IDs.
+    /// says. Then it outlines what `data.outline` says.
     ///
     /// Returns `false` when there was nothing to render into, such as when the window is minimized.
     /// It does so too when GPU memory has no room for the frame's buffers. The meshes and textures

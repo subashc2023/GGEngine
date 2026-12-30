@@ -693,6 +693,37 @@ impl Kept {
         })
     }
 
+    /// Calls `each` with every instance of one of `ids`, which are sorted, in draw order: its run,
+    /// its transform, its ID, and its parameters' bytes, as many as any draw's.
+    ///
+    /// Each run looks up the fewer of its instances and `ids` among the other, which are both in
+    /// the IDs' order.
+    pub(crate) fn each_of(&self, ids: &[u64], mut each: impl FnMut(&SceneRun, Mat4, u64, &[u8])) {
+        for run in &self.runs {
+            let members = &self.members[run.first as usize..(run.first + run.count) as usize];
+            let mut found = |member: &Member| {
+                let record = &self.records[member.slot as usize];
+                let transform = Mat4::from_cols_array(&record.transform);
+                each(
+                    run,
+                    transform,
+                    member.id,
+                    bytemuck::cast_slice(&record.params),
+                );
+            };
+            if members.len() <= ids.len() {
+                let held = |member: &&Member| ids.binary_search(&member.id).is_ok();
+                members.iter().filter(held).for_each(found);
+                continue;
+            }
+            for &id in ids {
+                let first = members.partition_point(|member| member.id < id);
+                let of_id = members[first..].iter().take_while(|member| member.id == id);
+                of_id.for_each(&mut found);
+            }
+        }
+    }
+
     /// Number of tracked slots up to the last live instance.
     pub(crate) fn slot_count(&self) -> usize {
         self.slots.len()

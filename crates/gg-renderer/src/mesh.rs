@@ -23,6 +23,7 @@ mod casters;
 mod cull;
 mod draw;
 mod lamp_casters;
+mod outlined;
 mod pipelines;
 mod registry;
 mod scene;
@@ -38,6 +39,7 @@ pub(crate) use cull::{COUNTS, CullBase, CullPlan, CullView, Culling, FIRST, coun
 pub(crate) use cull::{GATHER_SPIRV, PYRAMID_SPIRV};
 pub(crate) use draw::{Casting, FrameData, LodView, Part, Push, Runs, Uploaded, Way, draws_bytes};
 pub(crate) use lamp_casters::LampCasters;
+pub(crate) use outlined::Outlined;
 use pipelines::Early;
 pub(crate) use pipelines::{Variant, VariantMask, VariantRequest, likely_variants, make_variant};
 pub(crate) use registry::{Change, Positions, bad_mesh, check, check_lods};

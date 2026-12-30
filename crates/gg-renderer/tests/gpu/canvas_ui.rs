@@ -13,7 +13,7 @@ use gg_core::math::Vec3;
 use gg_core::math::Vec4;
 use gg_renderer::{
     Circle, DrawCounts, Draws, EguiFrame, Glyph, Grid, GridLines, KeptSprite, KeptSprites, Line,
-    Map, Mipmaps, Outline, Panel, PixelPick, Pose, Projection, RenderData, RenderLight,
+    Map, MeshDraw, Mipmaps, Outline, Panel, PixelPick, Pose, Projection, RenderData, RenderLight,
     RenderLightKind, Renderer, Sampler, Sprite, Texels, Texture, Tonemapper, Viewpoint, Viewport,
 };
 
@@ -2001,6 +2001,117 @@ pub(crate) fn outlines_match_their_reference() {
     }
     shut_down(renderer);
     compare("outlines", WIDTH, HEIGHT, &pixels);
+}
+
+/// An outline rings the whole shape of what it's of, whatever is in front.
+///
+/// What it's of is drawn each way a world draws: from the scene, as a frame's mesh, as a sprite and
+/// as a kept sprite. The same pixels are the band's with a mesh, a sprite and the canvas over it as
+/// with nothing there: each lies within the shape, or across its edge.
+pub(crate) fn an_outline_rings_its_whole_shape_whatever_is_in_front() {
+    const SIDE: u32 = 128;
+    let mut renderer = renderer(SIDE, SIDE);
+    let mut stores = Stores::default();
+    // 32 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let place = |x: f32, y: f32, z: f32, side: f32| {
+        Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_scale(Vec3::new(side, side, 1.0))
+    };
+    let square = square(&mut stores.meshes);
+    let flat = flat_shader(&mut stores.shaders);
+    let mesh = |color| MeshDraw::new(square, flat, color);
+    let (green, gray) = (Vec4::new(0.1, 0.4, 0.1, 1.0), Vec4::new(0.3, 0.3, 0.3, 1.0));
+    let sprite = |color| Sprite {
+        color,
+        ..Sprite::default()
+    };
+    let orange = Vec4::new(1.0, 0.35, 0.02, 1.0);
+    let ground = place(0.0, 0.0, 0.0, 2.5);
+    let pose = Pose {
+        translation: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: Vec3::new(2.5, 2.5, 1.0),
+    };
+    let mut kept = KeptSprites::default();
+    assert!(kept.set(3, KeptSprite::new(pose, pose, &sprite(green), 7)));
+    stores.uploads.take_kept_sprites(&mut kept);
+
+    // Which pixels are the band's, with the ground drawn as `drawn` says and `covered` or not.
+    let mut band = |drawn: &str, covered: bool| {
+        stores.scene.clear();
+        let mut draws = Draws::default();
+        let mut canvas = Draws::default();
+        match drawn {
+            "scene" => stores.scene.set(4, ground, &mesh(green), 7),
+            "mesh" => draws.push_draw(ground, &mesh(green), 7),
+            "sprite" => draws.extend_sprites([(ground, sprite(green), 7)].into_iter()),
+            _ => draws.extend_kept_sprites(&mut stores.shaders, [3].into_iter()),
+        }
+        if covered {
+            // Within the ground, then across its left edge.
+            stores
+                .scene
+                .set(5, place(0.5, 0.5, 0.5, 0.6), &mesh(gray), 9);
+            stores
+                .scene
+                .set(6, place(-1.25, 0.0, 0.5, 0.6), &mesh(gray), 9);
+            let unit = (place(-0.4, -0.6, 0.6, 0.5), sprite(gray), 9);
+            draws.extend_sprites([unit].into_iter());
+            // From the view's top left, in its pixels: a label over the ground and its right edge.
+            let label = Mat4::from_translation(Vec3::new(100.0, -90.0, 0.0))
+                * Mat4::from_scale(Vec3::new(40.0, 6.0, 1.0));
+            canvas.push_sprite(label, sprite(Vec4::ONE));
+        }
+        draws.draw_scene();
+        stores.uploads.take_scene(&mut stores.scene);
+        settle(
+            &mut renderer,
+            &mut stores,
+            filling([SIDE; 2]),
+            viewpoint,
+            &draws,
+        );
+        let data = RenderData {
+            outline: Some(Outline {
+                ids: &[7],
+                color: orange,
+                width: 3.0,
+            }),
+            canvas: &canvas,
+            ..stores.data(filling([SIDE; 2]), viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let pixels = frame_pixels(&mut renderer);
+        let solid = [1.0, 0.35, 0.02].map(encoded);
+        let solid = [solid[0], solid[1], solid[2], 255];
+        let at = |i: u32| close(pixel_at(&pixels, SIDE, [i % SIDE, i / SIDE]), solid);
+        (0..SIDE * SIDE).filter(|&i| at(i)).collect::<Vec<_>>()
+    };
+    for drawn in ["scene", "mesh", "sprite", "kept sprite"] {
+        let alone = band(drawn, false);
+        // 80 pixels a side, 3 wide, its corners rounded.
+        assert!(
+            (940..=4 * 3 * 80 + 4 * 9).contains(&alone.len()),
+            "{drawn}: a band of {} pixels",
+            alone.len()
+        );
+        let covered = band(drawn, true);
+        let differing = (alone.iter().filter(|at| !covered.contains(at)))
+            .chain(covered.iter().filter(|at| !alone.contains(at)));
+        assert_eq!(
+            differing.count(),
+            0,
+            "{drawn}: what's in front moved the band"
+        );
+    }
+    shut_down(renderer);
 }
 
 /// Grids against their references, set up like the engine's grid sets them for its camera.

@@ -30,12 +30,12 @@ use crate::taa::{TaaPass, offsets_for};
 use crate::tonemap::Look;
 use crate::trace::TracePass;
 use crate::traced::{TracedPlan, plan_traced};
-use crate::view::OutlinePass;
+use crate::view::{Alone, OutlinePass};
 use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
 use crate::{
-    FrameImage, MotionBlur, Outline, RenderData, Tonemapper, ao, atmosphere, behind, bloom,
-    depth_of_field, fog, lamps, lens, motion_blur, sky, smaa, taa, upscale, view_blur, view_mode,
+    FrameImage, MotionBlur, RenderData, Tonemapper, ao, atmosphere, behind, bloom, depth_of_field,
+    fog, lamps, lens, motion_blur, sky, smaa, taa, upscale, view_blur, view_mode,
 };
 
 /// `pass`, taking what `cull` keeps, if the frame culls.
@@ -268,11 +268,15 @@ impl Planner<'_> {
                 shown,
             )
         };
+        let born = match &raster {
+            ViewRaster::Full(full) => full.before.particles.as_ref(),
+            ViewRaster::None | ViewRaster::IdsOnly(_) => None,
+        };
         let finish = plan_finish(
             self.graph,
             self.missing,
             shown,
-            skin.as_ref(),
+            (skin.as_ref(), born),
             data,
             viewing,
         );
@@ -911,7 +915,7 @@ pub(super) fn plan_kept(
     };
     KeptPasses {
         canvas,
-        finish: plan_finish(graph, missing, showing, None, data, viewing),
+        finish: plan_finish(graph, missing, showing, (None, None), data, viewing),
     }
 }
 
@@ -1453,12 +1457,14 @@ struct Showing {
 }
 
 /// Plans what the view shows: `showing` with its canvas over it, or an image the frame makes or
-/// paths traced in its place, tonemapped, then outlined from its IDs and read back.
+/// paths traced in its place, tonemapped, then outlined and read back.
+///
+/// `skin` and `born` are the skinned vertices and the particles that what's outlined draws.
 fn plan_finish(
     graph: &mut Graph,
     missing: &mut Option<String>,
     showing: Showing,
-    skin: Option<&SkinPlan>,
+    (skin, born): (Option<&SkinPlan>, Option<&ParticlePlan>),
     data: &RenderData<'_>,
     viewing: &Viewing<'_>,
 ) -> Finish {
@@ -1560,12 +1566,12 @@ fn plan_finish(
         let image = graph.hdr("view hdr", view_size);
         tonemapped(graph, label!("tonemap hdr"), image)
     });
-    // The outline draws into the view's images, from the picks' IDs. So the view shows outlined
-    // wherever it shows, and as it's read back.
+    // The outline draws into the view's images. So the view shows outlined wherever it shows, and
+    // as it's read back.
     let images = [sdr, hdr].map(|kept| kept.map(|(image, _)| image));
-    let outline = (data.outline.as_ref().is_some_and(Outline::shows)).then(|| {
-        let ids = ids.expect("an outline reads IDs the view drew");
-        OutlinePass::plan(graph, images, ids, view_size)
+    let outline = viewing.outlines.map(|shades| {
+        let alone = plan_alone(graph, view_size, shades, skin, born);
+        OutlinePass::plan(graph, images, alone, view_size)
     });
     let [color, floats] = images;
     let read_view = (data.read_view)
@@ -1589,6 +1595,37 @@ fn plan_finish(
         outline,
         read_view,
         read_light,
+    }
+}
+
+/// Plans the passes that draw what's outlined alone, at the view's own size: what its depth shows,
+/// then the rest where it `shades`.
+///
+/// The rest's pipelines write all that the view's draws do. Only its IDs are read.
+fn plan_alone(
+    graph: &mut Graph,
+    size: [u32; 2],
+    shades: bool,
+    skin: Option<&SkinPlan>,
+    born: Option<&ParticlePlan>,
+) -> Alone {
+    let depth = graph.depth("outlined depth", size);
+    let solid = skinned(skin, graph.render(label!("outlined depth")));
+    let solid = solid.depth(depth).add();
+    let shaded = shades.then(|| {
+        let colors = graph.hdr("outlined colors", size);
+        let ids = graph.ids("outlined ids", size);
+        let motion = graph.motion("outlined motion", size);
+        let lit = graph.lit("outlined lit", size);
+        let pass = particled(born, skinned(skin, graph.render(label!("outlined"))));
+        let pass = pass.clear(colors, [0.0; 4]).ids(ids).motion(motion);
+        let pass = pass.lit(lit).keep(depth);
+        (pass.add(), ids)
+    });
+    Alone {
+        solid,
+        depth,
+        shaded,
     }
 }
 
@@ -1709,6 +1746,7 @@ mod tests {
             upscaled: false,
             ids_read: false,
             picks_read: false,
+            outlines: None,
             number: 1,
             unjittered: Mat4::IDENTITY,
             lod: crate::mesh::LodView::default(),
@@ -1850,7 +1888,14 @@ mod tests {
                 maps: [None; MAPS],
                 probes: None,
             };
-            plan_finish(&mut graph, &mut missing, showing, None, data, viewing)
+            plan_finish(
+                &mut graph,
+                &mut missing,
+                showing,
+                (None, None),
+                data,
+                viewing,
+            )
         };
 
         // Normal graded view grades; identity doesn't.

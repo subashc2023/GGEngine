@@ -144,6 +144,7 @@ fn main() -> ExitCode {
         canvas_ui::the_canvas_matches_its_reference,
         canvas_ui::the_canvas_shows_its_colors_under_any_tonemapper,
         canvas_ui::outlines_match_their_reference,
+        canvas_ui::an_outline_rings_its_whole_shape_whatever_is_in_front,
         post::tonemappers_match_their_reference,
         post::colors_past_a_half_float_show_as_its_brightest,
         post::bloom_spreads_light_round_what_is_bright_and_no_further,

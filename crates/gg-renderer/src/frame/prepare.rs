@@ -633,6 +633,10 @@ impl Preparer<'_> {
             }
         }
 
+        if finish.is_some_and(|finish| finish.outline.is_some()) {
+            let missing = &mut self.passes.missing_variants;
+            (self.passes.meshes).outlined_variants(&self.passes.outlined, missing);
+        }
         (self.passes.meshes).stand_in(&mut self.passes.missing_variants);
 
         // Fast path: steady-state frames allocate nothing and spawn no threads.

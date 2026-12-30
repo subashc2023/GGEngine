@@ -27,7 +27,7 @@ static DISTANCES_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/outlin
 /// [`MAX_REACH`] pixels of a row in groupshared memory.
 const MAX_OUTLINE: f32 = 8.0;
 
-/// The most a pixel looks along a row for the outline's IDs, for a band of [`MAX_OUTLINE`]:
+/// The most a pixel looks along a row for the outline's shape, for a band of [`MAX_OUTLINE`]:
 /// `MAX_REACH` in `shaders/outline_distances.slang`.
 const MAX_REACH: u32 = 17;
 
@@ -36,13 +36,15 @@ const MAX_REACH: u32 = 17;
 const GROUP_X: u32 = 64;
 const GROUP_Y: u32 = 4;
 
-/// An outline round what the game's view shows of a set of IDs' draws, such as an entity's and its
+/// An outline round the shape a set of IDs' draws make together, such as an entity's and its
 /// descendants'.
 ///
-/// It's drawn into the view, so it shows wherever the view does, and as the view is read back. It
-/// rings the shape that the IDs' pixels on top make together. It rings inside that shape too, where
-/// another ID's draw covers part, but not what's hidden. It is a solid band `width` pixels past
-/// their edge, with its outer edge smoothed, then a glow fading over as far again.
+/// - It's drawn into the view, so it shows wherever the view does, and as the view is read back.
+/// - What's in front of the shape, the canvas too, neither hides it nor cuts it: the frame draws
+///   the IDs' draws again, alone, to find it. So outlining the ground rings the ground's own edges,
+///   not all that stands on it.
+/// - It is a solid band `width` pixels past the shape's edge, with its outer edge smoothed, then a
+///   glow fading over as far again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Outline<'a> {
     /// Sorted, without 0 (draws of no entity) or repeats. An empty slice outlines nothing. The
@@ -210,10 +212,11 @@ impl ImagePlacement {
     }
 }
 
-/// Draws an outline into the view's images, from the IDs its draws wrote beside them.
+/// Draws an outline into the view's images, from the depth and IDs that what's outlined left as it
+/// drew alone.
 ///
-/// One pass finds how far along its row each pixel is from the nearest of the outline's IDs. A
-/// second pass then draws.
+/// One pass finds how far along its row each pixel is from the nearest that it covers. A second
+/// pass then draws.
 pub(crate) struct OutlinePass {
     distances: ComputePipeline,
     pipelines: Pipelines,
@@ -222,11 +225,21 @@ pub(crate) struct OutlinePass {
 /// The outline's passes in a frame's graph, the view's size, and the images they use. It's drawn
 /// into each of the view's images.
 pub(crate) struct OutlinePlan {
+    pub(crate) alone: Alone,
     find: PassId,
     draws: [Option<PassId>; 2],
     size: [u32; 2],
-    ids: ImageId,
     distances: ImageId,
+}
+
+/// The passes that draw what's outlined alone ([`Outlined`](crate::mesh::Outlined)), and the images
+/// they leave its shape in.
+pub(crate) struct Alone {
+    /// Draws what its depth shows, clearing the depth first, and that depth.
+    pub(crate) solid: PassId,
+    pub(crate) depth: ImageId,
+    /// Draws the rest over that, if there's any, and its IDs.
+    pub(crate) shaded: Option<(PassId, ImageId)>,
 }
 
 fn outline_desc(format: Format) -> GraphicsDesc<'static> {
@@ -272,52 +285,42 @@ impl OutlinePass {
         self.pipelines.insert(format, pipeline);
     }
 
-    /// Declares the passes outlining the view, `size` pixels, in each of its `images`, from its
-    /// `ids`, over their tonemapping passes.
+    /// Declares the passes outlining what `alone` draws in each of the view's `images`, `size`
+    /// pixels, over their tonemapping passes.
     pub(crate) fn plan(
         graph: &mut Graph,
         images: [Option<ImageId>; 2],
-        ids: ImageId,
+        alone: Alone,
         size: [u32; 2],
     ) -> OutlinePlan {
         let distances = graph.scalar("outline distances", size);
-        let find = (graph.compute(label!("outline distances")))
-            .sample(ids)
-            .overwrite(distances)
-            .add();
+        let find = graph.compute(label!("outline distances"));
+        let find = (alone.shaded.iter())
+            .fold(find.sample(alone.depth), |find, &(_, ids)| find.sample(ids));
+        let find = find.overwrite(distances).add();
         let draws = images.map(|image| {
             let draw = graph.render(label!("outline")).keep(image?);
             Some(draw.sample(distances).add())
         });
         OutlinePlan {
+            alone,
             find,
             draws,
             size,
-            ids,
             distances,
         }
     }
 
-    /// Records `plan`'s passes, uploading the outline's `ids` for the first.
-    pub(crate) fn record(
-        &self,
-        frame: &mut Frame<'_>,
-        plan: &OutlinePlan,
-        outline: Outline<'_>,
-    ) -> Result<()> {
-        debug_assert!(
-            outline.ids.first() != Some(&0) && outline.ids.is_sorted_by(|a, b| a < b),
-            "an outline's IDs are sorted, without 0 or repeats"
-        );
+    /// Records `plan`'s passes after those that draw what's outlined alone.
+    pub(crate) fn record(&self, frame: &mut Frame<'_>, plan: &OutlinePlan, outline: Outline<'_>) {
         let width = outline.width.min(MAX_OUTLINE);
         let reach = reach(width);
         let mut pass = frame.compute(plan.find);
         let push = DistancePush {
-            list: pass.upload(bytemuck::cast_slice(outline.ids))?.address(),
             size: plan.size,
-            image: pass.sampled(plan.ids),
+            depth: pass.sampled(plan.alone.depth),
+            ids: (plan.alone.shaded).map_or(0, |(_, ids)| pass.sampled(ids)),
             target: pass.storage(plan.distances, 0),
-            count: outline.ids.len() as u32,
             reach,
         };
         pass.set_pipeline(&self.distances);
@@ -337,11 +340,10 @@ impl OutlinePass {
             pass.push_constants(bytemuck::bytes_of(&push));
             pass.draw(3, 1);
         }
-        Ok(())
     }
 }
 
-/// How far along a row the outline looks for its IDs, in pixels, for a band `width` wide.
+/// How far along a row the outline looks for its shape, in pixels, for a band `width` wide.
 ///
 /// It looks as far as its glow reaches, plus one pixel, so the distances' end isn't an edge of the
 /// outline.
@@ -387,27 +389,24 @@ const _: () = {
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 struct DistancePush {
-    /// The IDs' address. Each ID is uploaded as little-endian halves, low first, like the view's
-    /// IDs hold them.
-    list: u64,
     size: [u32; 2],
-    /// The view's IDs' index among the bindless set's textures, and the distances' among its
-    /// storage images.
-    image: u32,
+    /// The indices among the bindless set's textures of the depth and the IDs that what's outlined
+    /// left; 0 for no IDs.
+    depth: u32,
+    ids: u32,
+    /// The distances' index among its storage images.
     target: u32,
-    count: u32,
     reach: u32,
 }
 
 const _: () = {
     assert!(size_of::<DistancePush>() <= 128);
-    assert!(size_of::<DistancePush>() == 32);
-    assert!(offset_of!(DistancePush, list) == 0);
-    assert!(offset_of!(DistancePush, size) == 8);
-    assert!(offset_of!(DistancePush, image) == 16);
-    assert!(offset_of!(DistancePush, target) == 20);
-    assert!(offset_of!(DistancePush, count) == 24);
-    assert!(offset_of!(DistancePush, reach) == 28);
+    assert!(size_of::<DistancePush>() == 24);
+    assert!(offset_of!(DistancePush, size) == 0);
+    assert!(offset_of!(DistancePush, depth) == 8);
+    assert!(offset_of!(DistancePush, ids) == 12);
+    assert!(offset_of!(DistancePush, target) == 16);
+    assert!(offset_of!(DistancePush, reach) == 20);
 };
 
 /// What the outline's second pass pushes: `Push` in `shaders/outline.slang`, field for field.

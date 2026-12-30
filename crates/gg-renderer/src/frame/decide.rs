@@ -49,8 +49,8 @@ pub(super) struct Decided<'a> {
     pub(super) upscaled: bool,
     /// TAA, SMAA or neither, as the data asks, where the view renders.
     pub(super) antialiasing: Antialiasing,
-    /// Whether a pass after the canvas reads the view's IDs: the picks', the outline's or a
-    /// non-path-traced view mode's.
+    /// Whether a pass after the canvas reads the view's IDs: the picks' or a non-path-traced view
+    /// mode's.
     pub(super) ids_read: bool,
     /// Whether the frame reads picks, because some wait.
     pub(super) picks_read: bool,
@@ -66,8 +66,8 @@ pub(super) struct Decided<'a> {
     /// Whether the view skips its raster passes because paths traced show in its place and nothing
     /// reads IDs.
     pub(super) raster_skipped: bool,
-    /// Whether the view runs only minimal raster passes to populate IDs for picks or an outline
-    /// while paths traced show in its place.
+    /// Whether the view runs only minimal raster passes to populate IDs for picks while paths
+    /// traced show in its place.
     pub(super) ids_only: bool,
     /// Whether the view retains bounce light probe atlases and AO radius capping for this frame.
     ///
@@ -123,11 +123,10 @@ pub(super) fn decide<'a>(data: &RenderData<'a>, facts: Facts) -> Decided<'a> {
     };
     let ids_read = renders
         && (picks_read
-            || outlined
             || (data.view_mode.is_some() && path_traced.is_none())
             || (data.list_images && path_traced.is_none()));
-    let raster_skipped = path_traced.is_some() && !picks_read && !outlined;
-    let ids_only = path_traced.is_some() && (picks_read || outlined);
+    let raster_skipped = path_traced.is_some() && !picks_read;
+    let ids_only = path_traced.is_some() && picks_read;
     let mode_uses_bounce = match data.view_mode {
         Some(ViewMode::Shading(channel)) => channel.uses_bounce_light(),
         Some(ViewMode::PathTraced { .. }) => false,
@@ -482,8 +481,8 @@ mod tests {
         assert_eq!(kept(SAME, painted_hdr), (false, true));
     }
 
-    /// A path-traced view skips its raster passes unless picks or an outline read its IDs, when it
-    /// runs only minimal ID passes. Listing images does not force raster passes during path
+    /// A path-traced view skips its raster passes unless picks read its IDs, when it runs only
+    /// minimal ID passes. Neither an outline nor listing images forces raster passes during path
     /// tracing.
     #[test]
     fn path_traced_skips_raster_unless_ids_are_read() {
@@ -535,12 +534,12 @@ mod tests {
         };
         assert_eq!(flags(picking, waiting), (Shows::View, true, false, true));
 
-        // Outlines force minimal ID passes.
+        // An outline draws what it outlines apart, and reads none of the view's IDs.
         let outlined: Change = |data| RenderData {
             outline: Some(OUTLINE),
             ..TRACED(data)
         };
-        assert_eq!(flags(outlined, DRAWN), (Shows::View, true, false, true));
+        assert_eq!(flags(outlined, DRAWN), (Shows::View, false, true, false));
         let both: Change = |data| RenderData {
             read_picks: true,
             outline: Some(OUTLINE),

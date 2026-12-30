@@ -18,7 +18,7 @@ use crate::egui_frame::UiPass;
 use crate::exposure::ExposurePass;
 use crate::fog::FogPass;
 use crate::lens::LensPass;
-use crate::mesh::{MeshPass, Variant, VariantMask};
+use crate::mesh::{MeshPass, Outlined, Variant, VariantMask};
 use crate::motion_blur::MotionBlurPass;
 use crate::near::NearPass;
 use crate::particles::ParticlePass;
@@ -83,6 +83,8 @@ pub(crate) struct Passes {
     pub(crate) shadow_copies: Vec<gg_gpu::CopyRegion>,
     /// What the frame draws of its lamps' shadows.
     pub(crate) lamp_work: crate::lamps::Work,
+    /// The draws of what the frame outlines, alone. Empty where it outlines nothing.
+    pub(crate) outlined: Outlined,
     /// Reusable scratch list of missing `(shader_index, Variant)` pairs built by
     /// `Renderer::prepare_pipelines`, cleared each frame so steady-state frames allocate nothing.
     pub(crate) missing_variants: Vec<(usize, Variant)>,
@@ -154,6 +156,7 @@ impl Passes {
             ui: UiPass::new(device),
             shadow_copies: Vec::new(),
             lamp_work: crate::lamps::Work::default(),
+            outlined: Outlined::default(),
             missing_variants: Vec::new(),
             wanted_variants: Vec::new(),
         }))

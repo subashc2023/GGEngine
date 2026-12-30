@@ -17,16 +17,18 @@ use crate::display::OutputLight;
 use crate::fog::FogData;
 use crate::light::GpuLight;
 use crate::mesh::{
-    Casting, CullPlan, CullView, FIRST, FrameData, LodView, MeshPass, Motion, Normals, Part, Runs,
-    Shaded, Uploaded, Way,
+    Casting, CullPlan, CullView, FIRST, FrameData, LodView, MeshPass, Motion, Normals, Outlined,
+    Part, Runs, Shaded, Uploaded, Way,
 };
 use crate::particles::{Emitted, ParticleDraws};
+use crate::passes::Passes;
 use crate::reflections::{ReflectionData, ReflectionPlanesData};
 use crate::shadow::{self, CASCADES, MAPS, OUTLINE, ShadowData, TILES};
 use crate::skin::SkinPlan;
 use crate::sky::{SkyData, SkyLit, Source};
 use crate::tonemap::Look;
 use crate::upscale;
+use crate::view::Alone;
 use crate::{
     Channel, DrawCounts, Reflections, RenderData, ViewMode, ao, atmosphere, exposure, fog, near,
     reflections, taa, view_mode,
@@ -116,10 +118,12 @@ fn draw_canvas(
     drawn
 }
 
-/// Frame data and skinned vertex buffer forwarded to [`Finish::trace`].
-struct TraceInputs<'a> {
+/// What the view's draws leave [`Finish`]'s passes: the frame's data and skinned vertices for paths,
+/// and what the particles wrote, if any did, for the outline.
+struct FinishInputs<'a> {
     shared: &'a FrameData,
     skin_buffer: Option<BufferId>,
+    emitted: Option<Emitted>,
 }
 
 /// What recording the game's view reads across its stages.
@@ -150,15 +154,15 @@ impl Recorder<'_> {
         let (skinning, meshes) = (&self.passes.skinning, &mut self.passes.meshes);
         skinning.record(frame, view.skin.as_ref(), inputs.data.draws, meshes)?;
         let skin_buffer = view.skin.as_ref().map(SkinPlan::buffer);
-        let (counts, culled, shared) = match &view.raster {
+        let (mut counts, culled, shared, emitted) = match &view.raster {
             ViewRaster::None => {
                 let shared = self.traced_frame_data(frame, inputs.data, inputs.exposure)?;
-                (DrawCounts::default(), false, shared)
+                (DrawCounts::default(), false, shared, None)
             }
             ViewRaster::IdsOnly(ids) => {
                 let shared = self.traced_frame_data(frame, inputs.data, inputs.exposure)?;
                 let (counts, culled) = self.record_ids_only(frame, ids, inputs)?;
-                (counts, culled, shared)
+                (counts, culled, shared, None)
             }
             ViewRaster::Full(full) => {
                 let prepared = self.record_before(frame, &full.before, inputs, skin_buffer)?;
@@ -172,17 +176,19 @@ impl Recorder<'_> {
                 let lit = self.record_draws(frame, full, inputs, &prepared, born.as_ref())?;
                 let mut counts = lit.counts;
                 counts += self.record_post(frame, &full.post, inputs, &prepared, &lit)?;
-                (counts, prepared.culled, prepared.shared)
+                let emitted = prepared.emitted;
+                (counts, prepared.culled, prepared.shared, emitted)
             }
         };
-        self.record_finish(
+        counts += self.record_finish(
             frame,
             &view.finish,
             inputs.data,
             inputs.viewing,
-            TraceInputs {
+            FinishInputs {
                 shared: &shared,
                 skin_buffer,
+                emitted,
             },
             grading,
         )?;
@@ -296,14 +302,15 @@ impl Recorder<'_> {
             let (meshes, size) = (&self.passes.meshes, viewing.view_size);
             counts += draw_canvas(meshes, &mut pass, data, size, canvas_data, on_canvas)?;
         }
-        self.record_finish(
+        counts += self.record_finish(
             frame,
             &kept.finish,
             data,
             viewing,
-            TraceInputs {
+            FinishInputs {
                 shared: &shared,
                 skin_buffer: None,
+                emitted: None,
             },
             grading,
         )?;
@@ -1680,21 +1687,22 @@ impl Recorder<'_> {
     }
 
     /// Records what the view shows in its place, if anything, reads its IDs back, then tonemaps,
-    /// outlines and reads back what it shows. `trace` carries the frame data and skin buffer for
-    /// path tracing.
+    /// outlines and reads back what it shows. Returns what the outline drew alone.
     fn record_finish(
         &mut self,
         frame: &mut Frame<'_>,
         finish: &Finish,
         data: &RenderData<'_>,
         viewing: &Viewing<'_>,
-        trace: TraceInputs<'_>,
+        inputs: FinishInputs<'_>,
         grading: u64,
-    ) -> Result<()> {
-        let TraceInputs {
+    ) -> Result<DrawCounts> {
+        let FinishInputs {
             shared,
             skin_buffer,
-        } = trace;
+            emitted,
+        } = inputs;
+        let mut counts = DrawCounts::default();
         if let Some(plan) = &finish.view_mode {
             let pass = self
                 .passes
@@ -1758,11 +1766,13 @@ impl Recorder<'_> {
             (self.passes.tonemap).draw(&mut pass, None, finish.sources(), look, light);
         }
         if let (Some(plan), Some(outline)) = (&finish.outline, data.outline) {
+            let exposure = shared.exposure;
+            counts += self.record_alone(frame, &plan.alone, data, viewing, exposure, emitted)?;
             self.passes
                 .outline
                 .as_ref()
                 .expect("outline pass prepared before frame")
-                .record(frame, plan, outline)?;
+                .record(frame, plan, outline);
         }
         if let Some(read) = finish.read_view {
             self.view_read.record(frame, read)?;
@@ -1771,7 +1781,53 @@ impl Recorder<'_> {
             *self.light_read = frame.number();
             frame.read_image(read)?;
         }
-        Ok(())
+        Ok(counts)
+    }
+
+    /// Draws what the frame outlines alone ([`Outlined`]), as `alone` planned it, and returns what
+    /// it drew. It draws unjittered, so that antialiasing over frames doesn't shake the outline.
+    fn record_alone(
+        &mut self,
+        frame: &mut Frame<'_>,
+        alone: &Alone,
+        data: &RenderData<'_>,
+        viewing: &Viewing<'_>,
+        exposure: f32,
+        emitted: Option<Emitted>,
+    ) -> Result<DrawCounts> {
+        // Unlit frame data: only the shape matters.
+        let seen = self.frame_data(data, exposure, 0, 0);
+        let seen = frame.upload(bytemuck::bytes_of(&seen))?.address();
+        let Passes {
+            meshes,
+            outlined,
+            particles,
+            ..
+        } = &mut *self.passes;
+        let facing = data.viewpoint.rotation;
+        let born =
+            emitted.map(|emitted| particles.draws(emitted, facing * Vec3::X, facing * Vec3::Y));
+        let solid = (alone.solid, &outlined.solid, Outlined::SOLID);
+        let shaded = (alone.shaded).map(|(pass, _)| (pass, &outlined.shaded, Outlined::SHADED));
+        let mut counts = DrawCounts::default();
+        for (pass, draws, way) in std::iter::once(solid).chain(shaded) {
+            let uploaded = meshes.upload_draws(frame, draws)?;
+            let mut pass = (frame.render(pass)).expect("the graph's own images are always there");
+            counts += meshes.draw(
+                &mut pass,
+                viewing.unjittered,
+                seen,
+                false,
+                viewing.view_size,
+                draws,
+                uploaded,
+                Runs::All,
+                way,
+                born.as_ref(),
+                None,
+            )?;
+        }
+        Ok(counts)
     }
 }
 

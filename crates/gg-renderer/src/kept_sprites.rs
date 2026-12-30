@@ -143,11 +143,13 @@ impl KeptSprite {
     /// Its sprite's parameters, as the sprite shader takes them, and its ID. For tests.
     #[doc(hidden)]
     pub fn drawn(&self) -> (Vec4, u64) {
+        (Vec4::from_array(self.color), self.id())
+    }
+
+    /// Its ID, 0 for none.
+    fn id(&self) -> u64 {
         let [_, _, _, _, _, low, high, _] = self.words;
-        (
-            Vec4::from_array(self.color),
-            u64::from(high) << 32 | u64::from(low),
-        )
+        u64::from(high) << 32 | u64::from(low)
     }
 
     /// Its [`sprite::Params`], byte for byte.
@@ -288,6 +290,11 @@ impl Table {
                 self.changed.push(slot);
             }
         }
+    }
+
+    /// The ID of the sprite in `slot`, if it was ever set.
+    pub(crate) fn id(&self, slot: u32) -> Option<u64> {
+        self.records.get(slot as usize).map(KeptSprite::id)
     }
 
     /// Slot capacity needed on the GPU for `drawn_max_slot` (highest kept-sprite slot drawn this

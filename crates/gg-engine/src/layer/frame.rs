@@ -640,11 +640,12 @@ impl Context {
     /// The editor outlines what's picked this way. The subtree includes a model's nodes and a
     /// prefab's entities.
     ///
-    /// The outline runs round the shape the subtree's pixels make together, where their draws and
-    /// their colliders' outlines are on top. It runs even across something in front, but not round
-    /// what's hidden. It's over what the view shows and under the UI. It's a solid band `width`
-    /// view pixels wide, at most 8, with its outer edge smoothed. A glow follows, at up to half the
-    /// band's alpha, fading over as far again. `color` is linear RGBA, alpha not multiplied in.
+    /// The outline runs round the whole shape the subtree's draws and its colliders' outlines make
+    /// together, whatever is in front of it. So outlining the ground rings the ground's own edges,
+    /// not what stands on it or the HUD over it. It's over what the view shows and under egui's UI.
+    /// It's a solid band `width` view pixels wide, at most 8, with its outer edge smoothed. A glow
+    /// follows, at up to half the band's alpha, fading over as far again. `color` is linear RGBA,
+    /// alpha not multiplied in.
     ///
     /// An entity that's gone outlines nothing. There's one outline a frame: a later call replaces
     /// an earlier one.

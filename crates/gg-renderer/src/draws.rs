@@ -207,6 +207,22 @@ pub(crate) struct Run {
     pub(crate) slots: Option<Range<usize>>,
 }
 
+impl Run {
+    /// A run of no draws yet, of `mesh` with `shader` drawing `faces`, not clipped.
+    pub(crate) fn of(mesh: u32, shader: u32, faces: Faces) -> Self {
+        Self {
+            mesh,
+            shader,
+            faces,
+            clip: None,
+            instances: 0..0,
+            params: 0..0,
+            particles: None,
+            slots: None,
+        }
+    }
+}
+
 /// Where a [`Draws`] ended, which [`Draws::take_back`] returns it to.
 #[derive(Clone, Copy, Debug)]
 pub struct DrawsMark {
@@ -729,6 +745,41 @@ impl Draws {
         if self.transforms.len() > instance {
             let quad = sprite::QUAD.index;
             self.extend_run(quad, shader.index, Faces::Both, instance, start);
+        }
+    }
+
+    /// Draws at `transform` what a draw of `run`'s, another list's, draws with `params`: its mesh by
+    /// its shader, with its faces and clip, and the ID `id`.
+    pub(crate) fn push_like(&mut self, run: &Run, transform: Mat4, id: u64, params: &[u8]) {
+        if !self.keeps_one(params.len()) {
+            return;
+        }
+        let (instance, start) = (self.transforms.len(), self.params.len());
+        self.transforms.push(transform);
+        self.ids.push(halves(id));
+        self.params.extend_from_slice(params);
+        self.clip = run.clip;
+        self.extend_run(run.mesh, run.shader, run.faces, instance, start);
+    }
+
+    /// Draws the particles that `run`, another list's, draws, by their emitter's index there.
+    pub(crate) fn push_drawn_like(&mut self, run: &Run) {
+        let (instance, start) = (self.transforms.len(), self.params.len());
+        self.runs.push(Run {
+            instances: instance..instance,
+            params: start..start,
+            ..run.clone()
+        });
+    }
+
+    /// Draws the kept sprites in `slots` as `run`, another list's of kept sprites, draws its own.
+    pub(crate) fn push_slots_like(&mut self, run: &Run, slots: impl Iterator<Item = u32>) {
+        let start = self.slots.len();
+        self.slots.extend(slots);
+        if self.slots.len() > start {
+            self.push_drawn_like(run);
+            let last = self.runs.last_mut().expect("just pushed");
+            last.slots = Some(start..self.slots.len());
         }
     }
 

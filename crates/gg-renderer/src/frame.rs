@@ -194,6 +194,10 @@ fn arena_bytes(
                 totals.add_one(aligned(passes.skinning.prev_joints_bytes()));
             }
             let mut has_traced = false;
+            if view.finish.outline.is_some() {
+                totals.add_pair(mesh::draws_bytes(&passes.outlined.solid));
+                totals.add_pair(mesh::draws_bytes(&passes.outlined.shaded));
+            }
             match &view.raster {
                 ViewRaster::None => {}
                 ViewRaster::IdsOnly(ids) => {
@@ -338,7 +342,7 @@ struct ViewPasses {
 enum ViewRaster {
     /// Skipped: paths traced show in the view's place and nothing reads IDs.
     None,
-    /// Minimal passes at the view's own size to populate IDs for picks or an outline while paths
+    /// Minimal passes at the view's own size to populate IDs for picks while paths
     /// traced show in its place.
     IdsOnly(IdsRaster),
     /// The full raster pipeline.
@@ -839,11 +843,13 @@ struct Viewing<'a> {
     /// Whether the colors are upscaled from `post_size` before the canvas: `size` is below
     /// `view_size` and TAA doesn't resolve.
     upscaled: bool,
-    /// Whether a pass after the canvas reads the view's IDs: the picks', the outline's or a view
-    /// mode's.
+    /// Whether a pass after the canvas reads the view's IDs: the picks' or a view mode's.
     ids_read: bool,
     /// Whether the frame reads picks, because some wait.
     picks_read: bool,
+    /// What of what the frame outlines draws, if anything does: whether any draws shaded
+    /// ([`Outlined`](crate::mesh::Outlined)).
+    outlines: Option<bool>,
     /// The frame's number less the frames that showed a kept view. What accumulates over frames
     /// goes by it, as if those frames weren't between.
     number: u64,
@@ -1492,6 +1498,16 @@ impl Renderer {
             [most, rendered]
         };
         let renders_view = decided.shows == Shows::View;
+        let Passes {
+            meshes, outlined, ..
+        } = &mut *self.passes;
+        match data.outline.filter(|_| renders_view) {
+            Some(outline) if outline.shows() => {
+                meshes.gather_outlined(outline.ids, data.draws, outlined);
+            }
+            _ => outlined.clear(),
+        }
+        let outlines = (!outlined.is_empty()).then(|| !outlined.shaded.is_empty());
         let shows_kept = decided.shows == Shows::Kept;
         let antialiased = decided.antialiasing == Antialiasing::Taa;
         let Ready {
@@ -1737,6 +1753,7 @@ impl Renderer {
             upscaled: decided.upscaled,
             ids_read: decided.ids_read,
             picks_read: decided.picks_read,
+            outlines,
             number: drawing,
             unjittered,
             lod: shadow_lod,

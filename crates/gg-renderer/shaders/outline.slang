@@ -1,7 +1,7 @@
-// The outline round a set of IDs, over the view's image, after outline_distances.slang. The set's
-// pixels are left alone. Every other pixel takes its distance to the set: the least, over rows
-// within `reach`, of the hypotenuse of the row's distance and its rows away. It draws:
-// - A solid band to `width` pixels, its outer edge smoothed over the next pixel: the set's edge is
+// The outline round what outline_distances.slang found covered, over the view's image. The covered
+// pixels are left alone. Every other pixel takes its distance to them: the least, over rows within
+// `reach`, of the hypotenuse of the row's distance and its rows away. It draws:
+// - A solid band to `width` pixels, its outer edge smoothed over the next pixel: the shape's edge is
 //   half a pixel past its nearest center, and this pixel's center half a pixel short of its far
 //   side.
 // - A glow past it, fading from `GLOW` of the band's alpha at its inner edge to nothing at twice
