@@ -1,0 +1,219 @@
+(
+    entities: {
+        "14a9051c0b2b60c7": (
+            Name: ("Floor"),
+            Parent: ("8b4163df14e619cf"),
+            Sprite: (
+                color: (0.13, 0.15, 0.21, 1.0),
+                texture: Some("e8674894b18ef1d3"),
+                rect: [
+                    (0.0, 0.0),
+                    (7.0, 5.0),
+                ],
+                sampler: NearestRepeat,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+                cutoff: None,
+                snap: false,
+            ),
+            Transform: (
+                translation: (320.0, -1.4, -2.0),
+                rotation: (-0.70710677, 0.0, 0.0, 0.70710677),
+                scale: (14.0, 10.0, 1.0),
+            ),
+        ),
+        "48ea1872cf32d8d0": (
+            Name: ("Label: A texture"),
+            Parent: ("8b4163df14e619cf"),
+            Text: (
+                text: "A texture",
+                font: Some("6f0a51c39be2d701"),
+                size: 0.24,
+                color: (1.0, 0.9473, 0.7913, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
+            ),
+            Transform: (
+                translation: (318.9, -1.05, 0.8),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5c0d2b268314373b": (
+            ModelRoot: ("48899f3b379ae447"),
+            Name: ("Crystal"),
+            Parent: ("8b4163df14e619cf"),
+            Spin: (
+                axis: (0.0, 1.0, 0.0),
+                speed: 1.0471976,
+            ),
+            Transform: (
+                translation: (323.3, 0.3, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.1, 1.1, 1.1),
+            ),
+        ),
+        "5d5f476a4a7c73bb": (
+            ModelRoot: ("11d32c53785146e8"),
+            Name: ("Crate"),
+            Parent: ("8b4163df14e619cf"),
+            Spin: (
+                axis: (0.0, 1.0, 0.0),
+                speed: 0.5235988,
+            ),
+            Transform: (
+                translation: (318.9, 0.3, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.2, 1.2, 1.2),
+            ),
+        ),
+        "7491b8e19d6ad231": (
+            Name: ("Label: Flat"),
+            Parent: ("8b4163df14e619cf"),
+            Text: (
+                text: "Flat",
+                font: Some("6f0a51c39be2d701"),
+                size: 0.24,
+                color: (1.0, 0.9473, 0.7913, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
+            ),
+            Transform: (
+                translation: (316.7, -1.05, 0.8),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "8b4163df14e619cf": (
+            Name: ("Models set"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "9e5882c643150cde": (
+            ModelRoot: ("cb44b1a97866f432"),
+            Name: ("Cube"),
+            Parent: ("8b4163df14e619cf"),
+            Spin: (
+                axis: (0.4, 1.0, 0.2),
+                speed: 0.7853982,
+            ),
+            Transform: (
+                translation: (316.7, 0.3, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.2, 1.2, 1.2),
+            ),
+        ),
+        "9f8c5deff1fd776a": (
+            ModelRoot: ("25ea9ac40f5d8623"),
+            Name: ("Torus"),
+            Parent: ("8b4163df14e619cf"),
+            Spin: (
+                axis: (1.0, 0.5, 0.0),
+                speed: 0.87266463,
+            ),
+            Transform: (
+                translation: (321.1, 0.3, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.6, 1.6, 1.6),
+            ),
+        ),
+        "c7ac2a11486c9257": (
+            Name: ("Label: Indexed, smooth"),
+            Parent: ("8b4163df14e619cf"),
+            Text: (
+                text: "Indexed, smooth",
+                font: Some("6f0a51c39be2d701"),
+                size: 0.24,
+                color: (1.0, 0.9473, 0.7913, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
+            ),
+            Transform: (
+                translation: (321.1, -1.05, 0.8),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "cdf343ab1ecfcb8a": (
+            Name: ("Label: Unlit, two nodes"),
+            Parent: ("8b4163df14e619cf"),
+            Text: (
+                text: "Unlit, vertex colors\nTwo nodes",
+                font: Some("6f0a51c39be2d701"),
+                size: 0.24,
+                color: (1.0, 0.9473, 0.7913, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
+            ),
+            Transform: (
+                translation: (323.3, -1.05, 0.8),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

@@ -13,8 +13,12 @@
 //! ([`Command::View`]). The arrows at its ends show the keys or buttons that step. A scene of more
 //! than six views names only the one seen, and its other tabs show their keys. Views past the tenth
 //! have no key, so their tabs show their names. Each part a view looks at stands far from the
-//! others, out of its frame. Parts that would light each other wherever they stood share one place
-//! instead, each its view's [`Scenery`].
+//! others, out of its frame. A part is its view's [`Scenery`] instead, in the world only while the
+//! view shows, if either holds:
+//!
+//! - It would light the others wherever it stood, as a sun does. Such parts share one place.
+//! - Something in it moves, in a scene whose other views are still. What moves anywhere in the world
+//!   starts the paths the editor's Render traces over, in every view.
 //!
 //! A player who picks a view whose surfaces bounce light sees it once that light has settled
 //! ([`Fade`]). A change of scene by Page Up and Page Down isn't hidden so.
@@ -113,7 +117,8 @@
 //!
 //! - `lab.ron`, Light and lens: a studio's views, each its own Environment, under one sun that
 //!   gives way to each view's image sky's own: Poly Haven's Kloofendal 48d Partly Cloudy Puresky
-//!   at 1K, CC0.
+//!   at 1K, CC0. Each view's set is its [`Scenery`], `scenery/lab_*.prefab`, because four of them
+//!   turn.
 //!   - Shadows: a sun's shadows.
 //!   - Ambient occlusion: shapes piled in a corner.
 //!   - Reflections: screen-space reflections in steel, stone and bronze (`models/gloss.gltf`),

@@ -1130,6 +1130,53 @@ fn the_views_keys_pick_their_cameras() {
     assert_eq!(seen(cx.world())[0].0, 1);
 }
 
+/// The lab holds only the set of the view it shows, so what turns in one view's set isn't in the
+/// world as another's shows. Anything that moves in the world starts traced paths over, whether the
+/// view sees it or not. Each set loads and saves to its own bytes.
+#[test]
+fn the_labs_still_views_hold_nothing_that_turns() {
+    use crate::components::{Scenery, View};
+    use gg_engine::PrefabRoot;
+
+    let (mut cx, _showcase) = loaded();
+    cx.load_scene_file(dir().join("scenes/lab.ron"))
+        .expect("the scene loads");
+    let shown = |world: &World| {
+        let mut views = world.query::<(&Camera, &View, &Scenery)>();
+        let (_, view, scenery) = (views.find(|(camera, ..)| camera.primary)).expect("a view");
+        let set = scenery.prefab.expect("its set");
+        let held: Vec<_> = world.query::<&PrefabRoot>().map(|root| root.0).collect();
+        assert_eq!(held, [set], "view {}'s set alone", view.order);
+        let turning = world.entities(Some("Spin")).into_iter().flatten().count();
+        (view.order, turning > 0)
+    };
+    assert_eq!(shown(cx.world()), (1, true), "as the scene opens");
+    // Shadows, antialiasing, motion blur and models turn. The first view's set comes back last.
+    for order in (1..=9).rev() {
+        apply(cx.world_mut(), &Command::View { order });
+        let turns = [1, 4, 6, 9].contains(&order);
+        assert_eq!(shown(cx.world()), (order, turns));
+    }
+
+    let mut sets = 0;
+    for file in fs::read_dir(dir().join("scenery")).expect("the folder") {
+        let path = file.expect("a file").path();
+        let name = path.file_name().expect("named").to_string_lossy();
+        if !name.starts_with("lab_") || !name.ends_with(".prefab") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).expect("the prefab");
+        cx.world_mut().clear();
+        let roots = cx.world_mut().load_scene(&text);
+        let roots = roots.unwrap_or_else(|error| panic!("{}: {error:#}", path.display()));
+        assert_eq!(roots.len(), 1, "{}", path.display());
+        let saved = cx.world().save_scene(&roots).expect("saved");
+        assert_eq!(saved, text, "{}", path.display());
+        sets += 1;
+    }
+    assert_eq!(sets, 9, "a set a view");
+}
+
 /// The views step both ways: E and a pad's right shoulder to the next, Q and its left shoulder to
 /// the one before, each wrapping round. The views' bar has an arrow at each end, which shows what
 /// steps that way. The lab's nine name only the one seen, so the bar fits a 4:3 view, 1,440 wide.

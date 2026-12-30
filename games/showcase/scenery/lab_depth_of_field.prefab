@@ -1,0 +1,244 @@
+(
+    entities: {
+        "070a371e22650cbe": (
+            ModelRoot: ("fbca002a5a685a47"),
+            Name: ("Ball before the focus"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (159.3, 0.5, 5.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "0a078490df7b26cf": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Sign in focus"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Tint: ((0.04, 0.05, 0.08, 1.0)),
+            Transform: (
+                translation: (160.0, 1.38, 1.84),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.55, 0.27, 0.04),
+            ),
+        ),
+        "0b960593ea4f0f4c": (
+            ModelRoot: ("11d32c53785146e8"),
+            Name: ("Crate before the focus"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (161.4, 0.5, 4.6),
+                rotation: (0.0, 0.34202015, 0.0, 0.9396926),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "1c5eea11e2d26c07": (
+            ModelRoot: ("25ea9ac40f5d8623"),
+            Name: ("Torus in focus"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (160.3, 0.2, 2.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "1f81768dd9e41d70": (
+            ModelRoot: ("11d32c53785146e8"),
+            Name: ("Crate in focus"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (158.9, 0.5, 2.3),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "2579f4a5f0acb980": (
+            Emissive: ((18.0, 7.0, 1.0)),
+            ModelRoot: ("22dd0e157a13555a"),
+            Name: ("Bokeh lamp 1"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (154.0, 2.7, -18.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.5, 0.5, 0.5),
+            ),
+        ),
+        "2c3f33b16112d2d9": (
+            Emissive: ((4.0, 12.0, 20.0)),
+            ModelRoot: ("22dd0e157a13555a"),
+            Name: ("Bokeh lamp 2"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (155.2, 3.2, -25.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.5, 0.5, 0.5),
+            ),
+        ),
+        "460c116837af589a": (
+            ModelRoot: ("963ad8b306ccadf8"),
+            Name: ("Capsule past the focus"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (161.5, 0.5, -1.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "566f3e9f7c362ebe": (
+            ModelRoot: ("cb44b1a97866f432"),
+            Name: ("Cube past the focus"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (158.4, 0.5, -3.0),
+                rotation: (0.0, 0.34202015, 0.0, 0.9396926),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5759f4a76cf402fb": (
+            Emissive: ((16.0, 8.0, 2.0)),
+            ModelRoot: ("22dd0e157a13555a"),
+            Name: ("Bokeh lamp 9"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (166.9, 2.9, -19.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.5, 0.5, 0.5),
+            ),
+        ),
+        "5f29e3290646d8e9": (
+            ModelRoot: ("97e3b20fb9bf40fb"),
+            Name: ("Spheres far past the focus"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (160.0, 0.0, -6.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "62ac3bf02008ec04": (
+            Emissive: ((14.0, 11.0, 3.0)),
+            ModelRoot: ("22dd0e157a13555a"),
+            Name: ("Bokeh lamp 5"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (160.2, 2.8, -17.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.5, 0.5, 0.5),
+            ),
+        ),
+        "75292db06bf8261d": (
+            ModelRoot: ("dbb3e3cdedb40fcf"),
+            Name: ("Floor"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (160.0, 0.0, -1.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (2.0, 1.0, 2.0),
+            ),
+        ),
+        "7c3406718e1303af": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Back wall"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (160.0, 0.9, -7.65),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (16.0, 1.8, 0.3),
+            ),
+        ),
+        "8d33c2e0969993cf": (
+            Name: ("Sign words"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Text: (
+                text: "In focus at 7 m",
+                font: Some("6f0a51c39be2d701"),
+                size: 0.2,
+                color: (1.0, 0.9473, 0.7913, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            TextEffects: (
+                tracking: 0.0,
+                line: 0.0,
+                fade: [
+                    1.0,
+                    1.0,
+                ],
+                outline: 0.07,
+                outline_color: (0.0103, 0.016, 0.0296, 1.0),
+                shadow: (0.0, -0.05),
+                shadow_softness: 0.0,
+                shadow_color: (0.0103, 0.016, 0.0296, 1.0),
+            ),
+            Transform: (
+                translation: (160.0, 1.38, 1.9),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "9721de8978084865": (
+            Emissive: ((18.0, 5.0, 7.0)),
+            ModelRoot: ("22dd0e157a13555a"),
+            Name: ("Bokeh lamp 4"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (158.6, 3.6, -29.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.5, 0.5, 0.5),
+            ),
+        ),
+        "9f8e96d564de1fda": (
+            Emissive: ((5.0, 14.0, 18.0)),
+            ModelRoot: ("22dd0e157a13555a"),
+            Name: ("Bokeh lamp 6"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (161.9, 3.5, -27.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.5, 0.5, 0.5),
+            ),
+        ),
+        "d220f86be786977a": (
+            Emissive: ((18.0, 9.0, 2.0)),
+            ModelRoot: ("22dd0e157a13555a"),
+            Name: ("Bokeh lamp 7"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (163.8, 2.9, -22.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.5, 0.5, 0.5),
+            ),
+        ),
+        "d4a5a0dae02a3e6e": (
+            Name: ("Depth of field set"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "f31c112dd57af532": (
+            Emissive: ((6.0, 12.0, 20.0)),
+            ModelRoot: ("22dd0e157a13555a"),
+            Name: ("Bokeh lamp 8"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (167.2, 3.7, -30.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.5, 0.5, 0.5),
+            ),
+        ),
+        "f9bb3a179497bfeb": (
+            Emissive: ((16.0, 10.0, 2.0)),
+            ModelRoot: ("22dd0e157a13555a"),
+            Name: ("Bokeh lamp 3"),
+            Parent: ("d4a5a0dae02a3e6e"),
+            Transform: (
+                translation: (157.4, 2.8, -21.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.5, 0.5, 0.5),
+            ),
+        ),
+    },
+)

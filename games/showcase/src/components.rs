@@ -187,8 +187,9 @@ pub(crate) struct View {
 ///
 /// A pick of the view ([`Command::View`](crate::Command::View)) takes the other views' scenery's
 /// instances away, then spawns this one's at the identity unless the world holds one. So views
-/// whose parts would light each other wherever they stood, as suns do, share one place. The scene
-/// holds its primary view's instance.
+/// whose parts would light each other wherever they stood, as suns do, share one place. And a still
+/// view's traced paths add up, though another view's parts move. The scene holds its primary view's
+/// instance.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub(crate) struct Scenery {
     /// What the view shows: none for nothing of its own.

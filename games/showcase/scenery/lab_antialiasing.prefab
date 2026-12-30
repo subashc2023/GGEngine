@@ -1,0 +1,210 @@
+(
+    entities: {
+        "133f3127bd49c156": (
+            ModelRoot: ("dbb3e3cdedb40fcf"),
+            Name: ("Floor"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (120.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "4bd21c98dabd4a13": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Slat 1"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (115.4, 0.65, 0.2),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.06, 1.3, 0.06),
+            ),
+        ),
+        "4c6fd4a3695b3ec8": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Slat 2"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (115.89, 0.65, -0.045),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.06, 1.3, 0.06),
+            ),
+        ),
+        "514a85cbfa190aca": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Slat 3"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (116.38, 0.65, -0.29),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.06, 1.3, 0.06),
+            ),
+        ),
+        "52668fa7769ae948": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Slat 4"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (116.87, 0.65, -0.535),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.06, 1.3, 0.06),
+            ),
+        ),
+        "54d125ced3061c4e": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Slat 5"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (117.36, 0.65, -0.78),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.06, 1.3, 0.06),
+            ),
+        ),
+        "6550c189d52e4721": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Slat 6"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (117.85, 0.65, -1.025),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.06, 1.3, 0.06),
+            ),
+        ),
+        "7dd346a784eba4d3": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Slat 7"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (118.34, 0.65, -1.27),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.06, 1.3, 0.06),
+            ),
+        ),
+        "83cc294552c16601": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Slat 8"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (118.83, 0.65, -1.515),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.06, 1.3, 0.06),
+            ),
+        ),
+        "901927b46da57fcb": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Slat 9"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (119.32, 0.65, -1.76),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.06, 1.3, 0.06),
+            ),
+        ),
+        "ad0aab901cf34433": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Slat 10"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (119.81, 0.65, -2.005),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.06, 1.3, 0.06),
+            ),
+        ),
+        "b48ff13becdc68cf": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Lower rail"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (117.605, 0.35, -0.9025),
+                rotation: (0.0, 0.8506508, 0.0, 0.5257311),
+                scale: (0.05, 0.05, 5.0),
+            ),
+        ),
+        "b63100809d68ffb1": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Upper rail"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (117.605, 1.1, -0.9025),
+                rotation: (0.0, 0.8506508, 0.0, 0.5257311),
+                scale: (0.05, 0.05, 5.0),
+            ),
+        ),
+        "bf6179ae946dbd51": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Pole"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (114.8, 1.6, 0.6),
+                rotation: (0.0, 0.0, 0.104528464, 0.9945219),
+                scale: (0.06, 3.2, 0.06),
+            ),
+        ),
+        "c072a3295cc61635": (
+            ModelRoot: ("11d32c53785146e8"),
+            Name: ("Crate"),
+            Parent: ("f7075d0d015c8529"),
+            Spin: (
+                axis: (0.0, 1.0, 0.0),
+                speed: 0.5235988,
+            ),
+            Transform: (
+                translation: (121.6, 0.5, 0.8),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "c2132109a26c51d2": (
+            ModelRoot: ("25ea9ac40f5d8623"),
+            Name: ("Torus"),
+            Parent: ("f7075d0d015c8529"),
+            Spin: (
+                axis: (1.0, 0.5, 0.0),
+                speed: 0.87266463,
+            ),
+            Transform: (
+                translation: (122.8, 1.4, -0.6),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "cd45bf646320786e": (
+            ModelRoot: ("fbca002a5a685a47"),
+            Name: ("Ball"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (120.5, 0.5, 0.4),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "e8d0e9318785652f": (
+            ModelRoot: ("963ad8b306ccadf8"),
+            Name: ("Capsule"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (123.2, 0.5, 1.8),
+                rotation: (0.0, 0.0, 0.70710677, 0.70710677),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "f7075d0d015c8529": (
+            Name: ("Antialiasing set"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "fee9ae4e7b683164": (
+            ModelRoot: ("cb44b1a97866f432"),
+            Name: ("Cube"),
+            Parent: ("f7075d0d015c8529"),
+            Transform: (
+                translation: (121.2, 0.5, -1.8),
+                rotation: (0.0, 0.25881904, 0.0, 0.9659258),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+    },
+)

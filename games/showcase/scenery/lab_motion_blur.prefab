@@ -1,0 +1,113 @@
+(
+    entities: {
+        "3627b37c3685fa57": (
+            Name: ("Carousel"),
+            Parent: ("67e86f4d233db560"),
+            Spin: (
+                axis: (0.0, 1.0, 0.0),
+                speed: 10.0,
+            ),
+            Transform: (
+                translation: (200.0, 0.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "4837d43ab21e50ed": (
+            ModelRoot: ("fbca002a5a685a47"),
+            Name: ("Ball"),
+            Parent: ("3627b37c3685fa57"),
+            Transform: (
+                translation: (1.6, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "4d7c9408a5327b6d": (
+            ModelRoot: ("fbca002a5a685a47"),
+            Name: ("Ball"),
+            Parent: ("3627b37c3685fa57"),
+            Transform: (
+                translation: (-1.6, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "58ff6c59e0e4db30": (
+            ModelRoot: ("98efd58c25cd3a2a"),
+            Name: ("Marble"),
+            Parent: ("3627b37c3685fa57"),
+            Transform: (
+                translation: (0.0, 0.0, 1.6),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "67e86f4d233db560": (
+            Name: ("Motion blur set"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7fe35f61d538cfc8": (
+            ModelRoot: ("98efd58c25cd3a2a"),
+            Name: ("Marble"),
+            Parent: ("3627b37c3685fa57"),
+            Transform: (
+                translation: (0.0, 0.0, -1.6),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "83f777cc0c566b50": (
+            ModelRoot: ("11d32c53785146e8"),
+            Name: ("Spinning crate"),
+            Parent: ("67e86f4d233db560"),
+            Spin: (
+                axis: (0.0, 1.0, 0.0),
+                speed: 12.0,
+            ),
+            Transform: (
+                translation: (197.3, 0.5, 1.4),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "87944fc8384efc71": (
+            ModelRoot: ("25ea9ac40f5d8623"),
+            Name: ("Tumbling torus"),
+            Parent: ("67e86f4d233db560"),
+            Spin: (
+                axis: (1.0, 0.0, 0.0),
+                speed: 8.0,
+            ),
+            Transform: (
+                translation: (202.7, 0.8, 1.4),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "9764b19d0e09d873": (
+            ModelRoot: ("dbb3e3cdedb40fcf"),
+            Name: ("Floor"),
+            Parent: ("67e86f4d233db560"),
+            Transform: (
+                translation: (200.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "9d79a3fea8bdf9bb": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Back wall"),
+            Parent: ("67e86f4d233db560"),
+            Transform: (
+                translation: (200.0, 1.5, -3.15),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (8.0, 3.0, 0.3),
+            ),
+        ),
+    },
+)

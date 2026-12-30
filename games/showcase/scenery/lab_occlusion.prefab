@@ -1,0 +1,122 @@
+(
+    entities: {
+        "0b5e9c27d4a61f83": (
+            ModelRoot: ("11d32c53785146e8"),
+            Name: ("Crate"),
+            Parent: ("547ef70ce1623096"),
+            Transform: (
+                translation: (36.65, 0.5, -2.35),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "1c7f3a9e5b2d4068": (
+            ModelRoot: ("11d32c53785146e8"),
+            Name: ("Crate beside"),
+            Parent: ("547ef70ce1623096"),
+            Transform: (
+                translation: (37.75, 0.5, -2.45),
+                rotation: (0.0, 0.14944, 0.0, 0.98877),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "2d84b1f6c3e9a750": (
+            ModelRoot: ("11d32c53785146e8"),
+            Name: ("Crate on top"),
+            Parent: ("547ef70ce1623096"),
+            Transform: (
+                translation: (37.15, 1.5, -2.4),
+                rotation: (0.0, 0.29552, 0.0, 0.95534),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "4f2c8b5a1d7e6093": (
+            ModelRoot: ("fbca002a5a685a47"),
+            Name: ("Ball by the wall"),
+            Parent: ("547ef70ce1623096"),
+            Transform: (
+                translation: (38.9, 0.5, -2.45),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "547ef70ce1623096": (
+            Name: ("Ambient occlusion set"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "5a3d9e7b2c8f1064": (
+            ModelRoot: ("fbca002a5a685a47"),
+            Name: ("Ball"),
+            Parent: ("547ef70ce1623096"),
+            Transform: (
+                translation: (40.3, 0.5, -1.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "6b4e0f8c3d9a2175": (
+            ModelRoot: ("25ea9ac40f5d8623"),
+            Name: ("Torus"),
+            Parent: ("547ef70ce1623096"),
+            Transform: (
+                translation: (41.7, 0.2, -0.3),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "7c5f1a9d4e0b3286": (
+            ModelRoot: ("963ad8b306ccadf8"),
+            Name: ("Capsule"),
+            Parent: ("547ef70ce1623096"),
+            Transform: (
+                translation: (42.4, 0.5, -2.3),
+                rotation: (0.0, 0.0, 0.70710677, 0.70710677),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "8d6a2b0e5f1c4397": (
+            ModelRoot: ("cb44b1a97866f432"),
+            Name: ("Cube"),
+            Parent: ("547ef70ce1623096"),
+            Transform: (
+                translation: (43.2, 0.5, -1.4),
+                rotation: (0.0, 0.38268343, 0.0, 0.9238795),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "a08c4d2e7b3f6519": (
+            ModelRoot: ("dbb3e3cdedb40fcf"),
+            Name: ("Floor"),
+            Parent: ("547ef70ce1623096"),
+            Transform: (
+                translation: (40.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "b19d5e3f8c4a7620": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Back wall"),
+            Parent: ("547ef70ce1623096"),
+            Transform: (
+                translation: (40.0, 1.5, -3.15),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (8.0, 3.0, 0.3),
+            ),
+        ),
+        "c2ae6f4a9d5b8731": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Left wall"),
+            Parent: ("547ef70ce1623096"),
+            Transform: (
+                translation: (35.85, 1.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.3, 3.0, 6.0),
+            ),
+        ),
+    },
+)

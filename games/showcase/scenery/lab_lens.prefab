@@ -1,0 +1,62 @@
+(
+    entities: {
+        "b8fd058a0e01f27e": (
+            ModelRoot: ("97e3b20fb9bf40fb"),
+            Name: ("Spheres"),
+            Parent: ("c701e561211e142a"),
+            Transform: (
+                translation: (240.0, 0.0, -0.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "bba1dbdf9561880a": (
+            ModelRoot: ("11d32c53785146e8"),
+            Name: ("Crate"),
+            Parent: ("c701e561211e142a"),
+            Transform: (
+                translation: (237.4, 0.5, 1.4),
+                rotation: (0.0, 0.21643962, 0.0, 0.976296),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "bdf6c8a93a6fd74e": (
+            ModelRoot: ("25ea9ac40f5d8623"),
+            Name: ("Torus"),
+            Parent: ("c701e561211e142a"),
+            Transform: (
+                translation: (242.5, 0.2, 1.5),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "c701e561211e142a": (
+            Name: ("Lens set"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "cf71e3b615747df3": (
+            ModelRoot: ("dbb3e3cdedb40fcf"),
+            Name: ("Floor"),
+            Parent: ("c701e561211e142a"),
+            Transform: (
+                translation: (240.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "d4fe8170a0571f8f": (
+            ModelRoot: ("f1335e6995be98d7"),
+            Name: ("Back wall"),
+            Parent: ("c701e561211e142a"),
+            Transform: (
+                translation: (240.0, 1.5, -3.15),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (8.0, 3.0, 0.3),
+            ),
+        ),
+    },
+)
