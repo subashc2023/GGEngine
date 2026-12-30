@@ -598,6 +598,39 @@
                 scale: (0.6, 0.6, 0.6),
             ),
         ),
+        "bf820fb4f7ac7bc9": (
+            Billboard: (
+                pivot: (0.0, 0.0),
+            ),
+            Circle: (
+                color: (3.6, 2.0, 0.7, 0.0),
+                thickness: 1.0,
+                fade: 1.0,
+            ),
+            Light: (
+                kind: Point,
+                color: (1.0, 0.7, 0.35),
+                intensity: 0.0,
+                range: Some(9.0),
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: false,
+                shadow_distance: 100.0,
+                radius: 0.0,
+                angle: 0.0,
+            ),
+            Muzzle: (
+                flash: 0.0,
+                light: 40000.0,
+            ),
+            Name: ("Muzzle"),
+            Parent: ("f01eea8638ad8b76"),
+            Transform: (
+                translation: (0.0, 0.172, 0.3),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.24, 0.24, 0.24),
+            ),
+        ),
         "c7fde805ec99108d": (
             Light: (
                 kind: Directional,
@@ -768,6 +801,13 @@
                 lag: 0.0,
                 pull_in: 0.0,
             ),
+            CameraShake: (
+                trauma: 0.0,
+                decay: 3.0,
+                amplitude: 0.3,
+                roll: 0.05,
+                frequency: 15.0,
+            ),
             Name: ("Camera"),
             Transform: (
                 translation: (0.0, 1.7, 12.0),
@@ -800,6 +840,22 @@
                 translation: (9.0, 1.5, -3.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "f01eea8638ad8b76": (
+            Gun: (
+                rest: (0.15, -0.24, -0.34),
+                kick: 0.0,
+                marker: 0.0,
+                downed: false,
+            ),
+            ModelRoot: ("d4cf26db4748f537"),
+            Name: ("Gun"),
+            Parent: ("dda1494c73cf256d"),
+            Transform: (
+                translation: (0.15, -0.24, -0.34),
+                rotation: (0.0, 1.0, 0.0, 0.0),
+                scale: (0.5, 0.5, 0.5),
             ),
         ),
     },

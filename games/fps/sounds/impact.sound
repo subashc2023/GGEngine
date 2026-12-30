@@ -1,0 +1,16 @@
+// A round spent on a wall or the ground: grit over a dull knock.
+Sound(
+    seconds: 0.25,
+    variants: 4,
+    layers: [
+        Noise(
+            level: Envelope(decay: 0.09, peak: 0.6),
+            filter: BandPass(hz: Range(1500, 2300), q: 0.9),
+        ),
+        Noise(color: Brown, level: Envelope(decay: 0.16, peak: 0.6), filter: LowPass(hz: 700)),
+        Tone(
+            hz: Curve([(0, Range(190, 230)), (0.06, 90)]),
+            level: Envelope(decay: 0.12, peak: 0.45),
+        ),
+    ],
+)

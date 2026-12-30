@@ -1,0 +1,14 @@
+// A hit on a target: a bright tick that stands out over the shot.
+Sound(
+    seconds: 0.18,
+    variants: 3,
+    layers: [
+        Tone(
+            wave: Triangle,
+            hz: Range(1700, 1800),
+            level: Envelope(attack: 0.001, decay: 0.11, peak: 0.5),
+        ),
+        Tone(hz: 2640, level: Envelope(attack: 0.001, decay: 0.08, peak: 0.25)),
+        Noise(level: Envelope(decay: 0.012, peak: 0.35), filter: HighPass(hz: 3000)),
+    ],
+)

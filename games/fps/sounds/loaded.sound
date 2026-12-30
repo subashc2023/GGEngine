@@ -1,0 +1,14 @@
+// A fresh cell going home: a clack, and the gun charging up behind it.
+Sound(
+    seconds: 0.35,
+    layers: [
+        Noise(level: Envelope(decay: 0.03, peak: 0.7), filter: BandPass(hz: 1700, q: 1.1)),
+        Tone(hz: Curve([(0, 260), (0.05, 120)]), level: Envelope(decay: 0.09, peak: 0.45)),
+        Tone(
+            wave: Triangle,
+            hz: Curve([(0, 420), (0.18, 980)]),
+            at: 0.05,
+            level: Envelope(attack: 0.06, decay: 0.24, peak: 0.16),
+        ),
+    ],
+)

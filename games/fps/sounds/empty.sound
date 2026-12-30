@@ -1,0 +1,14 @@
+// A dry click: the trigger of an empty gun.
+Sound(
+    seconds: 0.08,
+    variants: 2,
+    layers: [
+        Noise(level: Envelope(decay: 0.012, peak: 0.6), filter: BandPass(hz: 3200, q: 1.5)),
+        Tone(wave: Square, hz: 420, level: Envelope(decay: 0.02, peak: 0.12)),
+        Noise(
+            at: 0.035,
+            level: Envelope(decay: 0.012, peak: 0.35),
+            filter: BandPass(hz: 2200, q: 1.5),
+        ),
+    ],
+)

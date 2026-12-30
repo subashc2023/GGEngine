@@ -774,4 +774,4 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Assets: thumbnails of fonts, prefabs and UIs; New Folder, Rename, and New Script and Scene | Someone browses those, or files assets from the editor |
 | Paint: rectangles and stamps, a new map from the editor, painting through the game's camera, the legend edited from the palette, sheets decoded off the main thread | Someone builds levels in the editor |
 | Two views on one machine (split screen), a time scale per player | A game for two on one machine |
-| The demos' optional feel: topdown on 2D character controllers, camera shake in rts and fps, an fps hit-stop | A demo's feel is tuned |
+| The demos' optional feel: topdown on 2D character controllers, camera shake in rts, an fps hit-stop | A demo's feel is tuned |

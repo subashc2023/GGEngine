@@ -1,0 +1,14 @@
+// The spent cell coming out: a clack, then a slide.
+Sound(
+    seconds: 0.3,
+    layers: [
+        Noise(level: Envelope(decay: 0.025, peak: 0.6), filter: BandPass(hz: 2000, q: 1.2)),
+        Tone(hz: Curve([(0, 320), (0.04, 170)]), level: Envelope(decay: 0.06, peak: 0.3)),
+        Noise(
+            at: 0.07,
+            seconds: 0.2,
+            level: Envelope(attack: 0.05, decay: 0.14, peak: 0.2),
+            filter: BandPass(hz: Curve([(0, 1400), (0.18, 3200)]), q: 1.5),
+        ),
+    ],
+)

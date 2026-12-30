@@ -452,7 +452,9 @@ The engine's games, in its `games/`, show how:
   and tests seeded ticks.
 - `tps` is a 3D game in one file. It walks a capsule by a character controller, steps physics at
   each tick (`step_physics`), follows the capsule with a camera and lights its world.
-- `fps` is 3D too.
+- `fps` is 3D too. Its shots answer the player whatever they meet: the gun kicks, flashes and
+  sounds, a round flies to where the shot lands, and what it hits takes a mark. Answer each action
+  of a game so, on the screen and in sound, when it misses too.
 - `cards` is a game of UI, with a theme of its own.
 - `showcase` shows each feature, with a scene each in `showcase/scenes` and their code in its
   `src`: navigation, sounds and music, particles, prefabs, tweens and models' clips.

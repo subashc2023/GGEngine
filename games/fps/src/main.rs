@@ -8,11 +8,15 @@
 //! - WASD walks, Shift sprints and Space jumps.
 //! - The mouse looks about while the cursor is grabbed (`Look`). A click grabs the cursor, and
 //!   Escape lets it go (`CursorGrab`).
-//! - A click while the cursor is grabbed fires a ray from the eye. Three hits sink a target, and
-//!   each hit throws sparks, which go once they're done (`DespawnWhenDone`), and flashes the
-//!   target.
+//! - A click while the cursor is grabbed fires a ray from the eye. Three hits sink a target.
+//! - Every shot answers, whatever it meets. The gun kicks, flashes and sounds, and a round flies
+//!   from its muzzle to where the ray lands (`Round`). A target flashes and throws sparks, and the
+//!   crosshair marks the hit. Anything else throws dust and keeps a mark for a while (`Mark`).
 //! - The gun holds 12 rounds. R reloads in a second, and an empty gun's click reloads too.
 //! - N stands the targets up for a new round.
+//!
+//! The gun is `models/blaster.model`, on the camera, and its sounds are the sound files in
+//! `sounds/`.
 //!
 //! A round's clock runs from its first shot until the last target is down. `Player.best` keeps the
 //! fastest. The HUD (`ui/hud.ui`) shows the controls.
@@ -25,14 +29,17 @@
     allow(clippy::let_underscore_must_use, reason = "tests discard freely")
 )]
 
+use std::f32::consts::{FRAC_PI_4, PI};
 use std::fmt::Write as _;
 use std::ops::ControlFlow;
 use std::process::ExitCode;
+use std::time::Duration;
 
+use gg_engine::math::{Mat3, libm};
 use gg_engine::prelude::*;
 use gg_engine::{
-    CursorGrab, DespawnWhenDone, EmitterShape, Grab, Hit3D, Look, ParticleBlend, ParticleEmitter,
-    turn_looks,
+    Canvas, CursorGrab, DespawnWhenDone, EmitterShape, Grab, Hit3D, Light, Look, Parent,
+    ParticleBlend, ParticleEmitter, turn_looks,
 };
 
 fn main() -> ExitCode {
@@ -96,6 +103,75 @@ struct Player {
     /// How many of them hit a target.
     hits: u32,
 }
+
+/// The gun in the player's hand, a child of the camera. It shows what the last shot did.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+struct Gun {
+    /// Where it's held, from the camera. Each tick places it from this, so a `Transform` edit of
+    /// its place doesn't last. Edit this instead.
+    rest: Vec3,
+    /// How far the last shot still kicks it back and spreads the crosshair, from 1 to 0.
+    #[reflect(min = 0.0, max = 1.0)]
+    kick: f32,
+    /// How many seconds the crosshair still marks the last hit.
+    #[reflect(min = 0.0)]
+    marker: f32,
+    /// Whether that hit took its target down.
+    downed: bool,
+}
+
+/// The end of a gun's barrel, a child of the gun: a glow and a light, which each shot flashes.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+struct Muzzle {
+    /// How bright the flash still is, from 1 to 0.
+    #[reflect(min = 0.0, max = 1.0)]
+    flash: f32,
+    /// Its light's intensity at its brightest, in candela.
+    #[reflect(min = 0.0, default = 40_000.0)]
+    light: f32,
+}
+
+/// A shot's round, on its way to where its ray landed. It's only seen: the ray has already hit.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+struct Round {
+    /// Its way, of length 1.
+    way: Vec3,
+    /// How much further its tip goes, in units. It's gone the tick after it gets there.
+    left: f32,
+}
+
+/// A shot's mark on a wall, a crate or the floor.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+struct Mark {
+    /// How many seconds it stays. It fades out over the last of them.
+    #[reflect(min = 0.0)]
+    left: f32,
+}
+
+/// The turn that points the blaster's model, whose barrel is along +Z, ahead of the camera.
+const AHEAD: Quat = Quat::from_xyzw(0.0, 1.0, 0.0, 0.0);
+
+/// How long the gun kicks and its muzzle flashes, in seconds.
+const KICK: f32 = 0.16;
+const MUZZLE_FLASH: f32 = 0.05;
+
+/// How long the crosshair marks a hit, in seconds.
+const MARKER: f32 = 0.22;
+
+/// How fast a round flies, in units a second, and how long it is, in units.
+const ROUND_SPEED: f32 = 120.0;
+const ROUND_LENGTH: f32 = 1.4;
+
+/// How wide a round is as it leaves, and how much wider it gets a unit it flies, in units. So the
+/// shooter sees it as wide all the way.
+const ROUND_WIDTH: f32 = 0.035;
+const ROUND_WIDENS: f32 = 0.009;
+
+/// How long a mark stays, in seconds, how much of that it glows for, and how much it fades out
+/// over.
+const MARK: f32 = 12.0;
+const MARK_COOLS: f32 = 1.2;
+const MARK_FADE: f32 = 2.0;
 
 /// How long a target flashes after a hit, in seconds.
 const FLASH: f32 = 0.18;
@@ -166,10 +242,27 @@ enum Act {
     Fire,
 }
 
+/// The game's sounds, from `sounds/`.
+#[derive(Clone, Copy)]
+struct Sounds {
+    shot: Sound,
+    empty: Sound,
+    /// A reload's start, and its end.
+    reload: Sound,
+    loaded: Sound,
+    /// A target hit, then taken down.
+    hit: Sound,
+    down: Sound,
+    /// Anything else hit.
+    impact: Sound,
+}
+
 /// The game's layer.
 struct Game {
     actions: Actions<Act>,
     commands: Queue<Command>,
+    /// Once loaded.
+    sounds: Option<Sounds>,
     /// The mouse looks while it holds the cursor: from a click until Escape.
     grab: CursorGrab,
     /// The HUD's texts, written in place each frame. Once the string has grown, frames allocate
@@ -242,9 +335,11 @@ impl Game {
         actions.describe_control(Control::Motion, look);
         let fire = format!(
             "A click off the UI grabs the cursor and fires nothing. Once it's grabbed, each fires \
-             along the view from the eye, as a pad's trigger does at any time, hitting the `Target` it meets first, up to {RANGE} units: sparks fly where it lands \
-             and the target flashes, and the hit that takes its last `Target.health` sinks it. \
-             Each shot counts in `Player.shots`, and each hit in `Player.hits`"
+             along the view from the eye, as a pad's trigger does at any time, hitting what it \
+             meets first, up to {RANGE} units. A `Target` flashes and throws sparks, and the hit \
+             that takes its last `Target.health` sinks it. Anything else throws dust and keeps a \
+             `Mark` for {MARK} seconds. Each shot kicks the `Gun` and sends a `Round`. It counts in \
+             `Player.shots`, and each hit in `Player.hits`"
         );
         actions.describe(Act::Fire, fire);
         let escape = Control::Source(Source::Key(Key::Escape));
@@ -252,6 +347,7 @@ impl Game {
         Self {
             actions,
             commands: Queue::new(),
+            sounds: None,
             grab: CursorGrab::default(),
             line: String::new(),
             hud: None,
@@ -259,18 +355,23 @@ impl Game {
     }
 }
 
-/// The game's ticks: the commands, then the player and its gun, the slides, the walk, the
-/// steps and the clock.
+/// The game's ticks: the rounds and marks of earlier shots, the commands, then the player and its
+/// gun, the slides, the walk, the steps and the clock.
 struct Play {
     commands: Queued<Command>,
+    /// `None` in tests that load nothing.
+    sounds: Option<Sounds>,
 }
 
 impl Ticker for Play {
     fn tick(&mut self, world: &mut World, _: Tick) {
+        // First, so that a shot's round shows at the muzzle for a tick.
+        fly_rounds(world);
+        fade_marks(world);
         for command in self.commands.drain() {
-            apply(world, &command);
+            apply(world, &command, self.sounds);
         }
-        act(world);
+        act(world, self.sounds);
         slide(world);
         // The player walks where it looks. The controller keeps its fall or jump.
         let walkers = world.query_mut::<(&Player, &Look, &mut CharacterController3D)>();
@@ -286,7 +387,8 @@ impl Ticker for Play {
         // Animation's step ends the sparks that are done.
         step_animation(world);
         step_physics(world);
-        animate(world);
+        animate(world, self.sounds);
+        hold_gun(world);
         run_clock(world);
         // The camera goes to the eye, where the step left the player.
         step_cameras(world);
@@ -298,16 +400,23 @@ impl Ticker for Play {
 }
 
 /// Applies `command` to `world`.
-fn apply(world: &mut World, command: &Command) {
+fn apply(world: &mut World, command: &Command, sounds: Option<Sounds>) {
     match *command {
         Command::Look { by } => turn_looks(world, by),
-        Command::Fire => fire(world),
+        Command::Fire => fire(world, sounds),
+    }
+}
+
+/// Plays `of` the game's sounds from `place`, once they're loaded.
+fn play(world: &mut World, sounds: Option<Sounds>, of: fn(&Sounds) -> Sound, place: Place) {
+    if let Some(sounds) = &sounds {
+        world.play_sound(of(sounds), place);
     }
 }
 
 /// Applies the actions as the input left them: the walk, the sprint, and a press of jump, reload
 /// or a new round. The run's player is 0 outside a session.
-fn act(world: &mut World) {
+fn act(world: &mut World, sounds: Option<Sounds>) {
     let heading = world.action_state(0, Act::Move).value;
     let sprinting = world.action_state(0, Act::Sprint).held();
     let jump = world.action_state(0, Act::Jump).pressed;
@@ -315,6 +424,7 @@ fn act(world: &mut World) {
     if world.action_state(0, Act::NewRound).pressed {
         new_round(world);
     }
+    let mut reloads = false;
     let players = world.query_mut::<(&mut Player, &mut CharacterController3D)>();
     for (player, controller) in players {
         player.heading = heading;
@@ -322,9 +432,10 @@ fn act(world: &mut World) {
         if jump && controller.grounded {
             controller.velocity.y = player.jump_speed;
         }
-        if reload {
-            start_reload(player);
-        }
+        reloads |= reload && start_reload(player);
+    }
+    if reloads {
+        play(world, sounds, |sounds| sounds.reload, Place::Nowhere);
     }
 }
 
@@ -346,17 +457,21 @@ fn new_round(world: &mut World) {
     }
 }
 
-/// Starts a reload of `player`'s gun, unless it's full or already reloading.
-fn start_reload(player: &mut Player) {
-    if player.reload <= 0.0 && player.ammo < player.magazine {
+/// Starts a reload of `player`'s gun, unless it's full or already reloading. Returns whether it
+/// did.
+fn start_reload(player: &mut Player) -> bool {
+    let starts = player.reload <= 0.0 && player.ammo < player.magazine;
+    if starts {
         player.reload = player.reload_time.max(Tick::SECONDS);
     }
+    starts
 }
 
-/// Casts a ray from the player's eye along its view, and hits the target it meets first.
+/// Casts a ray from the player's eye along its view, hits what it meets first, and shows the shot
+/// whether that's a target, a wall or nothing.
 ///
 /// The eye is the player's place and the offset of the camera that follows it.
-fn fire(world: &mut World) {
+fn fire(world: &mut World, sounds: Option<Sounds>) {
     let eye = world.query::<&CameraFollow>().next().copied();
     let Some((shooter, offset)) = eye.and_then(|eye| Some((eye.target?, eye.offset))) else {
         return;
@@ -366,11 +481,12 @@ fn fire(world: &mut World) {
         return;
     };
     // A gun that is reloading or empty doesn't fire. An empty gun reloads.
-    if player.reload > 0.0 {
-        return;
-    }
-    if player.ammo == 0 {
-        start_reload(player);
+    if player.reload > 0.0 || player.ammo == 0 {
+        let reloads = start_reload(player);
+        play(world, sounds, |sounds| sounds.empty, Place::Nowhere);
+        if reloads {
+            play(world, sounds, |sounds| sounds.reload, Place::Nowhere);
+        }
         return;
     }
     player.ammo -= 1;
@@ -379,36 +495,78 @@ fn fire(world: &mut World) {
         player.running = true;
         player.clock = 0.0;
     }
+    let turn = look.rotation();
     let ray = Ray {
         origin: at.translation + offset.as_dvec3(),
-        direction: look.rotation() * Vec3::NEG_Z,
+        direction: turn * Vec3::NEG_Z,
         max_distance: RANGE,
         exclude: Some(shooter),
     };
     let hit = world.cast_ray(ray);
-    // The next physics step moves the collider. Several shots can reach it before then.
-    let target = hit.filter(|hit| {
-        world
-            .get::<Target>(hit.entity)
-            .is_some_and(|t| t.health > 0)
+    let end = hit.map_or(ray.origin + (ray.direction * RANGE).as_dvec3(), |hit| {
+        hit.point
     });
-    if let Some(hit) = target {
-        hit_target(world, hit);
-    }
+    // The next physics step moves the collider of a target that a shot sinks. Several shots can
+    // reach it before then.
+    let target = hit.map(|hit| world.get::<Target>(hit.entity).map(|target| target.health));
+    let downed = match (hit, target) {
+        (Some(hit), Some(Some(1..))) => Some(hit_target(world, hit, sounds)),
+        (Some(hit), Some(None)) => {
+            spawn_impact(world, hit);
+            play(world, sounds, |sounds| sounds.impact, Place::At(hit.point));
+            None
+        }
+        _ => None,
+    };
     if let Some(player) = world.get_mut::<Player>(shooter) {
         player.shots = player.shots.saturating_add(1);
-        player.hits = player.hits.saturating_add(u32::from(target.is_some()));
+        player.hits = player.hits.saturating_add(u32::from(downed.is_some()));
     }
+    // The gun answers every shot, and the crosshair every hit.
+    if let Some(muzzle) = muzzle(world) {
+        let from = ray.origin + (turn * muzzle).as_dvec3();
+        spawn_round(world, from, end, ray.origin);
+    }
+    for gun in world.query_mut::<&mut Gun>() {
+        gun.kick = 1.0;
+        if let Some(downed) = downed {
+            (gun.marker, gun.downed) = (MARKER, downed);
+        }
+    }
+    for muzzle in world.query_mut::<&mut Muzzle>() {
+        muzzle.flash = 1.0;
+    }
+    for shake in world.query_mut::<&mut CameraShake>() {
+        shake.add(0.3);
+    }
+    play(world, sounds, |sounds| sounds.shot, Place::Nowhere);
+    let duration = Duration::from_millis(70);
+    let (low, high) = (0.25, 0.6);
+    world.rumble(
+        0,
+        Rumble {
+            low,
+            high,
+            duration,
+        },
+    );
+}
+
+/// Where the barrel of the gun ends as it rests, from the camera.
+fn muzzle(world: &World) -> Option<Vec3> {
+    let (_, muzzle, gun) = world.query::<(&Muzzle, &Transform, &Parent)>().next()?;
+    let (held, at) = (world.get::<Gun>(gun.0)?, world.get::<Transform>(gun.0)?);
+    Some(held.rest + AHEAD * (at.scale * muzzle.translation.as_vec3()))
 }
 
 /// Takes a hit's toll of its target: a flash, sparks where the hit landed, and, on the last hit,
-/// the target itself.
-fn hit_target(world: &mut World, hit: Hit3D) {
+/// the target itself. Returns whether it was the last.
+fn hit_target(world: &mut World, hit: Hit3D, sounds: Option<Sounds>) -> bool {
     let tint = world
         .get::<Tint>(hit.entity)
         .map_or(Vec4::ONE, |tint| tint.0);
     let Some((target, at)) = world.fetch_mut::<(&mut Target, &mut Transform)>(hit.entity) else {
-        return;
+        return false;
     };
     // A hit during a flash leaves `base` as it was: the flash hid that tint.
     if target.flash <= 0.0 {
@@ -417,21 +575,135 @@ fn hit_target(world: &mut World, hit: Hit3D) {
     target.flash = FLASH;
     target.health = target.health.saturating_sub(1);
     let (points, health) = (target.points, target.health);
-    if health == 0 {
+    let downed = health == 0;
+    if downed {
         // The target sinks below the floor, where no shot reaches, until the next round.
         at.translation.y -= DROP;
         info!(points, "Target down");
+        play(world, sounds, |sounds| sounds.down, Place::At(hit.point));
     } else {
         info!(points, health, "Target hit");
+        play(world, sounds, |sounds| sounds.hit, Place::At(hit.point));
     }
     spawn_sparks(world, hit);
+    downed
+}
+
+/// Sends a round from `from` to `to`, a streak of light one [`ROUND_LENGTH`] long unless it hasn't
+/// the room. It's flat, and faces `eye`, past which it flies.
+fn spawn_round(world: &mut World, from: DVec3, to: DVec3, eye: DVec3) {
+    let there = (to - from).as_vec3();
+    let (Some(way), distance) = (there.try_normalize(), there.length()) else {
+        return;
+    };
+    let length = distance.min(ROUND_LENGTH);
+    let facing = (eye - from).as_vec3().reject_from_normalized(way);
+    let facing = (facing.try_normalize()).unwrap_or_else(|| way.any_orthonormal_vector());
+    let turn = Mat3::from_cols(way, facing.cross(way), facing);
+    let at = Transform::from_translation(from + (way * length / 2.0).as_dvec3())
+        .with_rotation(Quat::from_mat3(&turn))
+        .with_scale(Vec3::new(length, ROUND_WIDTH, 1.0));
+    let light = Circle {
+        color: Vec4::new(12.0, 5.5, 1.6, 1.0),
+        fade: 0.7,
+        ..Circle::default()
+    };
+    let left = distance - length;
+    world.spawn((at, light, Round { way, left }));
+}
+
+/// Flies each round on, and removes those that got where they were going.
+fn fly_rounds(world: &mut World) {
+    let (rounds, later) = world.query_deferred::<(Entity, &mut Round, &mut Transform)>();
+    for (entity, round, at) in rounds {
+        if round.left <= 0.0 {
+            later.despawn(entity);
+            continue;
+        }
+        let step = round.left.min(ROUND_SPEED * Tick::SECONDS);
+        at.translation += (round.way * step).as_dvec3();
+        at.scale.y += ROUND_WIDENS * step;
+        round.left -= step;
+    }
+    world.apply_deferred();
+}
+
+/// Cools each mark, fades it over its last [`MARK_FADE`] seconds, then removes it.
+fn fade_marks(world: &mut World) {
+    let (marks, later) = world.query_deferred::<(Entity, &mut Mark, &mut Circle)>();
+    for (entity, mark, circle) in marks {
+        mark.left -= Tick::SECONDS;
+        circle.color = mark_color(mark.left);
+        if mark.left <= 0.0 {
+            later.despawn(entity);
+        }
+    }
+    world.apply_deferred();
+}
+
+/// The color of a mark with `left` seconds to stay: glowing as it's made, and scorched once it has
+/// cooled.
+fn mark_color(left: f32) -> Vec4 {
+    let heat = (1.0 - (MARK - left) / MARK_COOLS).max(0.0);
+    let glow = Vec3::new(7.0, 1.9, 0.25) * heat * heat;
+    let shown = (left / MARK_FADE).clamp(0.0, 1.0);
+    (Vec3::splat(0.01) + glow).extend(0.85 * shown)
+}
+
+/// Throws dust and a few sparks out of the surface a shot hit, along its normal, and marks it.
+fn spawn_impact(world: &mut World, hit: Hit3D) {
+    let out = Quat::from_rotation_arc(Vec3::Y, hit.normal);
+    let at = Transform::from_translation(hit.point + (hit.normal * 0.02).as_dvec3());
+    let dust = ParticleEmitter {
+        rate: 0.0,
+        burst_size: 9,
+        burst_count: 1,
+        lifetime: [0.25, 0.6],
+        speed: [0.6, 2.4],
+        shape: EmitterShape::Cone {
+            angle: 0.7,
+            radius: 0.03,
+        },
+        acceleration: Vec3::new(0.0, 0.4, 0.0),
+        drag: 3.0,
+        size: [0.1, 0.45],
+        color: [
+            Vec4::new(0.95, 0.85, 0.75, 0.6),
+            Vec4::new(0.95, 0.85, 0.75, 0.0),
+        ],
+        softness: 0.1,
+        lit: true,
+        ..ParticleEmitter::default()
+    };
+    world.spawn((at.with_rotation(out), dust, DespawnWhenDone::default()));
+    let sparks = ParticleEmitter {
+        burst_size: 10,
+        lifetime: [0.08, 0.2],
+        speed: [3.0, 7.0],
+        ..sparks()
+    };
+    world.spawn((at.with_rotation(out), sparks, DespawnWhenDone::default()));
+    let mark = Circle {
+        color: mark_color(MARK),
+        fade: 0.5,
+        ..Circle::default()
+    };
+    let flat = at
+        .with_rotation(Quat::from_rotation_arc(Vec3::Z, hit.normal))
+        .with_scale(Vec3::splat(0.16));
+    world.spawn((flat, mark, Mark { left: MARK }));
 }
 
 /// Bursts sparks out of the surface a shot hit, along its normal. They go once they're done.
 fn spawn_sparks(world: &mut World, hit: Hit3D) {
     let at = Transform::from_translation(hit.point + (hit.normal * 0.02).as_dvec3())
         .with_rotation(Quat::from_rotation_arc(Vec3::Y, hit.normal));
-    let emitter = ParticleEmitter {
+    world.spawn((at, sparks(), DespawnWhenDone::default()));
+}
+
+/// A burst of sparks along +Y.
+fn sparks() -> ParticleEmitter {
+    ParticleEmitter {
         rate: 0.0,
         burst_size: 24,
         burst_count: 1,
@@ -450,8 +722,7 @@ fn spawn_sparks(world: &mut World, hit: Hit3D) {
         ],
         blend: ParticleBlend::Additive,
         ..ParticleEmitter::default()
-    };
-    world.spawn((at, emitter, DespawnWhenDone::default()));
+    }
 }
 
 /// Runs the round's clock, and stops it as the last target goes down.
@@ -487,22 +758,52 @@ fn slide(world: &mut World) {
 }
 
 /// Runs the reload and the flash of each target down.
-fn animate(world: &mut World) {
+fn animate(world: &mut World, sounds: Option<Sounds>) {
     let dt = Tick::SECONDS;
     let white = Vec4::new(4.0, 4.0, 4.0, 1.0);
+    let mut loaded = false;
     for player in world.query_mut::<&mut Player>() {
         if player.reload > 0.0 {
             player.reload = (player.reload - dt).max(0.0);
             if player.reload == 0.0 {
                 player.ammo = player.magazine;
+                loaded = true;
             }
         }
+    }
+    if loaded {
+        play(world, sounds, |sounds| sounds.loaded, Place::Nowhere);
     }
     for (target, tint) in world.query_mut::<(&mut Target, &mut Tint)>() {
         if target.flash > 0.0 {
             target.flash = (target.flash - dt).max(0.0);
             tint.0 = target.base.lerp(white, target.flash / FLASH);
         }
+    }
+}
+
+/// Holds each gun where it rests, kicked back by its last shot and dipped through a reload, and
+/// lets its muzzle's flash die down.
+fn hold_gun(world: &mut World) {
+    let dt = Tick::SECONDS;
+    let reload = world
+        .query::<&Player>()
+        .next()
+        .map_or(0.0, |player| player.reload / player.reload_time.max(dt));
+    let dip = libm::sinf(reload.clamp(0.0, 1.0) * PI);
+    for (gun, at) in world.query_mut::<(&mut Gun, &mut Transform)>() {
+        // Sharp at first, then settling.
+        let kick = gun.kick * gun.kick;
+        let by = Vec3::new(0.0, 0.008 * kick - 0.14 * dip, 0.05 * kick);
+        at.translation = (gun.rest + by).as_dvec3();
+        at.rotation = Quat::from_rotation_x(0.14 * kick - 0.8 * dip) * AHEAD;
+        gun.kick = (gun.kick - dt / KICK).max(0.0);
+        gun.marker = (gun.marker - dt).max(0.0);
+    }
+    for (muzzle, glow, light) in world.query_mut::<(&mut Muzzle, &mut Circle, &mut Light)>() {
+        glow.color.w = muzzle.flash;
+        light.intensity = muzzle.light * muzzle.flash;
+        muzzle.flash = (muzzle.flash - dt / MUZZLE_FLASH).max(0.0);
     }
 }
 
@@ -514,12 +815,60 @@ fn write_clock(out: &mut String, seconds: f32) {
     write!(out, "{minutes}:{seconds:02}.{:02}", hundredths % 100).expect("a string takes any text");
 }
 
+/// Draws the crosshair in the middle of `canvas`: four bars, which a shot spreads apart, and four
+/// more across them for a moment after a hit, red where it took its target down.
+fn draw_crosshair(canvas: &mut Canvas<'_>, gun: Option<Gun>, reloads: bool) {
+    // A bar of `size` from `from` out, each way, turned by `turn`, over a dark edge that shows it
+    // on anything.
+    let mut bars = |turn: f32, from: f32, size: Vec2, color: Vec4| {
+        let length = size.x;
+        let edge = (size + 2.5, Vec4::new(0.0, 0.0, 0.0, 0.45 * color.w));
+        for (size, color) in [edge, (size, color)] {
+            let sprite = Sprite {
+                color,
+                ..Sprite::default()
+            };
+            for quarter in 0..4 {
+                let turn = Quat::from_rotation_z(turn + PI / 2.0 * quarter as f32);
+                let middle = turn * Vec3::new(from + length / 2.0, 0.0, 0.0);
+                let at = Mat4::from_scale_rotation_translation(size.extend(1.0), turn, middle);
+                canvas.draw_sprite(at, sprite);
+            }
+        }
+    };
+    let color = match reloads {
+        true => Vec4::new(1.0, 0.45, 0.25, 0.6),
+        false => Vec4::new(1.0, 1.0, 1.0, 0.85),
+    };
+    let spread = gun.map_or(0.0, |gun| 14.0 * gun.kick);
+    bars(0.0, 5.0 + spread, Vec2::new(10.0, 3.0), color);
+    if let Some(gun) = gun.filter(|gun| gun.marker > 0.0) {
+        let shown = gun.marker / MARKER;
+        let color = match gun.downed {
+            true => Vec4::new(1.0, 0.12, 0.08, shown),
+            false => Vec4::new(1.0, 1.0, 1.0, shown),
+        };
+        bars(FRAC_PI_4, 16.0, Vec2::new(16.0, 4.0), color);
+    }
+}
+
 impl Layer for Game {
-    /// Registers the components the start scene names.
+    /// Registers the game's components, which the start scene names, and loads its HUD and sounds.
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         cx.world_mut()
-            .register_all::<(Player, Target, Slide, Look)>()?;
+            .register_all::<(Player, Target, Slide, Look, Gun, Muzzle, Round, Mark)>()?;
         self.hud = Some(cx.add_ui("hud", "ui/hud.ui")?);
+        let sound =
+            |cx: &mut Context, name: &str| cx.add_sound(name, format!("sounds/{name}.sound"));
+        self.sounds = Some(Sounds {
+            shot: sound(cx, "shot")?,
+            empty: sound(cx, "empty")?,
+            reload: sound(cx, "reload")?,
+            loaded: sound(cx, "loaded")?,
+            hit: sound(cx, "hit")?,
+            down: sound(cx, "down")?,
+            impact: sound(cx, "impact")?,
+        });
         Ok(())
     }
 
@@ -531,8 +880,8 @@ impl Layer for Game {
     }
 
     fn ticks(&mut self) -> Option<Ticks> {
-        let commands = self.commands.queued();
-        Some(Ticks::new(Play { commands }))
+        let (commands, sounds) = (self.commands.queued(), self.sounds);
+        Some(Ticks::new(Play { commands, sounds }))
     }
 
     /// What `gg actions` lists, and `gg input` presses by name.
@@ -541,7 +890,7 @@ impl Layer for Game {
     }
 
     /// Grabs the cursor while the mouse looks, and draws the HUD.
-    fn update(&mut self, cx: &mut Context, _: std::time::Duration) {
+    fn update(&mut self, cx: &mut Context, _: Duration) {
         cx.set_stick_as_mouse(Some(Stick::Right));
         self.grab.update(cx);
         let player = cx.world().query::<&Player>().next().copied();
@@ -549,22 +898,11 @@ impl Layer for Game {
             hud.set(cx, "finished", player.is_some_and(|player| player.finished));
             hud.draw(cx);
         }
+        let gun = cx.world().query::<&Gun>().next().copied();
         let mut canvas = cx.canvas([Align::Center; 2]);
-        let sprite = Sprite {
-            color: Vec4::new(1.0, 1.0, 1.0, 0.85),
-            ..Sprite::default()
-        };
-        // Two bars with a gap between them. A reload dims the bars.
-        let sprite = match player {
-            Some(player) if player.reload > 0.0 => Sprite {
-                color: Vec4::new(1.0, 0.45, 0.25, 0.6),
-                ..sprite
-            },
-            _ => sprite,
-        };
-        for size in [Vec3::new(26.0, 3.0, 1.0), Vec3::new(3.0, 26.0, 1.0)] {
-            canvas.draw_sprite(Mat4::from_scale(size), sprite);
-        }
+        // A reload dims the crosshair.
+        let reloads = player.is_some_and(|player| player.reload > 0.0);
+        draw_crosshair(&mut canvas, gun, reloads);
         let Some(player) = player else {
             return;
         };
@@ -668,7 +1006,7 @@ mod tests {
         let mut cx = Context::seeded(1);
         let world = cx.world_mut();
         world
-            .register_all::<(Player, Target, Slide, Look)>()
+            .register_all::<(Player, Target, Slide, Look, Gun, Muzzle, Round, Mark)>()
             .expect("they register");
         let floor = Transform::from_xyz(0.0, -0.5, 0.0).with_scale(Vec3::new(40.0, 1.0, 40.0));
         world.spawn((floor, fixed(), BoxCollider3D::default()));
@@ -719,8 +1057,37 @@ mod tests {
             lag: 0.0,
             ..CameraFollow::of(player)
         };
-        world.spawn((Transform::IDENTITY, camera, eye));
+        let camera = world.spawn((Transform::IDENTITY, camera, eye, CameraShake::default()));
+        let rest = Vec3::new(0.1, -0.2, -0.3);
+        let held = Gun {
+            rest,
+            kick: 0.0,
+            marker: 0.0,
+            downed: false,
+        };
+        let gun = world.spawn((Transform::from_translation(rest.as_dvec3()), held));
+        world.set_parent(gun, Some(camera)).expect("alive");
+        let dark = Muzzle {
+            flash: 0.0,
+            light: 40_000.0,
+        };
+        let glow = Circle {
+            color: Vec4::new(3.0, 2.0, 1.0, 0.0),
+            ..Circle::default()
+        };
+        let end = Transform::from_xyz(0.0, 0.0, 0.3);
+        let muzzle = world.spawn((end, dark, glow, Light::default()));
+        world.set_parent(muzzle, Some(gun)).expect("alive");
         (cx, player, target)
+    }
+
+    /// The one component of its type.
+    fn only<C: Component + Copy>(cx: &Context) -> C {
+        *cx.world().query::<&C>().next().expect("one")
+    }
+
+    fn count<C: Component>(cx: &Context) -> usize {
+        cx.world().query::<&C>().count()
     }
 
     /// Runs `game`'s ticks `count` times on the input queued.
@@ -812,7 +1179,7 @@ mod tests {
         let motion = Event::MouseMotion { x: 10.0, y: 0.0 };
         let _ = game.event(&mut cx, &motion);
         let _ = game.event(&mut cx, &click);
-        game.update(&mut cx, std::time::Duration::from_millis(16));
+        game.update(&mut cx, Duration::from_millis(16));
         assert!(cx.cursor_grabbed());
         let mut queued = game.commands.queued();
         let mut taken = || {
@@ -827,7 +1194,7 @@ mod tests {
         let by = Vec2::new(20.0, 0.0);
         assert_eq!(taken(), [Command::Fire, Command::Look { by }]);
         key(&mut game, &mut cx, Key::Escape, true);
-        game.update(&mut cx, std::time::Duration::from_millis(16));
+        game.update(&mut cx, Duration::from_millis(16));
         assert!(!cx.cursor_grabbed());
     }
 
@@ -838,7 +1205,7 @@ mod tests {
         let mut game = Game::new();
         let mut ticks = game.ticks().expect("it ticks");
         run(&mut ticks, &mut cx, 10);
-        let sparks = |cx: &Context| cx.world().query::<&DespawnWhenDone>().count();
+        let sparks = count::<DespawnWhenDone>;
         // A shot aimed away from the target hits nothing.
         let by = Vec2::new(400.0, 0.0);
         game.commands.push(Command::Look { by });
@@ -869,6 +1236,56 @@ mod tests {
         // The sparks burn out and go.
         run(&mut ticks, &mut cx, 70);
         assert_eq!(sparks(&cx), 0);
+    }
+
+    /// Every shot kicks and flashes the gun and sends a round from its muzzle to where it lands,
+    /// whether that's a target, the floor or nothing. Only a hit marks the crosshair, and only
+    /// what isn't a target takes a mark, which goes in time.
+    #[test]
+    fn every_shot_shows_whatever_it_meets() {
+        let (mut cx, player, _) = arena();
+        let mut game = Game::new();
+        let mut ticks = game.ticks().expect("it ticks");
+        let eye = |cx: &Context| {
+            let at = cx.world().get::<Transform>(player).expect("placed");
+            at.translation + DVec3::Y * 0.7
+        };
+        // How far up it looks, how far its round goes, and the marks and hits it leaves.
+        let shots = [
+            (1.0, RANGE, 0, false),
+            (-0.5, 0.0, 1, false),
+            (0.0, 9.5, 1, true),
+        ];
+        for (pitch, reach, marks, hits) in shots {
+            run(&mut ticks, &mut cx, 120);
+            assert_eq!(count::<Round>(&cx), 0, "the last one got there");
+            assert_eq!((only::<Gun>(&cx).kick, only::<Gun>(&cx).marker), (0.0, 0.0));
+            assert_eq!(only::<Light>(&cx).intensity, 0.0);
+            let look = cx.world_mut().get_mut::<Look>(player).expect("a look");
+            look.pitch = pitch;
+            shoot(&game, &mut ticks, &mut cx, 1);
+            let gun = only::<Gun>(&cx);
+            assert!(gun.kick > 0.5 && only::<CameraShake>(&cx).trauma > 0.0);
+            assert_eq!((gun.marker > 0.0, gun.downed), (hits, false), "at {pitch}");
+            assert_eq!(only::<Light>(&cx).intensity, 40_000.0);
+            assert_eq!(count::<Mark>(&cx), marks, "at {pitch}");
+            // The round's tail is at the muzzle, by the eye, and its way ends where the ray did.
+            let world = cx.world();
+            let (round, at) = (world.query::<(&Round, &Transform)>()).next().expect("one");
+            let half = (round.way * ROUND_LENGTH / 2.0).as_dvec3();
+            let (tail, tip) = (at.translation - half, at.translation + half);
+            assert!((tail - eye(&cx)).length() < 0.8, "{tail}");
+            let end = tip + (round.way * round.left).as_dvec3();
+            let expected = if pitch < 0.0 {
+                eye(&cx).y / libm::sin(0.5)
+            } else {
+                f64::from(reach)
+            };
+            let went = (end - eye(&cx)).length();
+            assert!((went - expected).abs() < 0.05, "{went}, not {expected}");
+        }
+        run(&mut ticks, &mut cx, (MARK / Tick::SECONDS).ceil() as u64);
+        assert_eq!(count::<Mark>(&cx), 0, "marks go");
     }
 
     /// A new round stands a target up with its own `hits`, and a second round's slower time leaves

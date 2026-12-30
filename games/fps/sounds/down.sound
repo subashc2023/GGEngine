@@ -1,0 +1,17 @@
+// A target going down: two rising notes over a low drop.
+Sound(
+    seconds: 0.5,
+    layers: [
+        Tone(wave: Triangle, hz: 880, level: Envelope(attack: 0.002, decay: 0.16, peak: 0.4)),
+        Tone(
+            wave: Triangle,
+            hz: 1318.5,
+            at: 0.08,
+            level: Envelope(attack: 0.002, decay: 0.38, peak: 0.45),
+        ),
+        Tone(
+            hz: Curve([(0, 240), (0.3, 60)]),
+            level: Envelope(attack: 0.002, decay: 0.32, peak: 0.4),
+        ),
+    ],
+)
