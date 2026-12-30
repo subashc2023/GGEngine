@@ -327,7 +327,7 @@ jobs:
         env:
           TRACY_NO_INVARIANT_CHECK: "1"
       # Which writes a shipped game's notices, as `gg ship` runs it.
-      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         if: inputs.part == 'shipping'
         with:
           tool: cargo-about@0.9.2
@@ -419,7 +419,7 @@ jobs:
           perl -pi -e 's/com\.example\./com.ggengine./' games/probe/project.ron
           cargo gg ship probe
       # Windows and Linux use dx. macOS uses gg's own linker.
-      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         if: inputs.part == 'hot-reload' || (inputs.part == 'tests' && !inputs.quick && (runner.os == 'Windows' || runner.arch == 'ARM64') && runner.os != 'macOS')
         with:
           # The release of the root Cargo.toml's `subsecond`, which `gg run` checks dx against.
@@ -465,7 +465,7 @@ jobs:
           (cd games/probe && cargo gg check -- --size 320x180)
       # The layering rules and the licenses deny.toml allows, last, and even after a gate failed,
       # so that one run reports both.
-      - uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         if: ${{ !cancelled() && inputs.part == 'lint' && runner.os == 'Linux' }}
         with:
           tool: cargo-deny@0.20.2
