@@ -699,6 +699,7 @@ fn down_as(told: &Value) -> Failure {
 ///
 /// # Errors
 ///
+/// - `api.ungranted`: the connection lacks `read` for the run's diagnostics.
 /// - `gg.build_failed`: an edit's patch or rebuild failed, with rustc's errors. The game runs its
 ///   old code, or none.
 /// - `gg.crashed` or `gg.hung`: a process of the game crashed or hung since the last answer, with
@@ -715,6 +716,7 @@ fn down_as(told: &Value) -> Failure {
 ///   files since.
 /// - `gg.cargo`: cargo can't name the target directory.
 pub(crate) fn wait(pick: &Pick, timeout: Duration) -> Result<Value, Failure> {
+    game::granted(pick, "wait", Some("read"))?;
     let targets = game::targets(pick.project.as_deref())?;
     // A look within this millisecond may have started before the call, missing a save just before
     // it. A look in the next millisecond started after: the run times its looks as they start.

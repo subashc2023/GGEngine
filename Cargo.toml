@@ -264,6 +264,12 @@ rfd = "0.17.2"
 ron = { version = "=0.12.1", features = ["integer128"] }
 # The release winit's Linux dependencies have, so that the two build once.
 rustix = "1.1.6"
+# TLS 1.3 for the relay's control connections, with rustls's default provider and key exchange
+# preference, the platform's trusted roots and no TLS 1.2 or logging.
+rustls = { version = "0.23.49", default-features = false, features = ["std", "prefer-post-quantum"] }
+rustls-native-certs = "0.8.5"
+# Only the relay's tests make certificates. They use the same provider as the relay.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 scoped-tls = "1.0.1"
 serde = { version = "1.0.229", features = ["alloc", "derive", "rc"] }
 # Reads fonts' outlines and metrics for their fields. epaint's version and features, so that the two

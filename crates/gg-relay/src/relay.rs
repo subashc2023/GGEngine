@@ -12,7 +12,7 @@
 //! like `mio` does.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{
     IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs,
@@ -27,9 +27,9 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 use super::{
-    ANSWER, BIND, BOUND, DATAGRAM, ENDS, IDLE, KEEP, KEPT, Lease, Limits, MAX_DATAGRAM, MOST_KEPT,
-    PROOF, PROVE, Proof, Rate, Room, SILENT, TAKE, Ticket, Token, VERSION, answer, codes, random,
-    read_line, write_line,
+    ANSWER, BIND, BOUND, Control, DATAGRAM, ENDS, IDLE, KEEP, KEPT, Lease, Limits, MAX_DATAGRAM,
+    MOST_KEPT, PROOF, PROVE, Proof, Rate, Room, SILENT, TAKE, Ticket, Token, VERSION, answer,
+    codes, random, read_line,
 };
 
 /// How often the relay frees rooms kept past [`Times::kept`], and how long a datagrams' thread
@@ -49,6 +49,10 @@ pub(crate) const PICKS: u32 = 32;
 /// reset, because a reset could lose the refusal.
 const CLOSING: usize = 64;
 const LINGER: Duration = Duration::from_secs(1);
+
+/// The most addresses with a spent connection bucket, even with custom rates.
+/// When full, the relay refuses new addresses until a bucket refills.
+const MOST_START_ADDRESSES: usize = 65_536;
 
 /// Lines a second the relay reads from a host's connection, in bursts of up to 10.
 ///
@@ -166,6 +170,9 @@ impl Default for Times {
 struct Shared {
     state: Mutex<State>,
     limits: Limits,
+    /// Exact, canonical source addresses. An empty set allows any host.
+    host_ips: HashSet<IpAddr>,
+    tls: Option<Arc<rustls::ServerConfig>>,
     times: Times,
     /// The key of the relay's proofs ([`Shared::proof`]), 256 bits from the OS's secure generator.
     ///
@@ -247,6 +254,9 @@ struct State {
     /// How many connections each address holds, by [`key`]. An address is here only while it holds
     /// any.
     addresses: HashMap<IpAddr, usize>,
+    /// All listeners spend the same buckets. A bucket lives across disconnects until full again.
+    starts: Option<Bucket>,
+    starts_per_address: HashMap<IpAddr, Bucket>,
     /// The last number a connection or a pair took.
     next: u64,
     /// Whether the relay has refused a connection as full since it last took one, so that it logs
@@ -275,6 +285,39 @@ struct KeptByAddress {
 }
 
 impl State {
+    /// Charges both rates only if the connection passes both.
+    fn start(
+        &mut self,
+        address: IpAddr,
+        limits: &Limits,
+        now: Instant,
+    ) -> Result<(), &'static str> {
+        let all = self
+            .starts
+            .get_or_insert_with(|| Bucket::full(limits.starts, now));
+        if !all.holds(limits.starts, 1, now) {
+            return Err("too many new connections");
+        }
+        let rate = limits.starts_per_address;
+        let full = self.starts_per_address.len() >= MOST_START_ADDRESSES;
+        let one = match self.starts_per_address.entry(address) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(_) if full => return Err("too many new addresses"),
+            Entry::Vacant(entry) => entry.insert(Bucket::full(rate, now)),
+        };
+        if !one.holds(rate, 1, now) {
+            return Err("too many new connections from one address");
+        }
+        all.spend(1);
+        one.spend(1);
+        Ok(())
+    }
+
+    fn free_starts(&mut self, rate: Rate, now: Instant) {
+        self.starts_per_address
+            .retain(|_, bucket| !bucket.holds(rate, rate.burst, now));
+    }
+
     fn number(&mut self) -> u64 {
         self.next += 1;
         self.next
@@ -482,7 +525,7 @@ impl Hosted {
 /// A joiner waiting for its host. `paired` brings it the pair's number and the host's connection.
 struct Waiting {
     room: Room,
-    joiner: TcpStream,
+    joiner: Control,
     paired: Sender<(u64, TcpStream)>,
 }
 
@@ -605,6 +648,7 @@ struct Open {
     shared: Arc<Shared>,
     number: u64,
     address: IpAddr,
+    may_host: bool,
 }
 
 impl Drop for Open {
@@ -657,11 +701,6 @@ impl Shared {
         let hmac = gg_sha256::hmac_sha256(&self.secret, &message);
         Proof(hmac[..16].try_into().expect("16 of 32 bytes"))
     }
-
-    /// Frees each room kept for a host that left it [`Times::kept`] or more before `now`.
-    fn free_lapsed(&self, now: Instant) {
-        self.lock().free_lapsed(self.times.kept, now);
-    }
 }
 
 /// Starts a relay at `address` that holds connections and pairs to `limits`.
@@ -671,9 +710,10 @@ impl Shared {
 /// At `[::]`, it listens on IPv6 and IPv4 both. Where IPv6 can't be bound, it listens on IPv4 only,
 /// and warns (`relay.ipv6`).
 ///
-/// Fails with `InvalidInput` if a rate of `limits` is 0 a second. Also fails if it can't bind both,
-/// at `address` or at any port it tries for port 0, if the OS gives no random numbers for its
-/// secret, or if it can't start its threads. At an unspecified address, a port counts as taken
+/// Fails with `InvalidInput` for a rate of 0 a second or a connection burst of 0.
+/// Also fails if it can't bind both at `address` or at any port it tries for port 0,
+/// if the OS gives no random numbers for its secret, or if it can't start its threads.
+/// At an unspecified address, a port counts as taken
 /// where another socket takes what's sent to the loopback there.
 pub fn serve(address: &str, limits: Limits) -> io::Result<Relay> {
     serve_within(address, limits, Times::default())
@@ -693,10 +733,33 @@ pub fn serve_keeping(address: &str, limits: Limits, kept: Duration) -> io::Resul
 
 /// [`serve`] with `times` in place of the relay's.
 pub(crate) fn serve_within(address: &str, limits: Limits, times: Times) -> io::Result<Relay> {
-    let rates = [limits.stream, limits.datagrams, limits.datagram_bytes];
+    serve_for(address, limits, times, HashSet::new(), None)
+}
+
+/// Like [`serve_within`], accepting room registrations only from `host_ips` if given.
+pub(crate) fn serve_for(
+    address: &str,
+    limits: Limits,
+    times: Times,
+    host_ips: HashSet<IpAddr>,
+    tls: Option<Arc<rustls::ServerConfig>>,
+) -> io::Result<Relay> {
+    let rates = [
+        limits.starts,
+        limits.starts_per_address,
+        limits.stream,
+        limits.datagrams,
+        limits.datagram_bytes,
+    ];
     if rates.iter().any(|rate| rate.per_second == 0) {
         let why = format!("a rate of 0 a second, in {limits:?}");
         return Err(io::Error::new(ErrorKind::InvalidInput, why));
+    }
+    if limits.starts.burst == 0 || limits.starts_per_address.burst == 0 {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "a connection burst of 0",
+        ));
     }
     let secret = random()?;
     let bound = listen(address)?;
@@ -714,6 +777,8 @@ pub(crate) fn serve_within(address: &str, limits: Limits, times: Times) -> io::R
     let shared = Arc::new(Shared {
         state: Mutex::new(State::default()),
         limits,
+        host_ips,
+        tls,
         times,
         secret,
         started: Instant::now(),
@@ -752,6 +817,8 @@ pub(crate) fn serve_within(address: &str, limits: Limits, times: Times) -> io::R
     let Limits {
         most,
         per_address,
+        starts,
+        starts_per_address,
         stream,
         datagrams,
         datagram_bytes,
@@ -759,8 +826,14 @@ pub(crate) fn serve_within(address: &str, limits: Limits, times: Times) -> io::R
     info!(
         code = codes::RELAY_START.as_str(),
         address = %at,
+        host_ips = shared.host_ips.len(),
+        tls = shared.tls.is_some(),
         most,
         per_address,
+        starts = starts.per_second,
+        starts_burst = starts.burst,
+        starts_per_address = starts_per_address.per_second,
+        starts_per_address_burst = starts_per_address.burst,
         stream = stream.per_second,
         stream_burst = stream.burst,
         datagrams = datagrams.per_second,
@@ -1030,7 +1103,7 @@ fn both(at: &[SocketAddr]) -> io::Result<(TcpListener, UdpSocket)> {
 
 /// Accepts connections until the relay stops, and serves each on a thread of its own.
 ///
-/// Connections past the most, in all or from one address, are refused and sent to `close`.
+/// Connections past a count or rate, in all or from one address, are refused and sent to `close`.
 fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStream>) {
     let Limits {
         most, per_address, ..
@@ -1064,9 +1137,13 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
             }
         };
         // Fails once the connection's other end has gone again.
-        let Ok(address) = stream.peer_addr().map(|at| key(at.ip())) else {
+        let Ok(peer) = stream.peer_addr() else {
             continue;
         };
+        // The /64 that shares a rate limit doesn't share permission to host.
+        let ip = peer.ip().to_canonical();
+        let may_host = shared.host_ips.is_empty() || shared.host_ips.contains(&ip);
+        let address = key(ip);
         let admitted = {
             let mut state = shared.lock();
             // Read under the lock, because `stop` sets it before it shuts every open connection.
@@ -1097,6 +1174,10 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
                 Err(format!(
                     "its address holds {per_address} connections, the most the relay holds from one"
                 ))
+            } else if let Err(why) = state.start(address, &shared.limits, Instant::now()) {
+                drop(state);
+                log_refusal(shared, why);
+                Err(why.to_owned())
             } else {
                 state.full = false;
                 let number = state.number();
@@ -1108,6 +1189,7 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
                             shared: Arc::clone(shared),
                             number,
                             address,
+                            may_host,
                         })
                     }
                     Err(_) => Err("full".to_owned()),
@@ -1116,6 +1198,10 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
         };
         let open = match admitted {
             Ok(open) => open,
+            Err(_) if shared.tls.is_some() => {
+                // Refuse before any TLS work. There is no authenticated channel for the reason.
+                continue;
+            }
             Err(why) => {
                 #[expect(
                     clippy::let_underscore_must_use,
@@ -1150,15 +1236,15 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
 /// It reads meanwhile, so that the connection closes without a reset. A reset could lose the
 /// refusal.
 fn close_all(closing: Receiver<TcpStream>) {
-    for mut stream in closing {
-        drain(&mut stream, LINGER);
+    for stream in closing {
+        drain(&stream, LINGER);
     }
 }
 
 /// Reads and discards what `stream` sends until its other end closes or `within` passes.
 ///
 /// The deadline covers all reads together. A client that trickles bytes can't extend it.
-fn drain(stream: &mut TcpStream, within: Duration) {
+fn drain(mut stream: &TcpStream, within: Duration) {
     let mut buffer = [0; 1024];
     let deadline = Instant::now() + within;
     loop {
@@ -1177,8 +1263,8 @@ fn drain(stream: &mut TcpStream, within: Duration) {
 
 /// Serves `stream` by its first line: a host's, a joiner's or a take's.
 ///
-/// The first line is due within [`ANSWER`]. Closes `stream` as it ends, and `open` with it.
-fn serve_connection(mut stream: TcpStream, open: Open) {
+/// TLS and the first line share [`ANSWER`]. Closes `stream` as it ends, and `open` with it.
+fn serve_connection(stream: TcpStream, open: Open) {
     let within = open.shared.times.answer;
     #[expect(
         clippy::let_underscore_must_use,
@@ -1190,7 +1276,18 @@ fn serve_connection(mut stream: TcpStream, open: Open) {
         reason = "a socket that fails here is closed, and its next write fails too"
     )]
     let _ = stream.set_write_timeout(Some(within));
-    let line = match answer(&mut stream, within) {
+    let deadline = Instant::now() + within;
+    let stream = match Control::accept(stream, open.shared.tls.as_ref(), deadline) {
+        Ok(stream) => stream,
+        Err(error) => {
+            debug!(
+                code = codes::RELAY_REFUSED.as_str(),
+                "Closed a connection during TLS: {error}"
+            );
+            return;
+        }
+    };
+    let line = match answer(&stream, deadline.saturating_duration_since(Instant::now())) {
         Ok(line) => line,
         Err(error) => {
             debug!(
@@ -1207,7 +1304,7 @@ fn serve_connection(mut stream: TcpStream, open: Open) {
         if let Some(rest) = line.strip_prefix("gg-relay ") {
             let theirs = rest.split(' ').next().unwrap_or_default();
             refuse(
-                &mut stream,
+                &stream,
                 &open.shared,
                 &format!("it speaks gg-relay {theirs}, and the relay {VERSION}"),
             );
@@ -1219,29 +1316,33 @@ fn serve_connection(mut stream: TcpStream, open: Open) {
         }
         return;
     };
-    match command.split_once(' ') {
+    let command = command.split_once(' ');
+    if matches!(command, Some(("join" | "take", _))) && stream.expect_close(deadline).is_err() {
+        return;
+    }
+    match command {
         Some(("host", rest)) => {
             let (room, lease) = match rest.split_once(' ') {
                 Some((room, lease)) => (room, Some(Lease::parse(lease))),
                 None => (rest, None),
             };
             match (room.parse::<Room>(), lease) {
-                (Err(why), _) => refuse(&mut stream, &open.shared, &why),
+                (Err(why), _) => refuse(&stream, &open.shared, &why),
                 (Ok(_), Some(None)) => {
-                    refuse(&mut stream, &open.shared, "a lease is 64 hex digits");
+                    refuse(&stream, &open.shared, "a lease is 64 hex digits");
                 }
                 (Ok(room), lease) => host(stream, &open, room, lease.flatten()),
             }
         }
         Some(("join", room)) => match room.parse() {
             Ok(room) => join(stream, open, room),
-            Err(why) => refuse(&mut stream, &open.shared, &why),
+            Err(why) => refuse(&stream, &open.shared, &why),
         },
         Some(("take", ticket)) => match Ticket::parse(ticket) {
             Some(ticket) => take(stream, open, &ticket),
-            None => refuse(&mut stream, &open.shared, "a ticket is 64 hex digits"),
+            None => refuse(&stream, &open.shared, "a ticket is 64 hex digits"),
         },
-        _ => refuse(&mut stream, &open.shared, "its first line isn't one"),
+        _ => refuse(&stream, &open.shared, "its first line isn't one"),
     }
 }
 
@@ -1250,7 +1351,19 @@ fn serve_connection(mut stream: TcpStream, open: Open) {
 ///
 /// It reads and discards what the client sends meanwhile. Closing with unread bytes would send a
 /// reset, which could lose the refusal. Past [`REFUSAL_LOGS`] it logs at debug, not info.
-fn refuse(stream: &mut TcpStream, shared: &Shared, why: &str) {
+fn refuse(stream: &Control, shared: &Shared, why: &str) {
+    log_refusal(shared, why);
+    if stream
+        .write_line(&format!("refused {why}"))
+        .and_then(|()| stream.close())
+        .is_ok()
+    {
+        shutdown_quietly(&stream.socket, Shutdown::Write);
+        drain(&stream.socket, shared.times.answer);
+    }
+}
+
+fn log_refusal(shared: &Shared, why: &str) {
     match shared.refusal() {
         Some(unlogged) => info!(
             code = codes::RELAY_REFUSED.as_str(),
@@ -1260,10 +1373,6 @@ fn refuse(stream: &mut TcpStream, shared: &Shared, why: &str) {
             code = codes::RELAY_REFUSED.as_str(),
             "Refused a connection: {why}"
         ),
-    }
-    if write_line(stream, &format!("refused {why}")).is_ok() {
-        shutdown_quietly(stream, Shutdown::Write);
-        drain(stream, shared.times.answer);
     }
 }
 
@@ -1279,8 +1388,11 @@ fn refuse(stream: &mut TcpStream, shared: &Shared, why: &str) {
 /// that, capped at [`Limits::per_address`] per address (by [`key`]) and [`Times::most_kept`] in
 /// all: at either cap it evicts only that address's oldest kept room, and drops the leaving room
 /// rather than evicting another address's unexpired lease.
-fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
+fn host(stream: Control, open: &Open, room: Room, lease: Option<Lease>) {
     let shared = &open.shared;
+    if !open.may_host {
+        return refuse(&stream, shared, "this address may not host rooms");
+    }
     // Drawn before the lock, and used only for a room no one holds.
     let new = match random() {
         Ok(bytes) => Lease(bytes),
@@ -1289,7 +1401,7 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
                 code = codes::RELAY_RANDOM.as_str(),
                 "Can't make a room's lease: {error}"
             );
-            return refuse(&mut stream, shared, "the relay has no random numbers");
+            return refuse(&stream, shared, "the relay has no random numbers");
         }
     };
     let (come, tickets) = mpsc::channel();
@@ -1338,10 +1450,10 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
     };
     let lease = match claimed {
         Ok(lease) => lease,
-        Err(why) => return refuse(&mut stream, shared, &why),
+        Err(why) => return refuse(&stream, shared, &why),
     };
-    let writer = stream.try_clone().and_then(|mut writer| {
-        write_line(&mut writer, &format!("hosting {lease}"))?;
+    let writer = stream.try_clone().and_then(|writer| {
+        writer.write_line(&format!("hosting {lease}"))?;
         thread::Builder::new()
             .name("gg-relay-host".to_owned())
             .spawn(move || write_tickets(writer, &tickets))
@@ -1350,11 +1462,11 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
         debug!(room = room.short(), "A host registered");
         let mut partial = Vec::new();
         let mut lines = Bucket::full(HOST_LINES, Instant::now());
-        while let Ok(Some(line)) = read_line(&mut stream, &mut partial, Instant::now() + SILENT) {
+        while let Ok(Some(line)) = read_line(&stream, &mut partial, Instant::now() + SILENT) {
             if line != "k" {
                 break;
             }
-            // `read_line` makes two syscalls a byte, so a host's lines are read at a bounded rate.
+            // Bound a host's lines, including the socket and TLS work to read them.
             thread::sleep(lines.owe(HOST_LINES, 1, Instant::now()));
         }
     }
@@ -1379,20 +1491,20 @@ fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
         }
     }
     drop(state);
-    shutdown_quietly(&stream, Shutdown::Both);
+    shutdown_quietly(&stream.socket, Shutdown::Both);
 }
 
 /// Writes each ticket from `tickets` to a host's `stream`, and `k` after [`KEEP`] without one,
 /// until the host is gone or a write fails.
-fn write_tickets(mut stream: TcpStream, tickets: &Receiver<Ticket>) {
+fn write_tickets(stream: Control, tickets: &Receiver<Ticket>) {
     loop {
         let written = match tickets.recv_timeout(KEEP) {
-            Ok(ticket) => write_line(&mut stream, &format!("come {ticket}")),
-            Err(RecvTimeoutError::Timeout) => write_line(&mut stream, "k"),
+            Ok(ticket) => stream.write_line(&format!("come {ticket}")),
+            Err(RecvTimeoutError::Timeout) => stream.write_line("k"),
             Err(RecvTimeoutError::Disconnected) => return,
         };
         if written.is_err() {
-            shutdown_quietly(&stream, Shutdown::Both);
+            shutdown_quietly(&stream.socket, Shutdown::Both);
             return;
         }
     }
@@ -1403,7 +1515,7 @@ fn write_tickets(mut stream: TcpStream, tickets: &Receiver<Ticket>) {
 /// - If no host holds the room, kept for one or not, answers `none`.
 /// - Otherwise, tells the host and waits [`TAKE`] for its take. Refuses the joiner after that.
 /// - Once taken, copies what the joiner sends.
-fn join(mut stream: TcpStream, open: Open, room: Room) {
+fn join(stream: Control, open: Open, room: Room) {
     let ticket = match random().map(Ticket) {
         Ok(ticket) => ticket,
         Err(error) => {
@@ -1411,7 +1523,7 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
                 code = codes::RELAY_RANDOM.as_str(),
                 "Can't make a joiner's ticket: {error}"
             );
-            return refuse(&mut stream, &open.shared, "the relay has no random numbers");
+            return refuse(&stream, &open.shared, "the relay has no random numbers");
         }
     };
     let Ok(joiner) = stream.try_clone() else {
@@ -1444,8 +1556,8 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
             clippy::let_underscore_must_use,
             reason = "the joiner may have left, and the connection closes next"
         )]
-        let _ = write_line(&mut stream, "none");
-        shutdown_quietly(&stream, Shutdown::Write);
+        let _ = stream.write_line("none").and_then(|()| stream.close());
+        shutdown_quietly(&stream.socket, Shutdown::Write);
         return;
     }
     let pair = match pairing.recv_timeout(open.shared.times.take) {
@@ -1457,7 +1569,7 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
             if gone {
                 let secs = open.shared.times.take.as_secs_f64();
                 return refuse(
-                    &mut stream,
+                    &stream,
                     &open.shared,
                     &format!("its host didn't take it within {secs} s"),
                 );
@@ -1469,14 +1581,14 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
         }
     };
     let (number, to) = pair;
-    copy(stream, to, &open, number, 0);
+    copy(stream.into_socket(), to, &open, number, 0);
 }
 
 /// Serves a host's take of the joiner that `ticket` names.
 ///
 /// Pairs them, tells each end its token, and copies the host's bytes to the joiner. The joiner's
 /// thread copies the other way.
-fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
+fn take(stream: Control, open: Open, ticket: &Ticket) {
     let tokens = match random().and_then(|joiner| Ok([Token(joiner), Token(random()?)])) {
         Ok(tokens) => tokens,
         Err(error) => {
@@ -1484,15 +1596,17 @@ fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
                 code = codes::RELAY_RANDOM.as_str(),
                 "Can't make a pair's tokens: {error}"
             );
-            return refuse(&mut stream, &open.shared, "the relay has no random numbers");
+            return refuse(&stream, &open.shared, "the relay has no random numbers");
         }
     };
-    let Ok(host) = stream.try_clone() else { return };
+    let Ok(host) = stream.socket.try_clone() else {
+        return;
+    };
     let (waiting, number) = {
         let mut state = open.shared.lock();
         let Some(waiting) = state.waiting.remove(ticket) else {
             drop(state);
-            return refuse(&mut stream, &open.shared, "no joiner waits with its ticket");
+            return refuse(&stream, &open.shared, "no joiner waits with its ticket");
         };
         let number = state.number();
         let Limits {
@@ -1527,7 +1641,7 @@ fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
     };
     let Waiting {
         room,
-        mut joiner,
+        joiner,
         paired,
     } = waiting;
     info!(
@@ -1537,17 +1651,23 @@ fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
         "Paired a host and a joiner"
     );
     // Both ends are told before either end's bytes go across.
-    let told = write_line(&mut joiner, &format!("paired {}", tokens[0]))
-        .and_then(|()| write_line(&mut stream, &format!("paired {}", tokens[1])));
+    let deadline = Instant::now() + open.shared.times.answer;
+    let told = joiner
+        .write_line(&format!("paired {}", tokens[0]))
+        .and_then(|()| joiner.close())
+        .and_then(|()| stream.write_line(&format!("paired {}", tokens[1])))
+        .and_then(|()| stream.close())
+        .and_then(|()| joiner.ready(deadline))
+        .and_then(|()| stream.ready(deadline));
     if told.is_err() {
-        shutdown_quietly(&joiner, Shutdown::Both);
-        shutdown_quietly(&stream, Shutdown::Both);
+        shutdown_quietly(&joiner.socket, Shutdown::Both);
+        shutdown_quietly(&stream.socket, Shutdown::Both);
     }
     // The joiner's thread copies the joiner's way, and counts the joiner's end.
     if paired.send((number, host)).is_err() {
         end(&open.shared, number, 0, 0, Duration::ZERO);
     }
-    copy(stream, joiner, &open, number, 1);
+    copy(stream.into_socket(), joiner.into_socket(), &open, number, 1);
 }
 
 /// Copies `from`, end `side` of pair `number`, to the other end, `to`, then counts the end done.
@@ -1658,11 +1778,14 @@ fn end(shared: &Shared, number: u64, side: usize, bytes: u64, held: Duration) {
     );
 }
 
-/// Frees each room kept past [`Times::kept`], each [`WAKE`], until the relay stops.
+/// Frees rooms kept past [`Times::kept`] and full address buckets every [`WAKE`].
 fn free(shared: &Shared) {
     while !shared.stopping.load(Ordering::SeqCst) {
         thread::sleep(WAKE);
-        shared.free_lapsed(Instant::now());
+        let mut state = shared.lock();
+        let now = Instant::now();
+        state.free_lapsed(shared.times.kept, now);
+        state.free_starts(shared.limits.starts_per_address, now);
     }
 }
 
@@ -1847,6 +1970,76 @@ fn bind(
 mod tests {
     use super::*;
 
+    #[test]
+    fn connection_starts_spend_both_rates_or_neither_and_refill_over_time() {
+        let mut state = State::default();
+        let limits = Limits {
+            starts: Rate {
+                per_second: 1,
+                burst: 3,
+            },
+            starts_per_address: Rate {
+                per_second: 1,
+                burst: 2,
+            },
+            ..Limits::default()
+        };
+        let now = Instant::now();
+        let a = key("2001:db8::1".parse().expect("IPv6"));
+        let same = key("2001:db8::2".parse().expect("IPv6"));
+        let b = key("203.0.113.2".parse().expect("IPv4"));
+        let c = key("203.0.113.3".parse().expect("IPv4"));
+        assert_eq!(state.start(a, &limits, now), Ok(()));
+        assert_eq!(state.start(same, &limits, now), Ok(()));
+        assert_eq!(
+            state.start(a, &limits, now),
+            Err("too many new connections from one address")
+        );
+        assert_eq!(state.start(b, &limits, now), Ok(()));
+        assert_eq!(
+            state.start(c, &limits, now),
+            Err("too many new connections")
+        );
+        assert!(!state.starts_per_address.contains_key(&c));
+
+        let later = now + Duration::from_secs(1);
+        state.free_starts(limits.starts_per_address, later);
+        assert_eq!(state.starts_per_address.len(), 1);
+        assert!(state.starts_per_address.contains_key(&a));
+        assert_eq!(state.start(a, &limits, later), Ok(()));
+        assert_eq!(
+            state.start(b, &limits, later),
+            Err("too many new connections")
+        );
+        state.free_starts(limits.starts_per_address, later + Duration::from_secs(2));
+        assert!(state.starts_per_address.is_empty());
+    }
+
+    #[test]
+    fn new_addresses_never_evict_a_spent_connection_bucket() {
+        let mut state = State::default();
+        let limits = Limits {
+            starts: crate::starts(MOST_START_ADDRESSES),
+            ..Limits::default()
+        };
+        let now = Instant::now();
+        for i in 0..MOST_START_ADDRESSES {
+            assert_eq!(
+                state.start(Ipv4Addr::from(i as u32).into(), &limits, now),
+                Ok(())
+            );
+        }
+        let new = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        assert_eq!(
+            state.start(new, &limits, now),
+            Err("too many new addresses")
+        );
+        assert_eq!(state.start(Ipv4Addr::from(1).into(), &limits, now), Ok(()));
+        let later = now + Duration::from_secs(1);
+        state.free_starts(limits.starts_per_address, later);
+        assert_eq!(state.start(new, &limits, later), Ok(()));
+    }
+
     /// Each end of a pair answers UDP binds up to [`BINDS`], dropping floods before computing
     /// HMACs or sending replies while leaving the other end unaffected.
     #[test]
@@ -1855,6 +2048,8 @@ mod tests {
         let shared = Shared {
             state: Mutex::new(State::default()),
             limits: Limits::default(),
+            host_ips: HashSet::new(),
+            tls: None,
             times: Times::default(),
             secret: [0x5a; 32],
             started: now,

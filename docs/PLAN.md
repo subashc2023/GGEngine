@@ -478,7 +478,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | A coding agent built into the editor | One built in serves the user better |
 | Results as data: `gg build` and `gg test`, codes on dependencies' warnings, an error's entity and scene line as fields | An agent needs them unparsed |
-| MCP resources, prompts, progress and roots; tools for `hello`, `view`, `patch`, `note`, `quit`; `--grant` listing granted tools alone | An agent needs one |
+| MCP resources, prompts, progress and roots; tools for `hello`, `view`, `patch`, `note`, `quit` | An agent needs one |
 | Tokens for clients without the session file, grants narrower or kept to one scene, the project in `hello` | A client on another machine, or kept to less |
 | RenderDoc captures through the tool API, several a run, after streaming, with synchronization validation | An agent needs a frame's GPU work |
 | Captures on macOS, and of the editor's view (`api.no_view`) | Someone captures there |

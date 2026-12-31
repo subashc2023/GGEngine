@@ -57,29 +57,33 @@ fn scene(name: &str) -> PathBuf {
 
 /// The sample mod, `mods/rainbow`, runs with what the game grants.
 ///
-/// It gives each shard a `Rainbow` that turns the shard's color through the hues. A mod asking for
-/// more is refused, and the game runs without it.
+/// It gives each shard a `Rainbow` that turns the shard's color through the hues. Mods asking to
+/// read the whole world or write the match are refused before their components register.
 #[test]
-fn the_sample_mod_cycles_the_shards_colors_and_a_greedy_one_is_refused() {
+fn the_sample_mod_cycles_the_shards_colors_and_greedy_mods_are_refused() {
     let game = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = std::env::temp_dir().join(format!("shards-mods-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    for name in ["rainbow", "greedy"] {
-        fs::create_dir_all(dir.join(name)).expect("a directory");
-    }
+    fs::create_dir_all(dir.join("rainbow")).expect("a directory");
     for file in ["mod.ron", "rainbow.luau"] {
         let from = game.join("mods/rainbow").join(file);
         fs::copy(from, dir.join("rainbow").join(file)).expect("copied");
     }
-    let greedy = fs::read_to_string(game.join("mods/rainbow/mod.ron")).expect("the manifest");
-    let greedy = greedy.replace("\"rainbow\"", "\"greedy\"");
-    let greedy = greedy.replace("\"write:Sprite\"", "\"write:Match\"");
-    fs::write(dir.join("greedy/mod.ron"), greedy).expect("written");
-    fs::copy(
-        game.join("mods/rainbow/rainbow.luau"),
-        dir.join("greedy/rainbow.luau"),
-    )
-    .expect("copied");
+    for (name, capability) in [
+        ("Allowed", "read:Shard"),
+        ("Curious", "read"),
+        ("Greedy", "write:Match"),
+    ] {
+        let folder = dir.join(name);
+        fs::create_dir(&folder).expect("a directory");
+        let manifest = format!(
+            r#"(name: "{name}", version: "1.0.0", game: "Shards",
+                capabilities: ["{capability}"], scripts: ["control.luau"])"#
+        );
+        let script = format!(r#"return gg.declare("{name}", {{}})"#);
+        fs::write(folder.join("mod.ron"), manifest).expect("written");
+        fs::write(folder.join("control.luau"), script).expect("written");
+    }
     let cx = Context::seeded(1).project(game).expect("the project reads");
     let mut cx = cx.mods("Shards", &dir);
     let mut shards = Shards::new();
@@ -90,12 +94,16 @@ fn the_sample_mod_cycles_the_shards_colors_and_a_greedy_one_is_refused() {
         tick(&mut play, cx.world_mut(), number);
     }
     let world = cx.world();
+    let types: Vec<_> = world.component_types().collect();
+    assert!(types.contains(&"Allowed"));
+    assert!(!types.contains(&"Curious"));
+    assert!(!types.contains(&"Greedy"));
     let shards: Vec<Entity> = world
         .query::<(Entity, &Shard)>()
         .map(|(entity, _)| entity)
         .collect();
     assert_eq!(shards.len(), SHARDS);
-    // A quarter turn a second, once a tick. The greedy mod would turn the hue too, but was refused.
+    // A quarter turn a second, once a tick.
     let hue = 0.25 * 16.0 * Tick::DT.as_secs_f64();
     let colored = Vec4::new(1.0, (hue * 6.0) as f32, 0.0, 1.0);
     for shard in shards {

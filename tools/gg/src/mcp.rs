@@ -223,7 +223,7 @@ fn answer(pick: &mut Pick, line: &str) -> Option<Value> {
     let result = match method {
         "initialize" => initialize(pick, &params),
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": tools() }),
+        "tools/list" => json!({ "tools": tools(pick.grant.as_deref()) }),
         "tools/call" => return Some(called(pick, id, &params)),
         other => return Some(rpc_error(id, -32601, &format!("no method `{other}`"))),
     };
@@ -256,10 +256,18 @@ fn initialize(pick: &mut Pick, params: &Value) -> Value {
         .filter(|name| !name.is_empty())
         .unwrap_or("mcp");
     identify(pick, name);
-    let instructions = format!(
-        "{INSTRUCTIONS}\n- Your name for edits, waits and retries is `{}`.",
-        pick.client
-    );
+    let instructions = match &pick.grant {
+        Some(grant) => format!(
+            "Your GGEngine session `{}` is limited to `{}`. Some arguments need extra \
+             capabilities. Use `help` for a tool's requirements.",
+            pick.client,
+            grant.join(",")
+        ),
+        None => format!(
+            "{INSTRUCTIONS}\n- Your name for edits, waits and retries is `{}`.",
+            pick.client
+        ),
+    };
     json!({
         "protocolVersion": version,
         "capabilities": {"tools": {}},
@@ -1200,7 +1208,34 @@ const TOOLS: &[Tool] = &[
     },
 ];
 
-fn tools() -> Value {
+/// List a tool if some arguments could run. The game and gg still check each call, including
+/// its arguments and the method a retry repeats.
+fn available(name: &str, grant: &[String]) -> bool {
+    let has = |need: &str| grant.iter().any(|given| given == need);
+    let name = match name {
+        "art" => return false,
+        "help" | "sessions" | "retry" => return true,
+        "wait" => return has("read"),
+        "scenario" => return has("read") && has("files"),
+        "hold" | "release" | "rebuild" => return has("patch"),
+        "pixel" => return has("view"),
+        "set" => "apply",
+        method => method,
+    };
+    let Some(method) = gg_api::method(name) else {
+        return false;
+    };
+    method.needs.iter().all(|need| {
+        has(need)
+            || match (method.name, *need) {
+                ("get" | "explain", "read") => grant.iter().any(|c| c.starts_with("read:")),
+                ("apply", "write") => grant.iter().any(|c| c.starts_with("write:")),
+                _ => false,
+            }
+    })
+}
+
+fn tools(grant: Option<&[String]>) -> Value {
     let tool = |tool: &Tool| {
         json!({
             "name": tool.name,
@@ -1212,7 +1247,11 @@ fn tools() -> Value {
             },
         })
     };
-    TOOLS.iter().map(tool).collect()
+    TOOLS
+        .iter()
+        .filter(|item| grant.is_none_or(|given| available(item.name, given)))
+        .map(tool)
+        .collect()
 }
 
 /// The schema of an entity, in the form the tool API takes.
@@ -2271,6 +2310,51 @@ mod tests {
         }
     }
 
+    #[test]
+    fn mcp_profiles_list_only_tools_their_grants_can_use() {
+        for profile in ["inspector", "playtester"] {
+            let args = ["mcp", "--profile", profile].map(str::to_owned);
+            let crate::cli::Command::Mcp(mut pick) = crate::cli::parse(&args).unwrap() else {
+                panic!("expected an MCP session");
+            };
+            let greeting = initialize(&mut pick, &Value::Null);
+            let instructions = greeting["instructions"].as_str().unwrap();
+            assert!(instructions.contains("read,view"));
+            let reply = answer(&mut pick, r#"{"id":1,"method":"tools/list"}"#).unwrap();
+            let tools = reply["result"]["tools"].as_array().unwrap();
+            let lists = |name: &str| tools.iter().any(|tool| tool["name"] == name);
+            for name in ["help", "get", "capture", "pixel", "system", "wait"] {
+                assert!(lists(name), "{profile}: {name}");
+            }
+            for name in ["step", "press", "input", "play", "actions"] {
+                assert_eq!(lists(name), profile == "playtester", "{profile}: {name}");
+            }
+            for name in [
+                "apply",
+                "set",
+                "rebuild",
+                "hold",
+                "release",
+                "art",
+                "scene",
+                "snapshot",
+                "scenario",
+                "frames",
+                "fit_sound",
+                "debug",
+            ] {
+                assert!(!lists(name), "{profile}: {name}");
+            }
+        }
+        let typed = ["read:Shard".to_owned(), "write:Sprite".to_owned()];
+        for name in ["set", "apply", "get", "explain"] {
+            assert!(available(name, &typed), "{name}");
+        }
+        for name in ["entities", "undo", "system", "logs", "save_prefab"] {
+            assert!(!available(name, &typed), "{name}");
+        }
+    }
+
     /// Each tool reaches the game, or answers itself. A game of no process stands for one, so no
     /// running game is called.
     #[test]
@@ -2359,6 +2443,7 @@ mod tests {
         let tools = ["art", "rebuild", "hold", "release"];
         let seen = tools.map(|tool| code(&granted(&["read", "view", "play"]), tool));
         assert_eq!(seen, [(); 4].map(|()| ungranted.clone()), "{tools:?}");
+        assert_eq!(code(&granted(&["read:Shard"]), "wait"), ungranted);
         // `art` runs Python as the user, which could do all the rest.
         assert_eq!(code(&granted(&["patch", "files"]), "art"), ungranted);
         // Without a grant, `art` reads its arguments: `run` takes `file` or `code`.
@@ -2644,7 +2729,7 @@ mod tests {
             "help", "sessions", "wait", "scenario", "retry", "rebuild", "hold", "release", "pixel",
             "art",
         ];
-        let listed = tools();
+        let listed = tools(None);
         let listed = listed.as_array().expect("tools");
         let names: Vec<&str> = (listed.iter())
             .map(|tool| tool["name"].as_str().expect("a name"))
@@ -2856,7 +2941,7 @@ mod tests {
     /// Each tool is a command with help, with `-` for `_`: `save_prefab` is `save-prefab`.
     #[test]
     fn each_tool_is_a_command_with_help() {
-        for tool in tools().as_array().expect("tools") {
+        for tool in tools(None).as_array().expect("tools") {
             let name = tool["name"].as_str().expect("a name");
             if name != "help" {
                 assert!(crate::section(&name.replace('_', "-")).is_ok(), "{name}");

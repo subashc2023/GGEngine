@@ -258,7 +258,9 @@ impl Package {
             return Err(bad("its identifier isn't a folder's name".to_owned()));
         }
         if relay.as_deref().is_some_and(|relay| !is_relay(relay)) {
-            return Err(bad("its relay isn't a host:port".to_owned()));
+            return Err(bad(
+                "its relay must be `tls://host:port` or `host:port`".to_owned()
+            ));
         }
         if theme.as_deref().is_some_and(|theme| !inside(theme)) {
             return Err(bad(
@@ -619,8 +621,9 @@ pub(crate) fn inside(path: &str) -> bool {
     })
 }
 
-/// Whether `address` is a relay's `host:port`, matching `gg_api::Project::check`.
+/// Whether `address` is a relay's `tls://host:port` or `host:port`, matching `gg_api::Project::check`.
 fn is_relay(address: &str) -> bool {
+    let address = address.strip_prefix("tls://").unwrap_or(address);
     let Some((host, port)) = address.rsplit_once(':') else {
         return false;
     };
@@ -1363,13 +1366,28 @@ mod tests {
             ":7800",
             "[::1]",
             "[not-ipv6]:7800",
+            "https://r:7800",
+            "TLS://r:7800",
+            "tls://tls://r:7800",
+            "tls://:7800",
+            "tls://r:0",
+            "tls://r:7800/path",
+            "tls://::1:7800",
         ] {
             let path = written(&Writer::new(".", None, Some(bad)), "bad-relay");
             let error = Package::open(&path).unwrap_err();
             assert_eq!(error.code(), "package.bad", "{bad:?}: {error:#}");
             std::fs::remove_dir_all(path.parent().unwrap()).expect("removed");
         }
-        for good in ["", "relay.example.com:7800", "127.0.0.1:1", "[::1]:7800"] {
+        for good in [
+            "",
+            "relay.example.com:7800",
+            "127.0.0.1:1",
+            "[::1]:7800",
+            "tls://relay.example.com:7800",
+            "tls://127.0.0.1:1",
+            "tls://[::1]:7800",
+        ] {
             let path = written(&Writer::new(".", None, Some(good)), "good-relay");
             let package = Package::open(&path).unwrap();
             let expected = (!good.is_empty()).then_some(good);

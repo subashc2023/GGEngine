@@ -107,7 +107,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-pub(crate) const VALUED: [&str; 89] = [
+pub(crate) const VALUED: [&str; 90] = [
     "--words",
     "--revision",
     "--recipe",
@@ -124,6 +124,7 @@ pub(crate) const VALUED: [&str; 89] = [
     "--rect",
     "--project",
     "--grant",
+    "--profile",
     "--peers",
     "--author",
     "--agent",
@@ -1506,7 +1507,24 @@ fn agent(
 fn mcp_args(parsed: &mut Parsed) -> Result<Command, Failure> {
     parsed.positional(0, 0, "mcp")?;
     // An unnamed MCP session takes a name once, when it initializes.
-    parsed.pick_as("").map(Command::Mcp)
+    let mut pick = parsed.pick_as("")?;
+    if let Some(profile) = parsed.value("--profile") {
+        if pick.grant.is_some() {
+            return Err(bad("give either `--profile` or `--grant`".to_owned()));
+        }
+        let capabilities: &[&str] = match profile.as_str() {
+            "inspector" => &["read", "view"],
+            "playtester" => &["read", "view", "play", "input"],
+            "developer" => return Ok(Command::Mcp(pick)),
+            _ => {
+                return Err(bad(format!(
+                    "unknown profile `{profile}`. Choose inspector, playtester or developer"
+                )));
+            }
+        };
+        pick.grant = Some(capabilities.iter().map(|&name| name.to_owned()).collect());
+    }
+    Ok(Command::Mcp(pick))
 }
 
 fn call_args(parsed: &mut Parsed) -> Result<Command, Failure> {
@@ -1673,6 +1691,22 @@ mod tests {
         assert_eq!(granted(&["mcp", "--grant", "read, view"]), read_view);
         assert_eq!(granted(&["status", "--grant=read,view"]), read_view);
         assert_eq!(granted(&["status"]), None);
+        assert_eq!(granted(&["mcp", "--profile", "inspector"]), read_view);
+        assert_eq!(
+            granted(&["--profile=playtester", "mcp"]),
+            granted(&["mcp", "--grant", "read,view,play,input"])
+        );
+        assert_eq!(granted(&["mcp", "--profile", "developer"]), None);
+        assert_eq!(granted(&["mcp"]), None);
+        for args in [
+            &["mcp", "--profile=unknown"][..],
+            &["mcp", "--profile=inspector", "--grant=patch"],
+            &["mcp", "--grant=read", "--profile=developer"],
+            &["mcp", "--profile=developer", "--profile=inspector"],
+            &["status", "--profile=inspector"],
+        ] {
+            assert!(parsed(args).is_err(), "{args:?}");
+        }
     }
 
     #[test]

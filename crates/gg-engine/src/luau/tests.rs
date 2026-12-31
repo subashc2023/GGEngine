@@ -6070,9 +6070,8 @@ fn a_script_strikes_swarmers_and_finds_the_nearest() {
     assert_eq!(health(&world, near), Some(1), "a refused strike hits none");
 }
 
-/// A game's VM holds at most 1 GiB, as a mod's holds its 64 MiB, so a script allocating without end
-/// can't take the process's memory. A tick past the limit fails as a script error, and the next
-/// tick goes on.
+/// A game's VM holds at most 1 GiB so a script allocating without end can't take the process's
+/// memory. A tick past the limit fails as a script error, and the next tick goes on.
 ///
 /// A small limit stands in for the game's here, so the test allocates little.
 #[test]

@@ -595,7 +595,7 @@ Needs files and read, plus play to step and input and play to press.
                 summary: "Wait until the game under `gg run` runs every edit saved before",
                 details: "\
 Choose one scope to check a specific condition without consuming ordinary wait results.
-The result and exit codes follow `scenario`. Every scope needs read.
+The result and exit codes follow `scenario`. Every wait needs read, including one without a scope.
 - --revision REV waits for a rendered frame with observation.revision REV and the viewport
   current when the check starts. Needs view. Compare ticks separately. Rendering can precede
   GPU completion or streaming. A camera or revision change supersedes this wait.
@@ -1745,7 +1745,7 @@ folder as `assets` and the original asset root for reads as `source_assets`. ARC
         "Serve agents",
         &[Help {
             name: "mcp",
-            usage: "mcp",
+            usage: "mcp [--profile <NAME> | --grant <LIST>]",
             summary: "Serve the tool API to an agent that speaks MCP, on stdin and stdout",
             details: "\
 A tool for each command that talks to a game but `quit`, `call`, `logs --follow`, and `capture`'s
@@ -1755,8 +1755,16 @@ and `save-prefab`'s paths are from the game's asset root. Each call reaches the 
 choose, kept to what `--grant` grants. Each session has its own name, from the client's name
 and a random suffix. `initialize` gives it in the instructions. Use `--agent NAME` or GG_AGENT
 to share edits, waits and retries with another session or the shell.
-`art` runs Python as the user, so `--grant` refuses it (`api.ungranted`). Calls run side by side,
-so a long `wait` holds up no other; one the client cancels goes unanswered.
+Choose one profile at launch or use `--grant` for a custom list.
+  inspector   read,view. Includes logs, machine readings, captures, viewport and overlay changes.
+  playtester  read,view,play,input. Also steers the game and its menus.
+  developer   All capabilities, including edits, patches and `art`. The default.
+For example, set the MCP server's args to [\"mcp\", \"--profile\", \"inspector\"].
+Restricted sessions list tools by grant. Arguments can require more. The game and gg check each
+call (`api.ungranted`). Only unrestricted sessions can use `art`, which runs Python as the user.
+Keep the session file and unrestricted commands outside a restricted client's sandbox. Anyone who
+can read the file can open a new connection with every capability.
+Calls run side by side, so a long `wait` holds up no other. A cancelled call goes unanswered.
 `wait` and `rebuild` wait 50 s unless given `timeout_s`, under the minute clients give a call.
 ",
         }],

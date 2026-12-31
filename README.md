@@ -48,7 +48,8 @@ which sets the variables the build and runs find them by.
 - † `slangc`, the Slang shader compiler, of the release
   [CI's action](.github/actions/slangc/action.yml) pins, whose SPIR-V the reference images expect.
   The build uses `SLANGC`, then the Vulkan SDK's, then the first on the `PATH`.
-- A C and C++ compiler, for VMA, Luau, zstd and meshoptimizer.
+- A C and C++ compiler, for VMA, Luau, zstd, meshoptimizer and AWS-LC. On Windows ARM64,
+  install the Clang tools for Visual Studio for AWS-LC.
 - On Linux: `pkgconf`, `libudev-dev`, `libasound2-dev` and, for dx's build, `libssl-dev` (Debian
   names).
 - † On Linux and Windows, for edits that patch into a running game: `dx`, dioxus-cli at the

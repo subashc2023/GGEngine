@@ -1395,9 +1395,31 @@ fn a_request_needs_what_its_method_and_the_types_it_names_need() {
     );
     let grant = Grant::parse(["input", "view"]).expect("a grant");
     granted_as(&grant, [("input", aim(json!("Hero")), Some("read"))]);
-    // Each method needs capabilities by their names.
+}
+
+/// Only the handshake, ping and status go through without a capability.
+#[test]
+fn each_method_requires_every_capability_it_lists() {
     for method in gg_api::METHOD_TABLE {
-        assert_eq!(method_needs(method.name).len(), method.needs.len());
+        let name = method.name;
+        let needs = method_needs(name);
+        assert_eq!(
+            needs.is_empty(),
+            matches!(name, "hello" | "prove" | "ping" | "status"),
+            "{name}"
+        );
+        let enough = Grant::parse(method.needs).unwrap();
+        granted(&enough, name, &needs).expect(name);
+        for missing in method.needs {
+            let rest = Grant::parse(method.needs.iter().filter(|&need| need != missing)).unwrap();
+            let refusal = granted(&rest, name, &needs).expect_err(name);
+            assert_eq!(refusal.code, "api.ungranted");
+            assert!(
+                refusal
+                    .message
+                    .starts_with(&format!("`{name}` needs `{missing}`,"))
+            );
+        }
     }
 }
 

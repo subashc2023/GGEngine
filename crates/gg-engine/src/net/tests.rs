@@ -3384,8 +3384,10 @@ fn a_server_restarted_with_its_key_s_file_keeps_its_code_and_its_room() {
         if refused.contains("the room's host left it") {
             break;
         }
+        assert!(refused.contains("another host holds the room"), "{refused}");
         assert!(start.elapsed() < PATIENCE, "{refused}");
-        thread::sleep(Duration::from_millis(10));
+        // Each check opens a connection. Leave room under the relay's 16 starts a second.
+        thread::sleep(Duration::from_millis(100));
     }
     let again = kept_key();
     assert_eq!(again.code(), code);

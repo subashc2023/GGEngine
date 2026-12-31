@@ -15,6 +15,26 @@
 # journal alone (`--journal`), `journalctl -u gg-relay`, which journald rotates; it writes no JSON
 # log. `systemctl stop gg-relay` stops it, ending every session through it; an update is the
 # install again and `systemctl restart gg-relay`, which ends them too.
+#
+# For an internet relay, require TLS. The ExecStart below keeps registration in plain text for
+# older clients. Before starting the service, put the PEM chain (leaf first) and unencrypted key
+# in root-only files. Use this drop-in with systemctl edit gg-relay so the dynamic user can read
+# its own copies. Restart the relay after renewing the certificate.
+#
+#     [Service]
+#     LoadCredential=chain:/etc/gg-relay/fullchain.pem
+#     LoadCredential=key:/etc/gg-relay/privkey.pem
+#     ExecStart=
+#     ExecStart=/usr/local/bin/gg-relay --listen [::]:7800 --journal --tls-cert %d/chain --tls-key %d/key
+#
+# Use tls://relay.example.com:7800 in project.ron or --relay on every run. Use the name on the
+# certificate. The relay and its clients never switch between TLS and plain text on that port.
+#
+# By default any client may host a room. For fixed game servers, append --host-ip IP to ExecStart
+# for each trusted source IP. Everyone sharing one can host. The setting leaves joins open.
+# At the default log level (info), watch relay.refused for admission limits, relay.limited for
+# traffic limits and relay.accept for socket or thread failures. Check relay.start for the rates.
+# --starts and --starts-per-address set new connections per second. Allow for shared routers.
 
 [Unit]
 Description=gg-relay, the relay a game's sessions meet through

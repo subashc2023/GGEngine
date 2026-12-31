@@ -1,3 +1,4 @@
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, UdpSocket};
 use std::thread;
 
@@ -11,6 +12,9 @@ const WAITED: Duration = Duration::from_secs(1);
 
 /// How long [`relay`]'s relays keep a room whose host left, so that tests see them empty soon.
 const KEPT_BRIEFLY: Duration = Duration::from_millis(200);
+
+/// Each check opens a new connection. Stay below the default 16 starts a second per address.
+const POLL_ROOM: Duration = Duration::from_millis(100);
 
 /// How long a test waits for what must come, such as a datagram or a connection's end, before it
 /// fails as hung.
@@ -268,6 +272,36 @@ fn a_host_and_a_joiner_are_paired_and_their_bytes_cross() {
 }
 
 #[test]
+fn only_listed_addresses_can_host_but_any_address_can_join() {
+    let start = |ip: &str| {
+        let options = parse([OsString::from(format!("--host-ip={ip}"))])
+            .unwrap()
+            .unwrap();
+        relay::serve_for(
+            "127.0.0.1:0",
+            options.limits,
+            Times::default(),
+            options.host_ips,
+            None,
+        )
+        .expect("a relay")
+    };
+    let relay = start("192.0.2.1");
+    let at = relay.address();
+    for lease in [None, Some(&Lease([1; 32]))] {
+        let error = Hosting::start(at, ROOM, lease).err().expect("refused");
+        assert!(refusal(&error).contains("may not host"), "{error}");
+    }
+    assert!(matches!(join(at, ROOM), Ok(Joined::Unhosted)));
+    relay.stop();
+
+    let relay = start("::ffff:127.0.0.1");
+    let (joiner, host) = pair(&relay, ROOM);
+    drop((joiner, host));
+    relay.stop();
+}
+
+#[test]
 fn a_room_is_its_first_host_s_alone_and_a_joiner_finds_none_without_one() {
     let relay = relay(most(16));
     let at = relay.address();
@@ -287,7 +321,7 @@ fn a_room_is_its_first_host_s_alone_and_a_joiner_finds_none_without_one() {
             Err(error) => {
                 refusal(&error);
                 assert!(start.elapsed() < PATIENCE, "never freed");
-                thread::sleep(Duration::from_millis(10));
+                thread::sleep(POLL_ROOM);
             }
         }
     };
@@ -339,7 +373,7 @@ fn a_room_is_kept_for_its_host_s_lease_after_its_host_leaves() {
             break;
         }
         assert!(start.elapsed() < PATIENCE, "never left");
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(POLL_ROOM);
     }
     let another = Lease([9; 32]);
     kept_for_its_lease(
@@ -381,7 +415,7 @@ fn a_kept_room_goes_to_anyone_once_the_kept_time_passes() {
             Err(error) => {
                 refusal(&error);
                 assert!(start.elapsed() < PATIENCE, "never freed");
-                thread::sleep(Duration::from_millis(10));
+                thread::sleep(POLL_ROOM);
             }
         }
     };
@@ -504,14 +538,15 @@ fn a_refused_connection_closes_on_time_while_its_client_trickles_bytes() {
     // A first line that comes after the relay's time for one, as when this thread stalls, gets no
     // refusal. So this connects again.
     let mut stream = loop {
-        let mut stream = TcpStream::connect(relay.address()).expect("connected");
+        let socket = TcpStream::connect(relay.address()).expect("connected");
+        let stream = Control::connect(socket, None).unwrap();
         let refusal = stream
-            .write_all(b"gg-relay 2 dance\n")
-            .and_then(|()| answer(&mut stream, PATIENCE));
+            .write_line("gg-relay 2 dance")
+            .and_then(|()| answer(&stream, PATIENCE));
         match refusal {
             Ok(refusal) => {
                 assert_eq!(refusal, "refused its first line isn't one");
-                break stream;
+                break stream.into_socket();
             }
             Err(error) => assert!(start.elapsed() < PATIENCE, "never refused: {error}"),
         }
@@ -552,11 +587,13 @@ fn refusals_log_at_info_up_to_their_rate() {
 #[test]
 fn a_host_s_lines_are_read_at_a_bounded_rate() {
     let relay = relay(most(16));
-    let mut stream = TcpStream::connect(relay.address()).expect("connected");
+    let socket = TcpStream::connect(relay.address()).expect("connected");
+    let stream = Control::connect(socket, None).unwrap();
     stream
-        .write_all(format!("{VERSION} host {ROOM}\n").as_bytes())
+        .write_line(&format!("{VERSION} host {ROOM}"))
         .expect("written");
-    let hosting = answer(&mut stream, PATIENCE).expect("answered");
+    let hosting = answer(&stream, PATIENCE).expect("answered");
+    let mut stream = stream.into_socket();
     assert!(hosting.starts_with("hosting "), "{hosting}");
     let lines = HOST_LINES.burst + 2 * HOST_LINES.per_second;
     let start = Instant::now();
@@ -779,7 +816,7 @@ fn oldest_left_rooms_evict_at_capacity_while_live_hosts_follow_limits_most() {
                 break;
             }
             assert!(start.elapsed() < PATIENCE, "{err}");
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(POLL_ROOM);
         }
     };
 
@@ -1084,6 +1121,9 @@ fn a_relay_s_arguments() {
     let parsed = |args: &[&str]| parse(args.iter().map(OsString::from));
     let default = Options {
         listen: LISTEN.to_owned(),
+        host_ips: HashSet::new(),
+        tls_cert: None,
+        tls_key: None,
         limits: Limits::default(),
         logs: None,
         journal: false,
@@ -1092,17 +1132,40 @@ fn a_relay_s_arguments() {
     let given = parsed(&[
         "--listen",
         "127.0.0.1:7801",
+        "--tls-cert=chain.pem",
+        "--tls-key",
+        "key.pem",
+        "--host-ip=::1",
+        "--host-ip",
+        "127.0.0.1",
         "--most=2",
         "--per-address",
         "3",
+        "--starts=100",
+        "--starts-per-address",
+        "5",
         "--logs",
         "/var/log/gg-relay",
     ]);
     let expected = Options {
         listen: "127.0.0.1:7801".to_owned(),
+        tls_cert: Some("chain.pem".into()),
+        tls_key: Some("key.pem".into()),
+        host_ips: HashSet::from([
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+        ]),
         limits: Limits {
             most: 2,
             per_address: 3,
+            starts: Rate {
+                per_second: 100,
+                burst: 200,
+            },
+            starts_per_address: Rate {
+                per_second: 5,
+                burst: 10,
+            },
             ..Limits::default()
         },
         logs: Some(PathBuf::from("/var/log/gg-relay")),
@@ -1111,6 +1174,9 @@ fn a_relay_s_arguments() {
     assert_eq!(given, Ok(Some(expected)));
     let journal = Options {
         listen: LISTEN.to_owned(),
+        host_ips: HashSet::new(),
+        tls_cert: None,
+        tls_key: None,
         limits: Limits::default(),
         logs: None,
         journal: true,
@@ -1120,8 +1186,18 @@ fn a_relay_s_arguments() {
     for bad in [
         &["--most", "0"][..],
         &["--most", "many"],
+        &["--tls-cert=chain.pem"],
+        &["--tls-key=key.pem"],
+        &["--tls-key=", "--tls-cert=chain.pem"],
+        &["--tls-key=k", "--tls-cert=c", "--tls-key=k"],
+        &["--host-ip"],
+        &["--host-ip="],
+        &["--host-ip", "example.org"],
+        &["--host-ip", "127.0.0.1", "--host-ip=::1/64"],
         &["--per-address", "0"],
         &["--per-address", "some"],
+        &["--starts", "0"],
+        &["--starts-per-address", "0"],
         &["--logs", ""],
         &["--logs"],
         &["--journal", "--logs", "/var/log/gg-relay"],

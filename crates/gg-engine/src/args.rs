@@ -308,9 +308,10 @@ diverge log `net.desync`, the joiner `net.desync_field`, naming the field and va
                       GPU, in real time, until Ctrl+C, or --frames frames of a tick's time
   --connect [ADDRESS] Play as a client, from the server's world, as the player it gives, predicting
                       the world; the other players are drawn as the server last had them
-  --relay <ADDRESS>   Meet through the relay `gg-relay` runs at ADDRESS, as `relay.example.com:7800`,
-                      for runs that can't connect, each behind its own router. The code finds the
-                      session's room; packets go direct where the routers let them, else through it
+  --relay <ADDRESS>   Meet through `gg-relay`. Use `tls://relay.example.com:7800` to require TLS 1.3
+                      for registration. The game checks the relay's certificate against the system's
+                      trusted roots. A bare `host:port` registers in plain text. The code finds the
+                      session's room. Packets go direct where the routers let them, else through it
   --code <CODE>       The session's code, 20 digits and letters as `7KQ2-9XMB-4TZD-P0WH-3RNA`, which
                       its host or server prints on stdout (`code <CODE>`): only runs given it take
                       part, only what they send reaches them, and only the run that holds the key it
@@ -1338,6 +1339,9 @@ mod tests {
     #[test]
     fn a_session_meets_through_a_relay() {
         let relay = Some("relay.example.com:7800".to_owned());
+        let tls = "tls://relay.example.com:7800";
+        let ui = parse_strs(&["--relay", tls]).unwrap().unwrap();
+        assert_eq!(ui.relay.as_deref(), Some(tls));
         let key = ["--key", "game.key"];
         for (args, net) in [
             (
@@ -1357,6 +1361,17 @@ mod tests {
             (
                 &["--join", "--relay", "relay.example.com:7800", "--rollback"],
                 Net::Join(Endpoint::Relay("relay.example.com:7800".to_owned())),
+            ),
+            (
+                &["--host", "--relay", tls],
+                Net::Host(Listen {
+                    address: None,
+                    relay: Some(tls.to_owned()),
+                }),
+            ),
+            (
+                &["--join", "--relay", tls],
+                Net::Join(Endpoint::Relay(tls.to_owned())),
             ),
             (
                 &[

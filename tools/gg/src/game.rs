@@ -39,7 +39,7 @@ pub(crate) struct Pick {
 /// Refuses `tool`, which gg does itself rather than call a game, unless `pick`'s grant has `need`.
 ///
 /// A game refuses a method beyond its connection's grant alike, by the same code. `need` `None`
-/// is every capability, which only a call without `--grant` has. Grants restrain a sandboxed
+/// is every capability, which only an unrestricted session has. Grants restrain a sandboxed
 /// agent, which reaches gg's own tools through `gg mcp`.
 ///
 /// Fails with `api.ungranted`.
@@ -52,10 +52,10 @@ pub(crate) fn granted(pick: &Pick, tool: &str, need: Option<&str>) -> Result<(),
     }
     let need = match need {
         Some(need) => format!("`{need}`"),
-        None => "every capability, which only a call without `--grant` has".to_owned(),
+        None => "an unrestricted session".to_owned(),
     };
     let message = format!(
-        "`{tool}` needs {need}: `--grant` grants `{}`",
+        "`{tool}` needs {need}. This session grants `{}`",
         grant.join(",")
     );
     Err(Failure::new(gg_api::codes::API_UNGRANTED, message))
@@ -1111,7 +1111,7 @@ mod tests {
         let message = refused.expect_err("refused").message;
         assert_eq!(
             message,
-            "`hold` needs `patch`: `--grant` grants `read,view`"
+            "`hold` needs `patch`. This session grants `read,view`"
         );
     }
 

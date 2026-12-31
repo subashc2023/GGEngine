@@ -21,8 +21,14 @@ use crate::mods_in_play::Record;
 use crate::reflect::shown;
 use crate::{Context, Data, World};
 
-/// The most memory a mod's VM may hold. An allocation past it fails as an error.
+/// The first eight mods keep the full VM limit even when more mods load after them.
 const MEMORY: usize = 64 << 20;
+const FULL_VMS: usize = 8;
+const LATER_MEMORY: usize = 8 << 20;
+
+/// A rerun can start the data VM while the previous run's control VMs still live.
+const _: () =
+    assert!(data::MEMORY + FULL_VMS * MEMORY + (MOST_MODS - FULL_VMS) * LATER_MEMORY <= 1 << 30);
 
 /// The most bytes of a mod's name.
 ///
@@ -31,7 +37,7 @@ const MEMORY: usize = 64 << 20;
 /// name a mod by its first bytes ([`shown`]), and so does each refusal's `mod` field.
 const MOST_NAME: usize = 128;
 
-/// The most mods a load takes. Each is a VM of up to [`MEMORY`], so they hold 4 GiB at most.
+/// The most mods a load takes.
 const MOST_MODS: usize = 64;
 
 /// The most files a mod's manifest lists, data scripts and scripts together.
@@ -114,8 +120,11 @@ pub(super) fn spend_rerun(reruns: Option<&mut u64>, cost: u64) -> bool {
 /// (`ecs.registered_late`), at any set of installed mods. A spawn of an unregistered type then
 /// panics.
 ///
-/// Each mod's VM holds at most 64 MiB. It fails at the same allocation on every platform, for runs
-/// that went alike. A mod's calls in a tick share one budget of a million Luau interrupts. Past
+/// A load's VMs hold at most 1 GiB together. The data stage gets 64 MiB. In load order, the first
+/// eight mods get 64 MiB each and the rest get 8 MiB each. A refused mod takes no place. An
+/// allocation past a VM's limit fails at the same point on every platform for runs that went alike.
+///
+/// A mod's calls in a tick share one budget of a million Luau interrupts. Past
 /// that budget, they fail until the next tick. Calls that run past a deadline by the clock turn the
 /// mod off for the rest of the run, as below. What a mod's calls add to the world fails past 1 GiB
 /// of world (`script.world_full`), as docs/LUAU.md's sandbox says. A mod prints at most 32 lines a
@@ -883,7 +892,14 @@ impl Set {
         let host = Grant::parse(&manifest.capabilities).and_then(|grant| {
             let held = Held::with_pool(name.clone(), grant, self.pool.clone());
             held.limit.set(self.deadline);
-            Host::new(Some((held, MEMORY)))
+            // Joiners and replays see only accepted mods. Their order survives a refusal,
+            // while the number of candidates and the heaps' garbage can differ.
+            let memory = if self.mods.len() < FULL_VMS {
+                MEMORY
+            } else {
+                LATER_MEMORY
+            };
+            Host::new(Some((held, memory)))
         });
         let mut host = match host {
             Ok(host) => host,
@@ -1627,6 +1643,57 @@ mod tests {
             .collect()
     }
 
+    /// Review new Luau globals and library functions before exposing them to scripts.
+    /// Only game scripts have `require`. Only data scripts have `data`, outside the shared globals.
+    #[test]
+    fn scripts_see_only_the_reviewed_globals_and_libraries() {
+        let check = r#"
+local function check(name, t, expected)
+    assert(table.isfrozen(t), name)
+    local keys = {}
+    for key in pairs(t) do table.insert(keys, key) end
+    table.sort(keys)
+    local found = table.concat(keys, " ")
+    assert(found == expected, name .. ": " .. found)
+end
+check("_G", _G, "_G _VERSION assert bit32 buffer coroutine error getmetatable gg ipairs math "
+    .. "next pairs pcall print rawequal rawget rawlen rawset require select setmetatable string "
+    .. "table tonumber tostring type typeof unpack utf8 vector xpcall")
+check("bit32", bit32, "arshift band bnot bor btest bxor byteswap countlz countrz "
+    .. "extract lrotate lshift replace rrotate rshift")
+check("buffer", buffer, "copy create fill fromstring len readbits readf32 readf64 readi16 "
+    .. "readi32 readi8 readstring readu16 readu32 readu8 tostring writebits writef32 writef64 "
+    .. "writei16 writei32 writei8 writestring writeu16 writeu32 writeu8")
+check("coroutine", coroutine, "close create isyieldable resume running status wrap yield")
+check("math", math, "abs acos asin atan atan2 ceil clamp cos cosh deg e exp floor fmod frexp "
+    .. "huge isfinite isinf isnan ldexp lerp log log10 map max min modf nan noise phi pi pow "
+    .. "rad random round sign sin sinh sqrt sqrt2 tan tanh tau")
+check("string", string, "byte char find format gmatch gsub len lower match pack packsize "
+    .. "rep reverse split sub unpack upper")
+check("table", table, "clear clone concat create find foreach foreachi freeze getn insert "
+    .. "isfrozen maxn move pack remove sort unpack")
+check("utf8", utf8, "char charpattern codepoint codes len offset")
+check("vector", vector, "abs ceil clamp create cross dot floor lerp magnitude max min "
+    .. "normalize one sign zero")
+"#;
+        let script = "assert(data == nil)\nreturn gg.declare(\"Checked\", {})";
+        let mut game = Host::new(None).expect("Luau starts");
+        game.load(
+            &mut World::default(),
+            "game.luau",
+            format!("{check}{script}"),
+        )
+        .expect("the game's globals");
+
+        let dir = Scratch::new("mods-globals");
+        let check = check.replace("require ", "");
+        let data = format!("{check}check('data', data, 'extend raw')");
+        install_staged(&dir.0, "checked", &[], &data, &format!("{check}{script}"));
+        let (mut cx, _) = modded(&dir.0, 0);
+        let _mods = Mods::load(&mut cx, Grant::all());
+        assert_eq!(names(&cx), ["checked"]);
+    }
+
     /// Mods load in name order, each held to what it asks for and the game grants.
     ///
     /// These mods are refused:
@@ -1763,6 +1830,39 @@ mod tests {
             .expect("set");
         mods.run(cx.world_mut());
         assert_eq!(counts(&cx), [3, 4, 2]);
+    }
+
+    /// The eighth accepted mod can allocate 8 MiB. The ninth can't, and a smaller one still runs.
+    /// A restore, a joiner and a replay keep those limits.
+    #[test]
+    fn a_load_gives_its_first_eight_accepted_mods_the_full_vm_limit() {
+        let dir = Scratch::new("mods-vm-limits");
+        let both = "\"read:Counter\", \"write:Counter\"";
+        install(&dir.0, "bad", "Modded", "", "error('no')");
+        for at in 1..=7 {
+            let script = format!("return gg.declare(\"Small{at}\", {{}})");
+            install(&dir.0, &format!("m{at}"), "Modded", "", &script);
+        }
+        for name in ["m8", "m9"] {
+            let script = format!("buffer.create(8388608)\nreturn gg.declare(\"Big{name}\", {{}})");
+            install(&dir.0, name, "Modded", "", &script);
+        }
+        install(&dir.0, "small", "Modded", both, COUNTING);
+        let load = |kept| {
+            let (mut cx, counters) = modded(&dir.0, 1);
+            cx.script.mods.kept = kept;
+            let mut mods = Mods::load(&mut cx, Grant::all());
+            let wanted = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "small"];
+            assert_loads_again(&cx, &mods, &wanted, 0);
+            mods.run(cx.world_mut());
+            let counted = cx.world().get::<Counter>(counters[0]).expect("a counter");
+            assert_eq!(counted.count, 1);
+            cx.script.mods.applied()
+        };
+        let kept = load(Vec::new());
+        // The broken edit gives m9 the eighth place until m8 loads as the snapshot held it.
+        install(&dir.0, "m8", "Modded", "", "error('typo')");
+        assert_eq!(load(kept.clone()), kept);
     }
 
     /// A mod's tick that loops library calls on a long buffer fails past the tick's budget, as a

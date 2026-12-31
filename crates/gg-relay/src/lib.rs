@@ -7,6 +7,11 @@
 //! and datagrams both ways. It reads none of them, because the runs seal them under keys of their
 //! own.
 //!
+//! Use [`Endpoint`] for a game's configured relay. `tls://host:port` requires TLS 1.3 with ALPN
+//! `gg-relay/2` and a certificate for that host. The relay takes a PEM chain and private key
+//! (`--tls-cert`, `--tls-key`). It takes no plain registrations in this mode. Bare `host:port`
+//! and [`serve`] keep the original plain protocol.
+//!
 //! The protocol's lines each end in `\n` and hold at most [`MAX_LINE`] bytes:
 //!
 //! ```text
@@ -23,6 +28,12 @@
 //! paired <token>              relay to each end once the host takes the pair: the other end's
 //!                               bytes follow; the token (64 hex digits) binds this end's socket
 //! ```
+//!
+//! Over TLS, the host's registration stays in TLS for its lifetime. A joiner or a host taking a
+//! ticket sends TLS `close_notify` after its request. The relay reads it before pairing, then
+//! sends `paired` and its own `close_notify` to each end. Each end reads both and sends one raw
+//! newline. Only once both newlines arrive does the relay copy bytes. So neither TLS reader can
+//! buffer bytes from the game's handshake. These steps add nothing to plain connections.
 //!
 //! The protocol's datagrams go over UDP, on the same port:
 //!
@@ -60,15 +71,14 @@
 //! back with its lease. Meanwhile a joiner finds no host, and anyone else is refused. Each address
 //! keeps at most [`Limits::per_address`] such rooms (by [`key`]), and the relay keeps at most
 //! 65,536 in all; a leaving host evicts only its own address's oldest kept room, never another
-//! address's unexpired lease. The relay checks no one's right to a room. The runs check it
-//! themselves: a joiner refuses an end that doesn't hold the key its code names, so a run that
-//! takes another's room fails every handshake.
+//! address's unexpired lease. With `--host-ip`, only the listed source addresses may register
+//! or reclaim rooms. Runs still check who holds a room. A joiner refuses an end that doesn't
+//! hold the key its code names, so a run that takes another's room fails every handshake.
 //!
-//! A relay holds each end of a pair to its [`Limits`]' rates. It refuses a connection past the most
-//! it holds, in all or from one address. It answers that connection `refused <why>` before the
-//! connection's first line comes.
-//!
-//! Both ends read lines a byte at a time, so that no byte after `paired` is lost in a buffer.
+//! A relay caps both the connections it holds and those it starts per second, in all and from one
+//! address. It drops excess connections before starting a thread or TLS handshake. On a plain
+//! connection it first sends `refused <why>`. Closing a connection frees its slot but doesn't
+//! refill either rate.
 
 #![cfg_attr(
     test,
@@ -77,17 +87,20 @@
 
 /// The codes of the relay's log events.
 pub mod codes;
+mod control;
 mod relay;
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
-use std::io::{self, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::io::{self, ErrorKind};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
+use control::{Client, Control};
 pub use relay::{Relay, key, serve, serve_keeping};
 
 /// What logs call a pair's ends, by side.
@@ -168,6 +181,10 @@ pub struct Limits {
     /// An IPv6 /64 counts as one address. A session takes three: its host's room and the pair's
     /// two ends. A server takes one, plus two for each client.
     pub per_address: usize,
+    /// New connections across all listeners, including those that send no first line.
+    pub starts: Rate,
+    /// New connections from one address, counted as for [`Self::per_address`].
+    pub starts_per_address: Rate,
     /// Each end's bytes on its connection. Past this rate, the relay reads the connection more
     /// slowly. TCP holds the sender meanwhile, so no bytes are lost.
     pub stream: Rate,
@@ -185,9 +202,19 @@ pub struct Rate {
     pub burst: u64,
 }
 
+/// A burst covers two seconds of new connections.
+fn starts(per_second: usize) -> Rate {
+    let per_second = per_second as u64;
+    Rate {
+        per_second,
+        burst: per_second.saturating_mul(2),
+    }
+}
+
 impl Default for Limits {
     /// Limits sized from a 3D session of two skinned characters and a ball.
     ///
+    /// - One address can fill all its slots and reconnect once in a single burst.
     /// - Datagrams: four times the most a second that session sends, a server's to each client.
     /// - Datagram bytes: three times those datagrams' bytes.
     /// - The stream's burst passes a joiner's world at once. Its rate is 30 times a session's
@@ -196,6 +223,8 @@ impl Default for Limits {
         Self {
             most: MOST,
             per_address: PER_ADDRESS,
+            starts: starts(512),
+            starts_per_address: starts(PER_ADDRESS),
             stream: Rate {
                 per_second: 128 << 10,
                 burst: 1 << 20,
@@ -215,7 +244,7 @@ impl Default for Limits {
 /// A session's room at a relay: 16 bytes, as 32 hex digits.
 ///
 /// Runs derive it from the session's code, which names the host's key, so that only they find it.
-/// The relay and the path see the room, but can't find the code from it.
+/// The relay sees the room, as does the path without TLS. The room doesn't reveal the code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Room(pub [u8; 16]);
 
@@ -336,11 +365,56 @@ fn read_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(bytes)
 }
 
+/// A configured relay, with its certificate identity for `tls://host:port`.
+///
+/// Bare `host:port` uses the original plaintext registration protocol. A TLS endpoint never
+/// retries in plain text. It verifies the configured name or IP against the system's roots.
+pub struct Endpoint<'a> {
+    address: &'a str,
+    tls: Option<Client>,
+}
+
+impl<'a> Endpoint<'a> {
+    /// Reads the address and, for TLS, the system's roots. Resolves the address at each use.
+    pub fn new(address: &'a str) -> io::Result<Self> {
+        let (address, tls) = Client::parse(address)?;
+        Ok(Self { address, tls })
+    }
+
+    /// Like [`Hosting::start`], using this endpoint's transport for registration and tickets.
+    pub fn host(&self, room: Room, lease: Option<&Lease>) -> io::Result<Hosting> {
+        Hosting::register(self.address, self.tls.clone(), room, lease)
+    }
+
+    /// Like [`join`], using this endpoint's transport.
+    pub fn join(&self, room: Room) -> io::Result<Joined> {
+        join_at(self.address, self.tls.as_ref(), room)
+    }
+}
+
+/// The relay that issued a ticket. Its address stays fixed even if the name resolves differently.
+#[derive(Clone)]
+pub struct Pickup {
+    address: SocketAddr,
+    tls: Option<Client>,
+}
+
+impl Pickup {
+    /// Like [`take`], using the registration's address and TLS identity.
+    pub fn take(&self, ticket: &Ticket) -> io::Result<Paired> {
+        let (socket, relay) = open(self.address)?;
+        let stream = Control::connect(socket, self.tls.as_ref())?;
+        stream.write_line(&format!("{VERSION} take {ticket}"))?;
+        stream.close()?;
+        let line = answer(&stream, ANSWER)?;
+        paired(stream, relay, &line)
+    }
+}
+
 /// A host's or server's hold on its room at a relay.
 pub struct Hosting {
-    stream: TcpStream,
-    /// The relay's address that took the connection.
-    relay: SocketAddr,
+    stream: Control,
+    pickup: Pickup,
     lease: Lease,
     /// A line partly read, because a read's timeout may cut a line off.
     partial: Vec<u8>,
@@ -353,6 +427,8 @@ impl Hosting {
     /// Registers `room` at the relay at `relay`, with the `lease` that relay gave this host for the
     /// room, if any ([`lease`](Self::lease)).
     ///
+    /// For plain connections only. Use [`Endpoint::host`] for a configured address.
+    ///
     /// It connects to `relay`'s first address, IPv4's first, that takes the connection within 5 s.
     /// The relay keeps a room for 30 s after its host's connection ends, and only its lease takes
     /// the room meanwhile. A lease the relay doesn't keep the room for changes nothing.
@@ -361,13 +437,23 @@ impl Hosting {
     /// held or kept for another lease. Also fails if `relay` names no address, if no address takes
     /// the connection within 5 s, or if writing or reading the answer within 5 s fails.
     pub fn start(relay: impl ToSocketAddrs, room: Room, lease: Option<&Lease>) -> io::Result<Self> {
-        let (mut stream, relay) = open(relay)?;
+        Self::register(relay, None, room, lease)
+    }
+
+    fn register(
+        relay: impl ToSocketAddrs,
+        tls: Option<Client>,
+        room: Room,
+        lease: Option<&Lease>,
+    ) -> io::Result<Self> {
+        let (socket, address) = open(relay)?;
+        let stream = Control::connect(socket, tls.as_ref())?;
         let line = match lease {
             Some(lease) => format!("{VERSION} host {room} {lease}"),
             None => format!("{VERSION} host {room}"),
         };
-        write_line(&mut stream, &line)?;
-        let line = answer(&mut stream, ANSWER)?;
+        stream.write_line(&line)?;
+        let line = answer(&stream, ANSWER)?;
         let Some(lease) = line.strip_prefix("hosting ") else {
             return Err(refused(&line));
         };
@@ -375,7 +461,7 @@ impl Hosting {
         let now = Instant::now();
         Ok(Self {
             stream,
-            relay,
+            pickup: Pickup { address, tls },
             lease,
             partial: Vec::new(),
             heard: now,
@@ -383,9 +469,14 @@ impl Hosting {
         })
     }
 
-    /// The relay's address that took the room, where [`take`] takes its joiners.
+    /// The relay's address that took the room, where datagrams go.
     pub fn relay(&self) -> SocketAddr {
-        self.relay
+        self.pickup.address
+    }
+
+    /// Where to take tickets, including the relay's certificate identity when using TLS.
+    pub fn pickup(&self) -> Pickup {
+        self.pickup.clone()
     }
 
     /// The lease that takes the room back at this relay, for the next [`start`](Self::start) once
@@ -394,7 +485,7 @@ impl Hosting {
         self.lease
     }
 
-    /// Waits up to a second for the next joiner or client, and returns its ticket for [`take`].
+    /// Waits up to a second for the next joiner or client, and returns its ticket for [`Pickup::take`].
     ///
     /// Otherwise returns `None`, so that the caller can stop between calls. Says `k` each second.
     ///
@@ -403,10 +494,10 @@ impl Hosting {
     pub fn joiner(&mut self) -> io::Result<Option<Ticket>> {
         let now = Instant::now();
         if now.saturating_duration_since(self.said) >= KEEP {
-            write_line(&mut self.stream, "k")?;
+            self.stream.write_line("k")?;
             self.said = now;
         }
-        let Some(line) = read_line(&mut self.stream, &mut self.partial, now + KEEP)? else {
+        let Some(line) = read_line(&self.stream, &mut self.partial, now + KEEP)? else {
             if self.heard.elapsed() >= SILENT {
                 let silent = SILENT.as_secs();
                 let why = format!("nothing came from the relay for {silent} s");
@@ -445,15 +536,23 @@ pub struct Paired {
 
 /// Comes for `room` at the relay at `relay`, as a joiner or a client.
 ///
+/// For plain connections only. Use [`Endpoint::join`] for a configured address.
+///
 /// It connects as [`Hosting::start`] does, and waits the relay's 5 s for the host to take it.
 ///
 /// Fails with `ConnectionRefused`, saying why, if the relay refuses, such as when the host doesn't
 /// take it or the relay is full. Also fails if `relay` names no address, if no address takes the
 /// connection within 5 s, or if writing or reading the answer within 10 s fails.
 pub fn join(relay: impl ToSocketAddrs, room: Room) -> io::Result<Joined> {
-    let (mut stream, relay) = open(relay)?;
-    write_line(&mut stream, &format!("{VERSION} join {room}"))?;
-    let line = answer(&mut stream, TAKE + ANSWER)?;
+    join_at(relay, None, room)
+}
+
+fn join_at(relay: impl ToSocketAddrs, tls: Option<&Client>, room: Room) -> io::Result<Joined> {
+    let (socket, relay) = open(relay)?;
+    let stream = Control::connect(socket, tls)?;
+    stream.write_line(&format!("{VERSION} join {room}"))?;
+    stream.close()?;
+    let line = answer(&stream, TAKE + ANSWER)?;
     if line == "none" {
         return Ok(Joined::Unhosted);
     }
@@ -462,24 +561,27 @@ pub fn join(relay: impl ToSocketAddrs, room: Room) -> io::Result<Joined> {
 
 /// Takes the joiner or client that `ticket` names, on a new connection to the relay at `relay`.
 ///
+/// For plain connections only. Use [`Hosting::pickup`] and [`Pickup::take`] with TLS.
 /// `ticket` comes from [`Hosting::joiner`].
 ///
 /// Fails with `ConnectionRefused`, saying why, if the relay refuses, such as once the joiner has
 /// gone. Also fails if connecting, writing or reading the answer within 5 s fails.
 pub fn take(relay: SocketAddr, ticket: &Ticket) -> io::Result<Paired> {
-    let (mut stream, relay) = open(relay)?;
-    write_line(&mut stream, &format!("{VERSION} take {ticket}"))?;
-    let line = answer(&mut stream, ANSWER)?;
-    paired(stream, relay, &line)
+    Pickup {
+        address: relay,
+        tls: None,
+    }
+    .take(ticket)
 }
 
 /// Makes the end of a pair at `relay` from the answer `line` on `stream`, and clears the stream's
 /// timeouts.
-fn paired(stream: TcpStream, relay: SocketAddr, line: &str) -> io::Result<Paired> {
+fn paired(stream: Control, relay: SocketAddr, line: &str) -> io::Result<Paired> {
     let Some(token) = line.strip_prefix("paired ") else {
         return Err(refused(line));
     };
     let token = Token::parse(token).ok_or_else(|| unknown(line))?;
+    let stream = stream.into_pair()?;
     stream.set_read_timeout(None)?;
     stream.set_write_timeout(None)?;
     Ok(Paired {
@@ -561,13 +663,8 @@ fn preferred(mut addresses: Vec<SocketAddr>) -> Vec<SocketAddr> {
     addresses
 }
 
-/// Writes `line` and its line break to `stream`, in one write.
-fn write_line(stream: &mut TcpStream, line: &str) -> io::Result<()> {
-    stream.write_all(format!("{line}\n").as_bytes())
-}
-
 /// Reads a line within `within`, like [`read_line`]. Fails with `TimedOut` if no line comes.
-fn answer(stream: &mut TcpStream, within: Duration) -> io::Result<String> {
+fn answer(stream: &Control, within: Duration) -> io::Result<String> {
     read_line(stream, &mut Vec::new(), Instant::now() + within)?.ok_or_else(|| {
         let why = format!("no line came within {} s", within.as_secs());
         io::Error::new(ErrorKind::TimedOut, why)
@@ -582,18 +679,16 @@ fn answer(stream: &mut TcpStream, within: Duration) -> io::Result<String> {
 /// Fails with `UnexpectedEof` once the connection closes. Fails with `InvalidData` at a line of
 /// [`MAX_LINE`] bytes or more, or at a line that isn't UTF-8.
 fn read_line(
-    stream: &mut TcpStream,
+    stream: &Control,
     partial: &mut Vec<u8>,
     deadline: Instant,
 ) -> io::Result<Option<String>> {
     let mut byte = [0];
     loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
+        if Instant::now() >= deadline {
             return Ok(None);
         }
-        stream.set_read_timeout(Some(left))?;
-        match stream.read(&mut byte) {
+        match stream.read_byte(&mut byte, deadline) {
             Ok(0) => {
                 let why = "the connection closed";
                 return Err(io::Error::new(ErrorKind::UnexpectedEof, why));
@@ -643,6 +738,8 @@ fn unknown(line: &str) -> io::Error {
 /// The help text, for the program called `program`.
 fn usage(program: &str) -> String {
     let Limits {
+        starts,
+        starts_per_address,
         stream,
         datagrams,
         datagram_bytes: bytes,
@@ -651,6 +748,7 @@ fn usage(program: &str) -> String {
     let kib = |rate: Rate| (rate.per_second >> 10, rate.burst >> 10);
     let ((stream_rate, stream_burst), (bytes_rate, bytes_burst)) = (kib(stream), kib(bytes));
     let (datagram_rate, datagram_burst) = (datagrams.per_second, datagrams.burst);
+    let (total, each) = (starts.per_second, starts_per_address.per_second);
     format!(
         "Usage: {program} [options]
 
@@ -661,11 +759,21 @@ under keys the relay doesn't hold: over TCP, and over UDP on the same port.
 Options:
   --listen <ADDRESS>   Listen at ADDRESS, TCP and UDP, rather than {LISTEN}; at `[::]`, on IPv4
                        too
+  --tls-cert <FILE>    Require TLS 1.3 for all control lines. FILE is the PEM certificate chain,
+                       leaf first. Clients use tls://HOST:PORT and verify HOST and the chain.
+  --tls-key <FILE>     Unencrypted PEM private key for --tls-cert. Supply both or neither.
+                       Without them the relay accepts only plain text registration.
+  --host-ip <IP>       Only this source IP may register or reclaim rooms. Repeat for more.
+                       Default: any address. Joiners can always come from any address.
+                       A shared router or proxy grants every host behind it the same access.
   --most <N>           Hold at most N connections at once, rather than {MOST}, refusing those past
                        it: a host holds one, and each joiner or client one, and one more of its
                        host's while it's paired
   --per-address <N>    Hold at most N of them from one address, rather than {PER_ADDRESS}, an IPv6
                        address's /64 counting as one
+  --starts <N>         Start N connections a second in all (default {total}), in bursts of 2N
+  --starts-per-address <N>
+                       Start N a second from one address (default {each}), in bursts of 2N
   --logs <DIR>         Write its JSON log in DIR, rather than in `logs` beside its executable
   --journal            Log to the console alone, for a service's journal, and write no JSON log,
                        which nothing would rotate
@@ -679,7 +787,7 @@ Each end of a pair may send, a second and in a burst:
 Environment:
   RUST_LOG             The log filter, such as `debug`
 
-Exits 1 if it can't listen, and 2 on bad arguments.
+Exits 1 if it can't load TLS files or listen, and 2 on bad arguments.
 "
     )
 }
@@ -688,6 +796,9 @@ Exits 1 if it can't listen, and 2 on bad arguments.
 #[derive(Debug, PartialEq)]
 struct Options {
     listen: String,
+    host_ips: HashSet<IpAddr>,
+    tls_cert: Option<PathBuf>,
+    tls_key: Option<PathBuf>,
     limits: Limits,
     /// The JSON log's folder. `None` means `logs` beside the executable.
     logs: Option<PathBuf>,
@@ -708,6 +819,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         .unwrap_or_else(|| "gg-relay".to_owned());
     let Options {
         listen,
+        host_ips,
+        tls_cert,
+        tls_key,
         limits,
         logs,
         journal,
@@ -729,7 +843,14 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
             .unwrap_or_else(|| PathBuf::from("logs"))
     });
     gg_core::log::init("relay", (!journal).then_some(logs.as_path()), true);
-    match serve(&listen, limits) {
+    let tls = match (tls_cert, tls_key) {
+        (Some(cert), Some(key)) => control::server(&cert, &key).map(Some),
+        (None, None) => Ok(None),
+        _ => unreachable!("parse requires both TLS files together"),
+    };
+    match tls
+        .and_then(|tls| relay::serve_for(&listen, limits, relay::Times::default(), host_ips, tls))
+    {
         Ok(relay) => {
             relay.wait();
             ExitCode::SUCCESS
@@ -748,6 +869,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
 fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, String> {
     let mut options = Options {
         listen: LISTEN.to_owned(),
+        host_ips: HashSet::new(),
+        tls_cert: None,
+        tls_key: None,
         limits: Limits::default(),
         logs: None,
         journal: false,
@@ -779,8 +903,31 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
         match flag {
             "-h" | "--help" => return Ok(None),
             "--listen" => options.listen = value()?,
+            "--tls-cert" | "--tls-key" => {
+                let path = if flag == "--tls-cert" {
+                    &mut options.tls_cert
+                } else {
+                    &mut options.tls_key
+                };
+                let given = value()?;
+                if given.is_empty() || path.is_some() {
+                    return Err(format!("`{flag}` takes one file"));
+                }
+                *path = Some(given.into());
+            }
+            "--host-ip" => {
+                let given = value()?;
+                let ip = given.parse::<IpAddr>().map_err(|_| {
+                    format!("`--host-ip` takes one IPv4 or IPv6 address, got `{given}`")
+                })?;
+                options.host_ips.insert(ip.to_canonical());
+            }
             "--most" => options.limits.most = connections(flag, value()?)?,
             "--per-address" => options.limits.per_address = connections(flag, value()?)?,
+            "--starts" => options.limits.starts = starts(connections(flag, value()?)?),
+            "--starts-per-address" => {
+                options.limits.starts_per_address = starts(connections(flag, value()?)?);
+            }
             "--logs" => {
                 let given = value()?;
                 if given.is_empty() {
@@ -791,6 +938,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
             "--journal" if switch => options.journal = true,
             _ => return Err(format!("unknown argument `{arg}`")),
         }
+    }
+    if options.tls_cert.is_some() != options.tls_key.is_some() {
+        return Err("give `--tls-cert` and `--tls-key` together".to_owned());
     }
     if options.journal && options.logs.is_some() {
         return Err("`--journal` writes no JSON log, so it takes no `--logs`".to_owned());

@@ -1243,8 +1243,10 @@ once its chunk has run.
     its clients.
   - A recording notes it, and a replay stops before that tick (`replay.deadline`). A replay, a
     `--sync-test` run and a mod's load have no deadline.
-- **Memory.** A game's VM holds at most 1 GiB, and a mod's 64 MiB. Past that, an allocation fails
-  as an error does. The limit counts the VM's own memory, not what scripts put in the world.
+- **Memory.** A game's VM holds at most 1 GiB. A load of mods has a separate 1 GiB across its
+  VMs. An allocation past a VM's limit fails. The world is counted separately.
+  - The shared data VM gets 64 MiB. In load order, the first eight accepted mods get 64 MiB
+    each for control scripts. Each later mod gets 8 MiB. Refused mods take no place.
   - An engine call's error is a string in the VM, so the limit counts it. Its message names a
     script's strings, the types and fields scripts declare, and the path of a file loading or past
     its budget by their first 64 bytes. A list in it shows the names that fit in 2 KiB. A mod's
@@ -1370,6 +1372,8 @@ A mod loads in two stages, as Factorio's do: its `data` scripts declare prototyp
 - Mods load after the mods their `dependencies` name, and otherwise in the order of their names.
 - A mod is kept to its `capabilities`: `read` and `write`, of the whole world or of one type
   (`read:Shard`).
+  - Shards allows `read:Shard` and `write:Sprite`. The showcase allows `read:Belt` and
+    `write:Belt`. Both refuse a manifest that asks for whole-world `read` (`mod.ungranted`).
 - The game must register its Rust component types before it loads mods (`ecs.registered_late`).
 - A game may ship mods in its code (`GameMod`), which load before those installed. The showcase
   ships `games/showcase/mods/factory`: its factory's recipes and machines, and a sink.
@@ -1430,8 +1434,8 @@ data.raw.recipe.plate.time = 0.4
   | `machine` | `recipes` | a list of the recipes' names it crafts |
   | `machine` | `fields` | what it trades with the fields of the tile world it's on as it crafts, through its `FieldSource`: `temperature`, `gas` and `liquid`, each to a second's rate, below 0 to take, or to a table of `rate` and `floor`, the value taking leaves |
 
-- **Sandboxed.** Data scripts are held like a mod's chunks: one budget for a mod's data scripts
-  together, 64 MiB, and no world. A call that would change the world fails with `script.loading`,
+- **Sandboxed.** Each mod's data scripts share one interrupt budget. All mods share the data VM
+  and have no world. A call that would change the world fails with `script.loading`,
   one needing a capability with `mod.ungranted`, and `gg.declare` with `data.bad`.
 - **Frozen.** What `data.raw` holds when every mod's data has run is frozen as the run's data.
   Nothing changes it until the game loads mods again.

@@ -65,8 +65,10 @@ pub struct Project {
     /// empty, left out of the manifest, by default.
     #[serde(default)]
     pub fallback_fonts: Vec<String>,
-    /// The relay the game's own sessions meet through, `host:port`, such as
-    /// `relay.example.com:7800`.
+    /// The relay the game's own sessions meet through, such as `tls://relay.example.com:7800`.
+    ///
+    /// `tls://` requires TLS 1.3 for registration. The client checks the relay's certificate
+    /// against the system's trusted roots. A bare `host:port` registers in plain text.
     ///
     /// A build given `--relay` uses that relay instead. The game's package holds this one for
     /// builds without `dev`. `None`, left out of the manifest, for no relay.
@@ -149,8 +151,8 @@ impl Project {
     /// - `theme`, if any: a relative path ending in `.theme`;
     /// - `fallback_fonts`: each a relative path ending in `.ttf`, `.otf` or `.font`, each once,
     ///   and at most [`MOST_FALLBACK_FONTS`](Self::MOST_FALLBACK_FONTS);
-    /// - `relay`, if any: `host:port`, its host letters, digits, `.` and `-`, or an IPv6 address
-    ///   in brackets, and its port 1 to 65535;
+    /// - `relay`, if any: `tls://host:port` or `host:port`, its host letters, digits, `.` and
+    ///   `-`, or an IPv6 address in brackets, and its port 1 to 65535;
     /// - `icon`, if any: a relative path ending in `.png`;
     /// - `textures`: each path relative, and each once;
     /// - every string printable ASCII without `"` or `\`.
@@ -259,8 +261,8 @@ impl Project {
         }
         if let Some(relay) = self.relay.as_deref().filter(|&relay| !is_relay(relay)) {
             return bad(format!(
-                "`relay` is `{relay}`, which isn't a relay's `host:port`: its host letters, digits, \
-                 `.` and `-`, or an IPv6 address in brackets, and its port 1 to 65535"
+                "`relay` is `{relay}`. Use `tls://host:port` or `host:port` with a port from 1 to \
+                 65535. The host takes letters, digits, `.` and `-`, or an IPv6 address in brackets"
             ));
         }
         if let Some(icon) = &self.icon {
@@ -463,11 +465,12 @@ fn is_identifier(identifier: &str) -> bool {
         && !is_windows_device(identifier)
 }
 
-/// Whether `address` is a relay's `host:port`.
+/// Whether `address` is a relay's `tls://host:port` or `host:port`.
 ///
 /// The host is letters, digits, `.` and `-`, a name or an IPv4 address, or an IPv6 address in
 /// brackets. The port is 1 to 65535, in only digits.
 fn is_relay(address: &str) -> bool {
+    let address = address.strip_prefix("tls://").unwrap_or(address);
     let Some((host, port)) = address.rsplit_once(':') else {
         return false;
     };
@@ -575,6 +578,9 @@ mod tests {
         assert_eq!(project.text(), relayed);
         assert_eq!(Project::parse(&relayed), Ok(project));
         for relay in [
+            "tls://relay.example.com:7800",
+            "tls://203.0.113.7:7800",
+            "tls://[2001:db8::7]:7800",
             "203.0.113.7:7800",
             "[2001:db8::7]:7800",
             "a-b.c:1",
@@ -656,7 +662,7 @@ mod tests {
             change(&mut project);
             project
         };
-        let cases: [(Change, &str); 51] = [
+        let cases: [(Change, &str); _] = [
             (|p| p.identifier = Some(String::new()), "identifier"),
             (|p| p.identifier = Some("shards".to_owned()), "identifier"),
             (
@@ -736,6 +742,13 @@ mod tests {
             (|p| p.relay = Some("a/b:7800".to_owned()), "relay"),
             (|p| p.relay = Some("2001:db8::7:7800".to_owned()), "relay"),
             (|p| p.relay = Some("[not an ip]:7800".to_owned()), "relay"),
+            (|p| p.relay = Some("https://r:7800".to_owned()), "relay"),
+            (|p| p.relay = Some("TLS://r:7800".to_owned()), "relay"),
+            (|p| p.relay = Some("tls://tls://r:7800".to_owned()), "relay"),
+            (|p| p.relay = Some("tls://:7800".to_owned()), "relay"),
+            (|p| p.relay = Some("tls://r:0".to_owned()), "relay"),
+            (|p| p.relay = Some("tls://r:7800/path".to_owned()), "relay"),
+            (|p| p.relay = Some("tls://::1:7800".to_owned()), "relay"),
             (|p| p.start = "/scenes/arena.ron".to_owned(), "start"),
             (|p| p.start = "C:/scenes/arena.ron".to_owned(), "start"),
             (|p| p.start = "scenes/../arena.ron".to_owned(), "start"),

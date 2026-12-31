@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gg_core::{Error, Result};
-use gg_relay::{Hosting, Joined, Token};
+use gg_relay::{Joined, Token};
 use tracing::{info, warn};
 
 #[cfg(not(test))]
@@ -42,15 +42,16 @@ const REGISTER: Duration = Duration::from_secs(5);
 ///
 /// - A handshake holds a thread, a socket and up to 128 KiB until it and the first frame end, or
 ///   until [`HELLO`] after it started ([`shake`]).
-/// - Through the relay, the place is also held while the relay pairs the connection, up to 15 s
-///   ([`gg_relay::take`]).
+/// - Through a relay the place is also held while connecting and pairing, including the TLS
+///   handshake and shutdown at a TLS endpoint ([`gg_relay::Pickup::take`]).
 /// - Its end keeps the place until the main thread takes it, failed or not
 ///   ([`Accepted::handshaken`]). So while the main thread draws no frames, the ends waiting for it
 ///   stay within the caps too.
 ///
-/// So strangers without the session's code hold at most 80 threads and 10 MiB, however many
-/// connections they open. A server's link keeps its connection's place until its hello comes. So
-/// clients, which hold the code, hold no more links before their hellos.
+/// So strangers without the session's code hold at most 80 threads and 10 MiB of game handshakes.
+/// Up to 16 relayed connections can use rustls buffers while pairing. A server's link keeps its
+/// connection's place until its hello comes. So clients, which hold the code, hold no more links
+/// before their hellos.
 pub(super) const DIRECT: usize = 64;
 pub(super) const PER_ADDRESS: usize = 8;
 pub(super) const RELAYED: usize = 16;
@@ -395,17 +396,18 @@ fn waits_after(error: &io::Error) -> bool {
 /// one past [`RELAYED`], logging `net.refused` at a bounded rate ([`WARNINGS`]). Registers
 /// again [`REGISTER`] after the relay can't be reached, refuses the room, or is lost. It registers
 /// again with the lease the relay last gave it, which takes back the room the relay keeps for it
-/// ([`Hosting::start`]). A relay refuses the room while the host it lost still holds it. Logs
-/// `net.relay` once each time. Notes in `heard` whether the room is registered, or why not.
+/// ([`gg_relay::Endpoint::host`]). A relay refuses the room while the host it lost still holds it.
+/// Logs `net.relay` once each time. Notes in `heard` whether the room is registered, or why not.
 fn register(relay: &str, taker: &Taker, kept: &Weak<()>, heard: &Heard) {
     let (what, room) = (taker.what, taker.key.code().room());
     let mut warned = false;
     let mut lease = None;
     while kept.strong_count() > 0 {
-        let lost = match Hosting::start(relay, room, lease.as_ref()) {
+        let lost = match gg_relay::Endpoint::new(relay)
+            .and_then(|endpoint| endpoint.host(room, lease.as_ref()))
+        {
             Ok(mut hosting) => {
                 lease = Some(hosting.lease());
-                let at = hosting.relay();
                 info!(relay, "Registered the session at its relay, for {what}");
                 heard.set(Answer::Hosted);
                 warned = false;
@@ -418,10 +420,11 @@ fn register(relay: &str, taker: &Taker, kept: &Weak<()>, heard: &Heard) {
                         Ok(Some(ticket)) => match admit(&taker.shakes, None) {
                             Ok(slot) => {
                                 let (key, within) = (taker.key, taker.within);
+                                let pickup = hosting.pickup();
                                 taker.shake_on_its_own(slot, move || {
-                                    let paired = gg_relay::take(at, &ticket)?;
+                                    let paired = pickup.take(&ticket)?;
                                     let relayed = Relayed {
-                                        relay: at,
+                                        relay: paired.relay,
                                         token: paired.token,
                                     };
                                     let end = End::Takes(&key);
@@ -882,7 +885,7 @@ impl Write for Deadline<'_> {
 ///
 /// - To its address: retries every [`RETRY`].
 /// - Through its relay: comes for the room `code` gives, and retries every [`UNHOSTED`] until its
-///   host takes it ([`gg_relay::join`]).
+///   host takes it ([`gg_relay::Endpoint::join`]).
 ///
 /// Each answer is noted in `looking`'s [`Heard`]. Starting through a relay is logged, so a join's
 /// time reads from the log. Then runs the handshake ([`shake`]), which refuses an end that doesn't
@@ -922,7 +925,9 @@ pub(super) fn connect(
                         (shaken, RETRY)
                     }
                     Endpoint::Relay(relay) => {
-                        let shaken = match gg_relay::join(relay.as_str(), code.room()) {
+                        let shaken = match gg_relay::Endpoint::new(relay)
+                            .and_then(|endpoint| endpoint.join(code.room()))
+                        {
                             Ok(Joined::Paired(paired)) => {
                                 heard.set(Answer::Hosted);
                                 let relayed = Relayed {

@@ -1158,8 +1158,8 @@ impl Layer for Showcase {
         register(cx.world_mut())?;
         let mut scripts = Scripts::new()?;
         scripts.load_folder(cx, "scripts")?;
-        // Mods read the world and write only lines, as the factory's sink takes from its line.
-        let grant = Grant::parse(["read", "write:Belt"]).expect("capabilities");
+        // The factory's sink reads its line's length and takes items from its front.
+        let grant = Grant::parse(["read:Belt", "write:Belt"]).expect("capabilities");
         let mods = Mods::load_with(cx, grant, &[FACTORY]);
         let [from, to] = WORLD_CELLS.map(|cell| Cell(IVec3::from_array(cell)));
         cx.make_cells(WORLD_FOLDER, from, to, world_cell);

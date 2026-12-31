@@ -454,8 +454,9 @@ the details.
     - A call into a game's script has 64 times the budget of a mod's whole tick, because a game's
       own work is as large as its world. It also has a most of calls, returns and loop turns, so its
       endless loop fails as soon as a mod's.
-    - A memory limit per VM fails an allocation past it as an error: 1 GiB for a game's, 64 MiB
-      for a mod's. Otherwise a script allocating without end would end the process.
+    - A game's VM and a load of mods have separate 1 GiB limits. A mod's share follows accepted
+      load order ([the sandbox](docs/LUAU.md#the-sandbox)). A joiner and a replay see that order,
+      even when they never see the mods refused along the way.
     - Ticks don't allocate, except for a string or table Rust gives a script, such as a text
       field's read. Under the memory limit, mlua makes each in a protected call, whose garbage the
       set points collect.
@@ -557,6 +558,8 @@ port the OS picks. Clients can:
     `api.ungranted`.
   - The limit restrains only a client that can't read the session file, such as a sandboxed agent.
     Any process that can read the file can do everything.
+  - A trusted launcher can set `gg mcp --profile` for a client that can't run its own commands.
+    `gg help mcp` lists the profiles. The server lists tools by grant and checks calls separately.
   - gg's `--grant` also limits the tools gg answers itself that change a run, with
     `api.ungranted`. `rebuild`, `hold` and `release` need `patch`. `rebuild --fresh --discard`
     needs `scene` too, like a game's `scene` that discards unsaved edits. `quit` of a run without a
@@ -1867,7 +1870,18 @@ A game can also host and join sessions from its own UI, so its players need no f
   - The relay sees the room. It can't find the code, nor read or forge what it carries.
   - A run given another code asks for a room no host holds. A run with the room but not the code
     fails the handshake. A run with the code but not the key that takes the room fails every
-    joiner's and client's handshake. So the relay checks no one's right to a room.
+    joiner's and client's handshake. The relay doesn't check the host's identity.
+  - Use `tls://relay.example.com:7800` in the manifest or `--relay` for an internet relay.
+    The relay takes `--tls-cert` and `--tls-key` together, reads them at startup and requires TLS 1.3
+    on every TCP connection. The game verifies the configured name or IP. A TLS failure ends
+    that attempt. Bare `host:port` keeps registration in plain text for older relays.
+  - The game loads trusted roots once. [rustls-native-certs](https://docs.rs/rustls-native-certs/latest/rustls_native_certs/fn.load_native_certs.html)
+    reads the system's roots unless `SSL_CERT_FILE` or `SSL_CERT_DIR` names a replacement.
+  - TLS protects the room, lease and tickets on the way to the relay. The host's registration
+    stays in TLS. Each paired stream leaves TLS before the runs start Noise. UDP binds and proofs
+    are unchanged. TLS authenticates the relay to a run. The runs still authenticate each other.
+  - An operator with fixed hosts can limit registrations and renewals by source IP with
+    `--host-ip`. That includes everyone sharing that IP. Joiners can come from any address.
   - Packets go direct by UDP hole punching where the routers let them. They go direct only while
     both ends hear each other directly, so a path that works in only one direction is never taken.
     A direct path that stops, as while one end stops at a script's breakpoint, is probed until it
@@ -1892,12 +1906,13 @@ A game can also host and join sessions from its own UI, so its players need no f
 - **A room stays its host's for a lease after its host's connection to the relay ends.** So a run
   with the room can't take it from a host that loses its relay for a moment, and keep the joiners
   and clients that come meanwhile out.
-  - Before its host registers, and after its lease ends, anyone with the room takes it. It can't
-    pose as the host, so it only keeps joiners out until it leaves
-    ([DEFECTS.md](docs/DEFECTS.md)).
-- **A relay holds each end to rates** (`relay.limited`), and caps connections, per address too
-  (`relay.refused`). So neither a trickle nor a flood holds it. The lease, the rates and the room
-  limits are on [gg-relay's root](crates/gg-relay/src/lib.rs).
+  - Before registration or after a lease ends, another allowed host with the room can take it.
+    It can't pose as the host, but it can keep joiners out ([DEFECTS.md](docs/DEFECTS.md)).
+- **A relay caps open connections and new connections per second** (`relay.refused`).
+  - All listeners share both limits, in all and per IPv4 address or IPv6 /64. Closing a
+    connection frees a slot. Only time refills the allowance for new connections.
+  - Each end also has stream and datagram rates (`relay.limited`). See
+    [gg-relay's root](crates/gg-relay/src/lib.rs) for the limits.
 - **A player's commands steer only that player.**
   - Each field `player` of a command that holds an integer must name the player whose inputs carry
     it. Otherwise every run refuses the command alike (`net.bad_command`).
@@ -5102,7 +5117,7 @@ The engine vendors Luau's C++, luau0-src, in
 | Agent access | MCP and a command-line tool, both clients of the [tool API](#agents-and-tools) |
 | Shaders | Slang compiled to SPIR-V by the Vulkan SDK's `slangc` |
 | Assets | A package of our own format, read at offsets; glTF 2.0, KTX2 and Radiance HDR in, through our own readers |
-| Networking | Our own, over std's TCP and UDP sockets, sealed by Noise's `NXpsk0` through `snow` |
+| Networking | Our own, over std's TCP and UDP sockets, sealed by Noise's `NXpsk0` through `snow`. TLS 1.3 through `rustls` for `tls://` relay registration |
 
 The license is `MIT OR Apache-2.0`, at the user's choice, like most Rust crates
 ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)).

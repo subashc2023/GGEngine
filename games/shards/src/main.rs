@@ -20,7 +20,7 @@
 //! - Its walls, the scene `scenes/arena.ron`. Development builds apply the scene as it's saved.
 //! - The shards' spin, `scripts/spin.luau`, and the floor, `shaders/floor.slang`. Each reloads as
 //!   it's saved.
-//! - Mods, which read the world and write sprites. Given `--mods mods`, `mods/rainbow` cycles the
+//! - Mods, which read shards and write sprites. Given `--mods mods`, `mods/rainbow` cycles the
 //!   shards' colors.
 //! - Scores as text in `fonts/Inter-Bold.ttf` on the view's canvas.
 //! - A menu over the match, from Escape or a pad's Start. The match goes on meanwhile.
@@ -330,8 +330,7 @@ impl Layer for Shards {
         register(cx.world_mut())?;
         let mut scripts = Scripts::new()?;
         scripts.load_folder(cx, "scripts")?;
-        // Mods read the world and write only sprites, like the rainbow writing the shards' colors.
-        let grant = Grant::parse(["read", "write:Sprite"]).expect("capabilities");
+        let grant = Grant::parse(["read:Shard", "write:Sprite"]).expect("capabilities");
         self.play = Some(Play {
             commands: self.commands.queued(),
             sounds,

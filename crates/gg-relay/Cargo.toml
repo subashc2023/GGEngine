@@ -13,7 +13,12 @@ gg-core.workspace = true
 gg-diag.workspace = true
 gg-sha256.workspace = true
 getrandom.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
 
 [lints]
 workspace = true

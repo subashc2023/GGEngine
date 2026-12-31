@@ -119,6 +119,9 @@ See `gg help status` for what the frame tells you.
   `run`, `check`, `ship`, `fetch`, `gates`, `new`, `quit` and `call` (plus `logs --follow`, and
   custom file paths on `capture` and `snapshot`). The project registers the server with
   Claude Code, Pi, Codex and Antigravity. If the server is unavailable, run the commands in a shell.
+- Start `gg mcp --profile inspector` for `read,view`, or `--profile playtester` to add `play,input`.
+  Both can change view settings. The default `developer` has every capability. See `gg help mcp`
+  for the sandbox a restricted client needs.
 - With `--grant`, a connection is kept to the listed capabilities (else `api.ungranted`): `system`
   needs `read`, an `input` with an aim or a `Point` action needs `view` too, sound analysis
   commands (`spectrogram`, `fit_sound`, `refine_sound`) need `read` and `files`, and `gg mcp --grant`

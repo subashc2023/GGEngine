@@ -17,8 +17,8 @@ use crate::codes;
 use crate::data::{Data, DataValue, Prototype};
 use crate::grant::Grant;
 
-/// The most memory the data stage's VM holds, as a mod's does.
-const MEMORY: usize = 64 << 20;
+/// The most memory the data stage's shared VM holds.
+pub(super) const MEMORY: usize = 64 << 20;
 
 /// The deepest a prototype's tables nest. Deeper is `data.bad`, as a table holding itself is.
 const DEPTH: usize = 16;
@@ -96,8 +96,8 @@ pub(super) enum Short {
 /// - Each chunk sees the global `data`: `data.raw[kind][name]` is a prototype, and
 ///   `data.extend(list)` adds each prototype of `list` by its `type` and `name`. A later mod reads
 ///   and changes what earlier ones left.
-/// - Chunks are held like a mod's: the sandbox, 64 MiB, and a budget of a million interrupts,
-///   which a mod's chunks share. They change no world: `gg`'s calls that would fail with
+/// - The sandboxed VM holds 64 MiB. Each mod's chunks share a budget of a million interrupts.
+///   They change no world: `gg`'s calls that would fail with
 ///   `script.loading`, and those that need a capability fail with `mod.ungranted`.
 /// - `reruns`, in a rerun of the load, is what its reruns have left of their interrupts. Each
 ///   mod's budget is that at most, and its spending comes off it.
