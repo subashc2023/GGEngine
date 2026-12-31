@@ -10,7 +10,8 @@
 //! Use [`Endpoint`] for a game's configured relay. `tls://host:port` requires TLS 1.3 and
 //! a certificate for that host. The relay takes a PEM chain and private key
 //! (`--tls-cert`, `--tls-key`). It takes no plain registrations in this mode. Bare `host:port`
-//! and [`serve`] keep the original plain protocol.
+//! and [`serve`] keep the original plain protocol. The relay reloads both TLS files together.
+//! New connections use the new certificate. Registrations and established pairs stay connected.
 //!
 //! TLS negotiates ALPN `gg-relay/2` except for [`Endpoint::host_with_identity`], which requires
 //! `gg-relay/2-host`. Only a relay with `--host-ca` accepts that protocol. It requires both that
@@ -801,6 +802,8 @@ Options:
   --tls-cert <FILE>    Require TLS 1.3 for all control lines. FILE is the PEM certificate chain,
                        leaf first. Clients use tls://HOST:PORT and verify HOST and the chain.
   --tls-key <FILE>     Unencrypted PEM private key for --tls-cert. Supply both or neither.
+                       The relay checks both files every second. Use one PEM path for both
+                       to rotate the pair in one rename. A bad update keeps the active pair.
                        Without them the relay accepts only plain text registration.
   --host-ca <FILE>     Require a client certificate from this dedicated PEM CA bundle to
                        register or reclaim rooms. Requires TLS. Joiners need no certificate.
@@ -834,8 +837,9 @@ Each end of a pair may send, a second and in a burst:
   datagrams      {datagram_rate:>4}      {datagram_burst:>5}      dropped past them
   their bytes    {bytes_rate:>4} KiB  {bytes_burst:>5} KiB  dropped past them
 
-With TLS, the relay warns 30 days before certificate expiry and 24 hours before a CRL
-needs renewal. Watch relay.certificate, relay.crl, relay.crl_rollback and relay.crl_state.
+Watch relay.tls for certificate rotation, relay.certificate for the 30-day expiry warning
+and relay.crl for the 24-hour renewal warning. Watch relay.crl_rollback and relay.crl_state
+for revocation history.
 
 Environment:
   RUST_LOG             The log filter, such as `debug`

@@ -98,14 +98,154 @@ impl Files {
             None,
         )
         .unwrap();
-        let mut roots = RootCertStore::empty();
-        roots.add(tls.cert.der().clone()).unwrap();
-        let client = Client {
-            name: name("relay.test:7800").unwrap(),
-            config: client_config(roots).unwrap(),
-        };
-        (start(config), client)
+        (start(config), trusting(&[&tls.cert]))
     }
+}
+
+fn trusting(certs: &[&rcgen::Certificate]) -> Client {
+    let mut roots = RootCertStore::empty();
+    for cert in certs {
+        roots.add(cert.der().clone()).unwrap();
+    }
+    Client {
+        name: name("relay.test:7800").unwrap(),
+        config: client_config(roots).unwrap(),
+    }
+}
+
+fn wait_for_rotation<'a>(address: &'a str, cert: &rcgen::Certificate) -> Endpoint<'a> {
+    // Trust only the replacement. A reply proves a fresh handshake used its key.
+    let next = Endpoint {
+        address,
+        tls: Some(trusting(&[cert])),
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while let Err(error) = next.join(Room([99; 16])) {
+        assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
+        assert!(
+            Instant::now() < deadline,
+            "still waiting for TLS rotation: {error}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    next
+}
+
+#[test]
+fn only_a_current_server_chain_for_a_dns_name_or_ip_can_rotate_in() {
+    let files = Files::new();
+    let issuer = ca();
+    let key = KeyPair::generate().unwrap();
+    let params = || CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
+    let sign = |p: CertificateParams| p.signed_by(&key, &issuer).unwrap().pem();
+    let leaf = sign(params());
+    let active = server(
+        &files.put("cert", &leaf),
+        &files.put("key", &key.serialize_pem()),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(active.rotation().unwrap().is_none());
+    let mut expired = params();
+    expired.not_after = date_time_ymd(2021, 1, 1);
+    let mut future = params();
+    future.not_before = date_time_ymd(4000, 1, 1);
+    let mut client = params();
+    client.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    for rejected in [
+        sign(CertificateParams::default()),
+        sign(expired),
+        sign(future),
+        sign(client),
+        format!("{leaf}{}", ca().pem()),
+        format!("{leaf}{}", issuer.pem().repeat(256)),
+        format!("{leaf}-----BEGIN CERTIFICATE-----\n"),
+    ] {
+        files.put("cert", &rejected);
+        assert!(active.rotation().is_err());
+    }
+    files.put("cert", &format!("{leaf}{}", issuer.pem()));
+    files.put("key", "-----BEGIN private canary");
+    let error = active.rotation().err().unwrap();
+    assert!(!error.to_string().contains("canary"));
+    files.put("key", &key.serialize_pem());
+    let renewed = active.rotation().unwrap().unwrap();
+    assert!(renewed.rotation().unwrap().is_none());
+}
+
+#[test]
+fn tls_rotation_keeps_hosts_and_pairs_alive_but_retires_old_session_tickets() {
+    let files = Files::new();
+    let old = rcgen::generate_simple_self_signed(vec!["relay.test".to_owned()]).unwrap();
+    let new = rcgen::generate_simple_self_signed(vec!["relay.test".to_owned()]).unwrap();
+    let path = files.put("tls", &(old.cert.pem() + &old.signing_key.serialize_pem()));
+    let relay = start(server(&path, &path, None, None, None).unwrap());
+    let at = relay.address().to_string();
+    let previous = Endpoint {
+        address: &at,
+        tls: Some(trusting(&[&old.cert])),
+    };
+    let endpoint = Endpoint {
+        address: &at,
+        tls: Some(trusting(&[&old.cert, &new.cert])),
+    };
+    // Leave the old client's cached tickets untouched until the new identity is live.
+    assert!(matches!(previous.join(ROOM), Ok(Joined::Unhosted)));
+    let mut host = endpoint.host(ROOM, None).unwrap();
+    let (mut taken, mut joined) = connected(&endpoint, ROOM, &mut host);
+    files.put("tls", &(new.cert.pem() + &new.signing_key.serialize_pem()));
+    let next = wait_for_rotation(&at, &new.cert);
+    let error = previous
+        .join(Room([99; 16]))
+        .err()
+        .expect("old certificate retired");
+    assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
+    taken.write_all(b"play").unwrap();
+    let mut data = [0; 4];
+    joined.read_exact(&mut data).unwrap();
+    assert_eq!(&data, b"play");
+    pair(&next, host);
+    relay.stop();
+}
+
+#[test]
+fn a_split_tls_update_and_host_revocation_do_not_block_each_other() {
+    let files = Files::new();
+    let issuer = ca();
+    let revoked = issue(&issuer, 1);
+    let sibling = issue(&issuer, 2);
+    let initial = crl(&issuer, 1, &[]);
+    let (relay, client) = files.listen(&issuer, Some(initial.clone()));
+    let at = relay.address().to_string();
+    let previous = Endpoint {
+        address: &at,
+        tls: Some(client),
+    };
+    let mut host = previous.host_with_identity(ROOM, None, &revoked).unwrap();
+    let lease = host.lease();
+    let new = rcgen::generate_simple_self_signed(vec!["relay.test".to_owned()]).unwrap();
+    // The relay must still revoke the host and serve its old certificate until the key arrives.
+    files.put("cert", &new.cert.pem());
+    files.put("crl", &crl(&issuer, 2, &[1]));
+    wait_for_removal(&mut host);
+    assert!(matches!(previous.join(ROOM), Ok(Joined::Unhosted)));
+
+    // Rejecting a rollback must leave TLS rotation and the last good revocations in force.
+    files.put("crl", &initial);
+    files.put("key", &new.signing_key.serialize_pem());
+    let next = wait_for_rotation(&at, &new.cert);
+    assert!(next.host(ROOM, Some(&lease)).is_err());
+    assert!(
+        next.host_with_identity(ROOM, Some(&lease), &revoked)
+            .is_err()
+    );
+    let replacement = next
+        .host_with_identity(ROOM, Some(&lease), &sibling)
+        .unwrap();
+    pair(&next, replacement);
+    relay.stop();
 }
 
 #[test]

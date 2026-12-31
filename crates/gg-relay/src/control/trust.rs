@@ -1,4 +1,4 @@
-//! The relay's TLS identity stays fixed while its host authorities and revocations change.
+//! Reload the relay's identity and host trust independently for new TLS connections.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -10,7 +10,7 @@ use rustls::pki_types::{
     CertificateDer, CertificateRevocationListDer, SubjectPublicKeyInfoDer, UnixTime, pem::PemObject,
 };
 use rustls::server::{WebPkiClientVerifier, danger::ClientCertVerifier};
-use rustls::sign::{CertifiedKey, SingleCertAndKey};
+use rustls::sign::SingleCertAndKey;
 use rustls::{RootCertStore, ServerConfig};
 use webpki::{BorrowedCertRevocationList, CertRevocationList, RawPublicKeyEntity};
 use x509_parser::{
@@ -19,22 +19,25 @@ use x509_parser::{
     prelude::{CertificateRevocationList, X509Certificate},
 };
 
-use super::{ALPN, HOST_ALPN, credentials, invalid};
+use super::{ALPN, HOST_ALPN, invalid};
+pub(super) use identity::Identity;
 pub(crate) use monitor::Monitor;
 use monitor::{Certificate, Fault};
 use store::Store;
 
+mod identity;
 mod monitor;
 mod store;
 
 pub(crate) type HostChain = Arc<[CertificateDer<'static>]>;
 
+#[derive(Clone)]
 pub(crate) struct Server {
     pub(crate) config: Arc<ServerConfig>,
-    identity: Arc<CertifiedKey>,
+    identity: Arc<Identity>,
     certificates: Vec<Certificate>,
     verifier: Option<Arc<dyn ClientCertVerifier>>,
-    trust: Option<Trust>,
+    trust: Option<Arc<Trust>>,
 }
 
 struct Trust {
@@ -199,7 +202,7 @@ impl Files {
 
     fn build(
         self,
-        identity: Arc<CertifiedKey>,
+        identity: Arc<Identity>,
         previous: &History,
         store: Option<Arc<Store>>,
     ) -> io::Result<Server> {
@@ -267,12 +270,12 @@ impl Files {
                 error,
             })?;
         }
-        server.trust = Some(Trust {
+        server.trust = Some(Arc::new(Trust {
             files: self,
             history,
             updates,
             store,
-        });
+        }));
         Ok(server)
     }
 }
@@ -306,7 +309,7 @@ pub(crate) fn server(
     if host_crl_state.is_some() && host_crl.is_none() {
         return Err(invalid("--host-crl-state requires --host-crl"));
     }
-    let identity = Arc::new(credentials(cert, key)?);
+    let identity = Arc::new(Identity::load(cert, key)?);
     match host_ca {
         Some(ca) => {
             let files = Files::read(ca, host_crl)?;
@@ -329,17 +332,13 @@ pub(crate) fn server(
 
 impl Server {
     pub(super) fn new(
-        identity: Arc<CertifiedKey>,
+        identity: Arc<Identity>,
         host_ca: Option<Vec<CertificateDer<'static>>>,
         crls: Vec<CertificateRevocationListDer<'static>>,
     ) -> io::Result<Self> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut certificates: Vec<_> = identity
-            .cert
-            .iter()
-            .map(|der| Certificate::read("relay", der))
-            .collect();
+        let mut certificates = Vec::new();
         let verifier = if let Some(certs) = host_ca {
+            let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
             let mut roots = RootCertStore::empty();
             for cert in certs {
                 certificates.push(Certificate::read("host_ca", &cert));
@@ -348,7 +347,7 @@ impl Server {
             // Joiners and ticket pickups share this listener. Only registrations require a chain.
             // With CRLs, every non-anchor certificate needs a known status and a current list.
             Some(
-                WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+                WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
                     .with_crls(crls)
                     .enforce_revocation_expiration()
                     .allow_unauthenticated()
@@ -358,28 +357,49 @@ impl Server {
         } else {
             None
         };
+        Ok(Self {
+            config: Self::configure(&identity, verifier.as_ref())?,
+            identity,
+            certificates,
+            verifier,
+            trust: None,
+        })
+    }
+
+    fn configure(
+        identity: &Identity,
+        verifier: Option<&Arc<dyn ClientCertVerifier>>,
+    ) -> io::Result<Arc<ServerConfig>> {
+        // A fresh configuration owns a new session cache. A ticket for the old identity
+        // must never let a new connection skip authenticating its replacement.
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let mut config = ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(invalid)?
             .with_client_cert_verifier(
                 verifier
-                    .clone()
+                    .cloned()
                     .unwrap_or_else(WebPkiClientVerifier::no_client_auth),
             )
-            .with_cert_resolver(Arc::new(SingleCertAndKey::from(Arc::clone(&identity))));
+            .with_cert_resolver(Arc::new(SingleCertAndKey::from(Arc::clone(&identity.key))));
         config.alpn_protocols = vec![ALPN.to_vec()];
         if verifier.is_some() {
             config.alpn_protocols.push(HOST_ALPN.to_vec());
             // Check certificate validity anew on every registration, including a lease reclaim.
             config.send_tls13_tickets = 0;
         }
-        Ok(Self {
-            config: Arc::new(config),
-            identity,
-            certificates,
-            verifier,
-            trust: None,
-        })
+        Ok(Arc::new(config))
+    }
+
+    pub(crate) fn rotation(&self) -> io::Result<Option<Self>> {
+        let Some(identity) = self.identity.replacement()? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            config: Self::configure(&identity, self.verifier.as_ref())?,
+            identity: Arc::new(identity),
+            ..self.clone()
+        }))
     }
 
     pub(crate) fn requires_certificate(&self) -> bool {

@@ -64,6 +64,7 @@ pub(crate) struct Monitor {
     alerts: Alerts,
     reminded: Option<Instant>,
     rejected: Option<(String, Instant)>,
+    tls_error: Option<(String, Instant)>,
     state: Option<(bool, Instant)>,
 }
 
@@ -90,7 +91,13 @@ impl Monitor {
         certificates(
             &mut self.alerts,
             &previous,
-            server.certificates.iter().copied().chain(leaves),
+            server
+                .identity
+                .certificates
+                .iter()
+                .chain(&server.certificates)
+                .copied()
+                .chain(leaves),
             now,
         );
         let Some(trust) = &server.trust else { return };
@@ -150,16 +157,41 @@ impl Monitor {
         }
     }
 
+    pub(crate) fn rotation(&mut self, server: &Server, result: io::Result<bool>) {
+        let fingerprint = Hex(&server.identity.certificates[0].fingerprint);
+        match result {
+            Err(error) => {
+                if report(&mut self.tls_error, &error) {
+                    warn!(
+                        code = codes::RELAY_TLS.as_str(),
+                        status = "rejected", %fingerprint, %error,
+                        "Kept the active relay certificate and key"
+                    );
+                }
+            }
+            Ok(rotated) => {
+                let recovered = self.tls_error.take().is_some();
+                if rotated {
+                    info!(
+                        code = codes::RELAY_TLS.as_str(),
+                        status = "rotated", %fingerprint,
+                        "New TLS handshakes use the replacement relay certificate"
+                    );
+                } else if recovered {
+                    info!(
+                        code = codes::RELAY_TLS.as_str(),
+                        status = "restored", %fingerprint,
+                        "TLS files match the active relay certificate and key again"
+                    );
+                }
+            }
+        }
+    }
+
     pub(crate) fn rejected(&mut self, error: &io::Error) {
-        let message = error.to_string();
-        if self
-            .rejected
-            .as_ref()
-            .is_some_and(|(last, at)| *last == message && at.elapsed() < REMINDER)
-        {
+        if !report(&mut self.rejected, error) {
             return;
         }
-        self.rejected = Some((message, Instant::now()));
         if let Some(fault) = fault(error) {
             if matches!(fault, Fault::State { .. }) {
                 self.state = Some((false, Instant::now()));
@@ -176,6 +208,18 @@ impl Monitor {
     pub(crate) fn accepted(&mut self) -> bool {
         self.rejected.take().is_some()
     }
+}
+
+fn report(previous: &mut Option<(String, Instant)>, error: &io::Error) -> bool {
+    let message = error.to_string();
+    if previous
+        .as_ref()
+        .is_some_and(|(last, at)| *last == message && at.elapsed() < REMINDER)
+    {
+        return false;
+    }
+    *previous = Some((message, Instant::now()));
+    true
 }
 
 fn certificates(

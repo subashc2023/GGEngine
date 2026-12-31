@@ -1,6 +1,8 @@
 gg_diag::codes! {
     /// The relay listens at its address, with its limits; or, as an error, it can't, and ends.
     RELAY_START = "relay.start";
+    /// The relay rotated its TLS identity or kept the last working certificate and key.
+    RELAY_TLS = "relay.tls";
     /// The relay reloaded host trust, kept the previous files or withdrew registrations.
     RELAY_TRUST = "relay.trust";
     /// A relay or host certificate needs attention.

@@ -29,15 +29,17 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, format!("relay TLS: {error}"))
 }
 
-fn credentials(cert: &Path, key: &Path) -> io::Result<CertifiedKey> {
-    let chain = CertificateDer::pem_file_iter(cert)
-        .map_err(invalid)?
+fn credentials(cert: impl Read, key: impl Read) -> io::Result<CertifiedKey> {
+    // PEM errors can include lines from the input. Either file may also contain the key.
+    let chain = CertificateDer::pem_reader_iter(cert)
         .collect::<Result<Vec<_>, _>>()
-        .map_err(invalid)?;
+        .map_err(|_| invalid("invalid PEM certificate chain"))?;
     if chain.is_empty() {
         return Err(invalid("expected at least one PEM certificate"));
     }
-    certified(chain, PrivateKeyDer::from_pem_file(key).map_err(invalid)?)
+    let key = PrivateKeyDer::from_pem_reader(key)
+        .map_err(|_| invalid("expected an unencrypted PEM private key"))?;
+    certified(chain, key)
 }
 
 fn certified(
@@ -61,7 +63,11 @@ impl std::fmt::Debug for HostIdentity {
 impl HostIdentity {
     /// Reads a leaf-first PEM client chain and its unencrypted PEM private key.
     pub fn from_pem(cert: &Path, key: &Path) -> io::Result<Self> {
-        Ok(Self(Arc::new(credentials(cert, key)?.into())))
+        let identity = credentials(
+            std::fs::File::open(cert).map_err(invalid)?,
+            std::fs::File::open(key).map_err(invalid)?,
+        )?;
+        Ok(Self(Arc::new(identity.into())))
     }
 }
 
@@ -381,7 +387,7 @@ mod tests {
             name: name("relay.test:7800").unwrap(),
             config: client_config(roots).unwrap(),
         };
-        let identity = Arc::new(certified(vec![cert], key).unwrap());
+        let identity = Arc::new(trust::Identity::new(certified(vec![cert], key).unwrap()));
         (Server::new(identity, host_ca, Vec::new()).unwrap(), client)
     }
 

@@ -17,9 +17,37 @@
 # install again and `systemctl restart gg-relay`, which ends them too.
 #
 # For an internet relay, require TLS. The ExecStart below keeps registration in plain text for
-# older clients. Before starting the service, put the PEM chain (leaf first) and unencrypted key
-# in root-only files. Use this drop-in with systemctl edit gg-relay so the dynamic user can read
-# its own copies. Restart the relay after renewing the certificate.
+# older clients. Before starting the service, choose one of these TLS drop-ins with
+# systemctl edit gg-relay. To renew without a restart, let the service read a private
+# bundle directly. As root, create a system group used only by the relay and its directory.
+#
+#     groupadd --system gg-relay-tls
+#     install -d -o root -g gg-relay-tls -m 0750 /etc/gg-relay-tls
+#
+# Put the PEM chain (leaf first) and unencrypted key in one file. Publish it as root
+# before starting the service and on each renewal. Create the temporary file privately
+# in the same directory as the live file so the rename replaces both inputs at once.
+#
+#     set -e
+#     file=$(mktemp /etc/gg-relay-tls/new.XXXXXXXX)
+#     trap 'rm -f "$file"' EXIT
+#     cat fullchain.pem privkey.pem > "$file"
+#     chown root:gg-relay-tls "$file"
+#     chmod 0640 "$file"
+#     mv -f "$file" /etc/gg-relay-tls/server.pem
+#
+#     [Service]
+#     SupplementaryGroups=gg-relay-tls
+#     ExecStart=
+#     ExecStart=/usr/local/bin/gg-relay --listen [::]:7800 --journal --tls-cert /etc/gg-relay-tls/server.pem --tls-key /etc/gg-relay-tls/server.pem
+#
+# Separate paths also work. Use regular files of at most 1 MiB each. Replace each by rename.
+# The relay checks both files every second and retries incomplete or future-dated updates.
+# It checks the key, certificate dates, server usage and supplied chain. Verify the intended
+# hostname and trust roots from a client. Keep the last working bundle until that check passes.
+#
+# For startup-only copies, keep the originals in root-only files and use this drop-in instead.
+# LoadCredential requires a restart after renewal. Restarting ends all sessions.
 #
 #     [Service]
 #     LoadCredential=chain:/etc/gg-relay/fullchain.pem
@@ -75,8 +103,12 @@
 # relay.certificate warns within 30 days of expiry. Match fingerprint to the certificate's
 # SHA-256 in lowercase hex. role names the relay chain (relay), a host root (host_ca),
 # a pinned intermediate (host_signer) or a registered host's leaf (host). Check the clock
-# for not_yet_valid and inspect the certificate for unknown. Restart after renewing the
-# relay chain. Replace host trust files live.
+# for not_yet_valid and inspect the certificate for unknown.
+#
+# relay.tls reports the active leaf fingerprint. rotated means new connections use the
+# new bundle. Existing registrations and pairs continue. rejected keeps the old bundle.
+# Check file permissions, the full chain, dates and key. restored means the files match
+# the active bundle again. Host trust and revocations reload independently.
 #
 # relay.crl warns within 24 hours of nextUpdate. Publish a newer signed list before expiry.
 # An expired list prevents hosting through its issuer. The relay rechecks registered hosts

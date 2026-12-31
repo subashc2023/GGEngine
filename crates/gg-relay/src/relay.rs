@@ -1917,38 +1917,58 @@ fn withdraw(shared: &Shared, server: &Server) -> (usize, Vec<HostChain>) {
     (withdrawn.len(), chains)
 }
 
-/// Only this thread publishes trust changes. Keep serving the last parsed files on read or
-/// parse errors. Their certificates and CRLs can still expire.
+/// Only this thread publishes updates. Read and validate both sets under a shared lock.
+/// A rejected identity must never delay a revocation, or a rejected CRL prevent renewal.
 fn refresh(shared: &Shared, tls: &RwLock<Server>, monitor: &mut Monitor, check_expiry: bool) {
     let current = tls.read().unwrap_or_else(PoisonError::into_inner);
-    let recovered = match current.replacement() {
-        Ok(Some(server)) => {
-            drop(current);
-            let mut current = tls.write().unwrap_or_else(PoisonError::into_inner);
-            let (closed, chains) = withdraw(shared, &server);
-            *current = server;
-            let current = std::sync::RwLockWriteGuard::downgrade(current);
-            info!(
-                code = codes::RELAY_TRUST.as_str(),
-                closed, "Reloaded host trust"
-            );
-            monitor.accepted();
-            monitor.check(&current, &chains);
-            return;
-        }
-        Ok(None) => monitor.accepted(),
+    let (mut next, recovered) = match current.replacement() {
+        Ok(server) => (server, monitor.accepted()),
         Err(error) => {
             monitor.rejected(&error);
-            false
+            (None, false)
         }
     };
+    let trust_changed = next.is_some();
+    let rotation = match next.as_ref().unwrap_or(&current).rotation() {
+        Ok(Some(server)) => {
+            next = Some(server);
+            Ok(true)
+        }
+        Ok(None) => Ok(false),
+        Err(error) => Err(error),
+    };
+    let rotated = matches!(rotation, Ok(true));
+
+    // A connection keeps the configuration it took at accept. Change both inputs together
+    // and withdraw affected registrations before releasing the lock to new hosts.
+    let mut withdrawn = None;
+    let current = if let Some(server) = next {
+        drop(current);
+        let mut current = tls.write().unwrap_or_else(PoisonError::into_inner);
+        if trust_changed {
+            withdrawn = Some(withdraw(shared, &server));
+        }
+        *current = server;
+        std::sync::RwLockWriteGuard::downgrade(current)
+    } else {
+        current
+    };
+    monitor.rotation(&current, rotation);
+    if let Some((closed, chains)) = withdrawn {
+        info!(
+            code = codes::RELAY_TRUST.as_str(),
+            closed, "Reloaded host trust"
+        );
+        monitor.check(&current, &chains);
+        return;
+    }
     if recovered {
         info!(
             code = codes::RELAY_TRUST.as_str(),
             "Host trust files match active trust again"
         );
     }
-    if check_expiry || recovered {
+    if check_expiry || recovered || rotated {
         let (closed, chains) = if current.requires_certificate() {
             withdraw(shared, &current)
         } else {

@@ -1872,9 +1872,13 @@ A game can also host and join sessions from its own UI, so its players need no f
     fails the handshake. A run with the code but not the key that takes the room fails every
     joiner's and client's handshake. Only the runs check the key that owns the session.
   - Use `tls://relay.example.com:7800` in the manifest or `--relay` for an internet relay.
-    The relay takes `--tls-cert` and `--tls-key` together, reads them at startup and requires TLS 1.3
+    The relay takes `--tls-cert` and `--tls-key` together and requires TLS 1.3
     on every TCP connection. The game verifies the configured name or IP. A TLS failure ends
     that attempt. Bare `host:port` keeps registration in plain text for older relays.
+  - The relay polls both identity files every second, independently of host trust. A single
+    PEM path for both gives one atomic replacement. A bad update leaves the active key and
+    chain in service. A good one starts a fresh TLS session cache for new connections.
+    Existing connections keep their configuration, registrations and pairs.
   - The game loads trusted roots once. [rustls-native-certs](https://docs.rs/rustls-native-certs/latest/rustls_native_certs/fn.load_native_certs.html)
     reads the system's roots unless `SSL_CERT_FILE` or `SSL_CERT_DIR` names a replacement.
   - TLS protects the room, lease and tickets on the way to the relay. The host's registration
