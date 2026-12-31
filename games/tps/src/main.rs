@@ -3,10 +3,14 @@
 //! - WASD walks the player, and Space jumps.
 //! - Ctrl or a pad's east button rolls: a burst, with a cooldown.
 //! - The mouse turns the camera while the cursor is grabbed (`Look`). The camera follows the
-//!   player over its shoulder (`CameraFollow`), pulled in by walls.
-//! - Holding the right button aims. Aiming zooms in over the shoulder and slows the walk.
-//! - The left button fires at what the crosshair is on, which it turns red over a target. A target
-//!   tumbles over and goes.
+//!   player over its shoulder (`CameraFollow`), pulled in by walls. H or a pad's right stick,
+//!   pressed in, goes from the right shoulder to over the head, then the left shoulder (`View`).
+//! - The right button aims. Letting go after a shot stops it. Letting go without one leaves it
+//!   aiming until the next press, since a touchpad can't shoot with that button down. Aiming zooms
+//!   in over the shoulder and slows the walk.
+//! - The left button fires, and the crosshair decides what it hits (`aimed`). Cover between the gun
+//!   and there doesn't stop the shot. Only a wall the barrel is in does, and the crosshair then shows
+//!   a small cross. It's red over a target, which a shot sends tumbling.
 //! - Every shot answers, whatever it meets. The player turns to face it. The gun kicks, flashes and
 //!   sounds, and a round flies from its muzzle to where the shot lands (`Round`). A target throws
 //!   sparks, and the crosshair marks the hit. Anything else throws dust and keeps a mark for a
@@ -34,7 +38,7 @@ use std::time::Duration;
 use gg_engine::math::{Mat3, libm};
 use gg_engine::prelude::*;
 use gg_engine::{
-    Canvas, CursorGrab, DespawnWhenDone, EmitterShape, Grab, Hit3D, Light, Look, Parent,
+    Canvas, CastShape, CursorGrab, DespawnWhenDone, EmitterShape, Grab, Hit3D, Light, Look, Parent,
     ParticleBlend, ParticleEmitter, turn_looks,
 };
 
@@ -68,13 +72,24 @@ const REACH: f32 = 1.1;
 /// How far a shot goes, in units.
 const RANGE: f32 = 200.0;
 
+/// How near the crosshair's line a shot still hits a target, in units.
+const GRACE: f32 = 0.15;
+
+/// How near the player a target takes a shot that the crosshair is beside, in units.
+const POINT_BLANK: f32 = 3.0;
+
+/// How far the camera rises along its own up where it isn't beside the player, in units, so that it
+/// looks over the head: in the centered view, and with a wall beside the player.
+const OVER: f32 = 0.5;
+
 /// How long the player goes on facing the way it shot, in seconds.
 const FACES: f32 = 0.6;
 
 /// The gun in the player's hand, its child. It shows what the last shot did.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Gun {
-    /// Where it's held, from the player, who faces -Z. Each tick places it from this, so a
+    /// Where the right hand holds it, from the player, who faces -Z. The left holds it across from
+    /// there, while the camera is over the left shoulder. Each tick places it from this, so a
     /// `Transform` edit of its place doesn't last. Edit this instead.
     rest: Vec3,
     /// How far the last shot still kicks it back and spreads the crosshair, from 1 to 0.
@@ -83,6 +98,15 @@ struct Gun {
     /// How many seconds the crosshair still marks the last hit.
     #[reflect(min = 0.0)]
     marker: f32,
+}
+
+impl Gun {
+    /// Where it's held while a rig's camera is on `side`: in the right hand until it's past the head
+    /// on its way to the left shoulder.
+    fn at(&self, side: f32) -> Vec3 {
+        let hand = (1.0 + 2.0 * side).clamp(-1.0, 1.0);
+        self.rest * Vec3::new(hand, 1.0, 1.0)
+    }
 }
 
 /// The end of a gun's barrel, a child of the gun: a glow and a light, which each shot flashes.
@@ -185,29 +209,68 @@ struct Player {
 /// [`Look`], which the mouse turns.
 ///
 /// Each tick sets the follow's offset and aim from the look and these, and the camera's rotation
-/// from the look. The follow then places the camera, pulled in by walls.
+/// from the look. The follow then places the camera, which walls pull straight in, beside the
+/// player. So the player never covers what the crosshair is on.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Rig {
     /// How far above the target's origin it orbits.
     pivot_height: f32,
-    /// How far behind that point it sits, and how far right of it.
-    #[reflect(min = 0.0, default = 7.5)]
+    /// How far behind that point it sits, and how far to its side.
+    #[reflect(min = 0.0, default = 4.0)]
     distance: f32,
-    #[reflect(default = 1.9)]
+    #[reflect(min = 0.0, default = 0.8)]
     shoulder: f32,
     /// The same, aiming.
     #[reflect(min = 0.0, default = 1.8)]
     aim_distance: f32,
-    #[reflect(default = 0.55)]
+    #[reflect(min = 0.0, default = 0.55)]
     aim_shoulder: f32,
+    /// Where it looks from.
+    view: View,
+    /// How far it has got there, from 1 over the right shoulder to -1 over the left.
+    #[reflect(min = -1.0, max = 1.0, default = 1.0)]
+    side: f32,
     /// How far from `distance` to `aim_distance` it is now, from 0 to 1.
     #[reflect(min = 0.0, max = 1.0)]
     aim: f32,
-    /// How fast `aim` follows the button, as a share of what's left of it a second.
+    /// How fast `aim` and `side` follow the buttons, as a share of what's left of them a second.
     #[reflect(min = 0.0, default = 7.0)]
     aim_rate: f32,
-    /// Whether the aim button is held.
+    /// Whether it aims: the aim button is held, or was let go without a shot.
     aiming: bool,
+    /// Whether a shot was fired since the aim button last went down. Then letting go stops the aim.
+    fired: bool,
+}
+
+/// Where a rig's camera looks from, in the order the button goes through them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+enum View {
+    /// Over the right shoulder.
+    #[default]
+    Right,
+    /// Over the head.
+    Center,
+    /// Over the left shoulder, with the gun in the left hand.
+    Left,
+}
+
+impl View {
+    fn next(self) -> Self {
+        match self {
+            Self::Right => Self::Center,
+            Self::Center => Self::Left,
+            Self::Left => Self::Right,
+        }
+    }
+
+    /// Its [`Rig::side`].
+    fn side(self) -> f32 {
+        match self {
+            Self::Right => 1.0,
+            Self::Center => 0.0,
+            Self::Left => -1.0,
+        }
+    }
 }
 
 /// What a shot knocks over: it tumbles for [`TOPPLE`] seconds, then goes.
@@ -260,8 +323,9 @@ struct Score {
 enum Command {
     /// Turns every rig's [`Look`] by the mouse's raw motion, right and down.
     Look { by: Vec2 },
-    /// Holds or lets go of the aim.
-    Aim { on: bool },
+    /// Presses or lets go of the aim. The `mouse`'s button, let go without a shot, leaves it aiming
+    /// until the next press.
+    Aim { on: bool, mouse: bool },
     /// Fires a ray from every rig's center.
     Fire,
 }
@@ -273,6 +337,7 @@ enum Act {
     Jump,
     Dodge,
     Aim,
+    View,
     Fire,
 }
 
@@ -323,6 +388,11 @@ impl Game {
             (
                 Act::Aim,
                 Binding::Button(Source::PadButton(PadButton::LeftTrigger)),
+            ),
+            (Act::View, Binding::Button(Source::Key(Key::KeyH))),
+            (
+                Act::View,
+                Binding::Button(Source::PadButton(PadButton::RightThumb)),
             ),
             (
                 Act::Fire,
@@ -379,10 +449,22 @@ impl Ticker for Play {
     }
 }
 
-/// Draws the crosshair in the middle of `canvas`: a dot and four bars, red `on_target`. A shot
-/// spreads the bars, and how far the rig has zoomed in, `aim`, closes them. Four more cross them
-/// for a moment after a hit.
-fn draw_crosshair(canvas: &mut Canvas<'_>, gun: Option<Gun>, aim: f32, on_target: bool) {
+/// What a shot would do now, as the crosshair shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sight {
+    /// It lands where the crosshair is, on no target.
+    Clear,
+    /// It hits a target that stands.
+    Target,
+    /// The barrel is in a wall, which takes the shot.
+    Blocked,
+}
+
+/// Draws the crosshair in the middle of `canvas`: a dot and four bars, red over a target. A blocked
+/// shot fades the bars and crosses out the dot, small enough to see past. A shot spreads the bars,
+/// and how far the rig has zoomed in, `aim`, closes them. Four more cross them for a moment after a
+/// hit.
+fn draw_crosshair(canvas: &mut Canvas<'_>, gun: Option<Gun>, aim: f32, sight: Sight) {
     // A bar of `size` from `from` out, each way, turned by `turn`, over a dark edge that shows it
     // on anything.
     let mut bars = |turn: f32, from: f32, size: Vec2, color: Vec4| {
@@ -401,9 +483,10 @@ fn draw_crosshair(canvas: &mut Canvas<'_>, gun: Option<Gun>, aim: f32, on_target
             }
         }
     };
-    let color = match on_target {
-        true => Vec4::new(1.0, 0.16, 0.1, 0.95),
-        false => Vec4::new(1.0, 1.0, 1.0, 0.85),
+    let color = match sight {
+        Sight::Target => Vec4::new(1.0, 0.16, 0.1, 0.95),
+        Sight::Clear => Vec4::new(1.0, 1.0, 1.0, 0.85),
+        Sight::Blocked => Vec4::new(1.0, 1.0, 1.0, 0.3),
     };
     let spread = gun.map_or(0.0, |gun| 14.0 * gun.kick);
     let apart = 11.0 - 5.0 * aim + spread;
@@ -411,6 +494,15 @@ fn draw_crosshair(canvas: &mut Canvas<'_>, gun: Option<Gun>, aim: f32, on_target
     if let Some(gun) = gun.filter(|gun| gun.marker > 0.0) {
         let color = Vec4::new(1.0, 1.0, 1.0, gun.marker / MARKER);
         bars(FRAC_PI_4, 16.0, Vec2::new(16.0, 4.0), color);
+    }
+    if sight == Sight::Blocked {
+        bars(
+            FRAC_PI_4,
+            0.0,
+            Vec2::new(7.0, 3.0),
+            Vec4::new(1.0, 0.75, 0.2, 0.95),
+        );
+        return;
     }
     let dot = Sprite {
         color,
@@ -471,22 +563,27 @@ impl Layer for Game {
                      nothing meanwhile. It needs the ground, and `Player.roll_cooldown` seconds \
                      since the last roll began";
         let aim = "While held, the camera eases in over the shoulder, the player faces where the \
-                   camera looks and walks at `Player.aim_speed`. Letting go stops it. The mouse's \
-                   button aims only while the cursor is grabbed";
+                   camera looks and walks at `Player.aim_speed`. Letting go stops it, unless it's \
+                   the mouse's button and nothing was fired while it was down: then it aims until \
+                   the next press. The mouse's button aims only while the cursor is grabbed";
         let fire = format!(
             "A click in the view grabs the cursor, unless it is over the UI, and fires nothing. \
-             Once it's grabbed, each click fires from the player at what the crosshair is on, as a \
-             pad's trigger does at any time, up to {RANGE} units: cover beside the player stops \
-             it. The player turns to face it. A `Target` it hits tumbles {TOPPLE} seconds, then \
-             goes. A hit adds to `Score.hits` and `Score.points`, once for each target. Anything \
-             else throws dust and keeps a `Mark` for {MARK} seconds. Each shot kicks the `Gun` \
-             and sends a `Round`"
+             Once it's grabbed, each click hits what the crosshair is on, as a pad's trigger does \
+             at any time, up to {RANGE} units, whatever stands beside the player. It also hits a \
+             `Target` within {GRACE} units of the crosshair's line, or within {POINT_BLANK} units \
+             in front of the player. Only a wall the barrel is in stops it. The player turns to \
+             face it. A `Target` it hits tumbles {TOPPLE} seconds, then goes. A hit adds to \
+             `Score.hits` and `Score.points`, once for each target. Anything else throws dust and \
+             keeps a `Mark` for {MARK} seconds. Each shot kicks the `Gun` and sends a `Round`"
         );
+        let view = "Moves the camera from the right shoulder to over the head, then to the left \
+                    shoulder, with the gun in the left hand, and back, by `Rig.view`";
         controls.described = [
             ("Steer", walk),
             ("Jump", jump),
             ("Dodge", dodge),
             ("Aim", aim),
+            ("View", view),
             ("Fire", &fire),
         ]
         .into_iter()
@@ -516,10 +613,9 @@ impl Layer for Game {
         let world = cx.world();
         let gun = world.query::<&Gun>().next().copied();
         let rig = world.query::<&Rig>().next().copied();
-        let on = aimed(world).and_then(|aimed| world.get::<Target>(aimed.hit?.entity));
-        let on_target = on.is_some_and(|target| target.fall <= 0.0);
+        let sight = aimed(world).map_or(Sight::Clear, |aimed| aimed.sight(world));
         if let Some(rig) = rig {
-            draw_crosshair(&mut cx.canvas([Align::Center; 2]), gun, rig.aim, on_target);
+            draw_crosshair(&mut cx.canvas([Align::Center; 2]), gun, rig.aim, sight);
         }
         self.grab
             .set_allowed(cx.world().query::<&Rig>().next().is_some());
@@ -530,6 +626,7 @@ impl Layer for Game {
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         let commands = &self.commands;
         let meant = self.grab.event(cx, event);
+        let mouse = matches!(event, Event::MouseButton { .. });
         // A press while the cursor is free does nothing, or grabs it. Letting go still counts.
         let free = matches!(event, Event::MouseButton { pressed: true, .. })
             && !matches!(meant, Grab::Button { .. });
@@ -537,13 +634,16 @@ impl Layer for Game {
             // Queued as input for the next tick, which reads it.
             self.actions.event_shared(cx, event, |change| match change {
                 Change::Pressed(Act::Fire) => commands.push(Command::Fire),
-                Change::Pressed(Act::Aim) => commands.push(Command::Aim { on: true }),
-                Change::Released(Act::Aim) => commands.push(Command::Aim { on: false }),
+                Change::Pressed(Act::Aim) => commands.push(Command::Aim { on: true, mouse }),
+                Change::Released(Act::Aim) => commands.push(Command::Aim { on: false, mouse }),
                 _ => {}
             });
         }
         match meant {
-            Grab::Released => commands.push(Command::Aim { on: false }),
+            Grab::Released => commands.push(Command::Aim {
+                on: false,
+                mouse: false,
+            }),
             Grab::Motion(by) => commands.look(by, |by| Command::Look { by }),
             _ => {}
         }
@@ -555,17 +655,27 @@ impl Layer for Game {
 fn apply(world: &mut World, command: &Command, sounds: Option<Sounds>) {
     match *command {
         Command::Look { by } => turn_looks(world, by),
-        Command::Aim { on } => {
+        Command::Aim { on, mouse } => {
             for rig in world.query_mut::<&mut Rig>() {
-                rig.aiming = on;
+                if on {
+                    rig.aiming = !(mouse && rig.aiming);
+                    rig.fired = false;
+                } else {
+                    rig.aiming &= mouse && !rig.fired;
+                }
             }
         }
-        Command::Fire => fire(world, sounds),
+        Command::Fire => {
+            for rig in world.query_mut::<&mut Rig>() {
+                rig.fired = true;
+            }
+            fire(world, sounds);
+        }
     }
 }
 
-/// Applies the actions as the input left them: the steer, and a press of jump or dodge. The run's
-/// player is 0 outside a session.
+/// Applies the actions as the input left them: the steer, and a press of jump, dodge or view. The
+/// run's player is 0 outside a session.
 fn act(world: &mut World) {
     let heading = world.action_state(0, Act::Steer).value;
     let jump = world.action_state(0, Act::Jump).pressed;
@@ -575,6 +685,11 @@ fn act(world: &mut World) {
         player.jump |= jump;
         player.dodge |= dodge;
     }
+    if world.action_state(0, Act::View).pressed {
+        for rig in world.query_mut::<&mut Rig>() {
+            rig.view = rig.view.next();
+        }
+    }
 }
 
 /// Where a rig's camera looks from, and which way.
@@ -583,47 +698,111 @@ fn view(world: &World) -> Option<(Option<Entity>, DVec3, Vec3)> {
     Some((follow.target, at.translation, at.forward()))
 }
 
-/// Where a rig aims, from the player it follows.
+/// Where a rig aims, for the player it follows.
 struct Aimed {
     shooter: Entity,
-    /// The player's middle, at the gun's height, where a shot sets out from.
-    from: DVec3,
     /// Where the camera is.
     eye: DVec3,
-    /// From `from` toward what the crosshair is on, of length 1.
-    way: Vec3,
-    /// What a shot hits first, if anything within [`RANGE`]: what the crosshair is on, unless
-    /// something beside the player is in the way.
+    /// The turn that faces the player along the shot: to its left about up, in radians.
+    facing: f32,
+    /// Where the shot's round sets out: the muzzle, or the wall the barrel is in.
+    from: DVec3,
+    /// Where the shot ends: at its hit, or [`RANGE`] away.
+    to: DVec3,
+    /// What it hits, if anything.
     hit: Option<Hit3D>,
+    /// Whether the barrel is in something the crosshair isn't on, which it hits instead.
+    blocked: bool,
 }
 
-/// Aims from the player at what the camera's middle shows.
+impl Aimed {
+    /// What the crosshair shows of it.
+    fn sight(&self, world: &World) -> Sight {
+        let on = self.hit.and_then(|hit| world.get::<Target>(hit.entity));
+        match on {
+            _ if self.blocked => Sight::Blocked,
+            Some(target) if target.fall <= 0.0 => Sight::Target,
+            _ => Sight::Clear,
+        }
+    }
+}
+
+/// Aims at what the camera's middle shows.
 ///
-/// The camera looks past the player from behind, so its ray starts abreast of the player. What
-/// stands between the two is never aimed at.
+/// The camera is beside the gun, so it sees past cover that the gun doesn't. A shot that such cover
+/// stopped would miss what the crosshair is on, so nothing between the gun and there counts. It
+/// favors the shooter, who can hit from behind a corner: a game whose players shoot each other would
+/// cast from the muzzle to there too, and stop at what's within a few units.
+///
+/// It's a hit on the first of these:
+///
+/// 1. The target the crosshair is on. What stands between the camera and the player doesn't count.
+/// 2. One within [`GRACE`] of the crosshair's line, unless that brushes something else first.
+/// 3. One within [`POINT_BLANK`] in front of the player, which the camera sees past.
+/// 4. Whatever else the crosshair is on.
+///
+/// A barrel that's in a wall hits the wall, whatever the crosshair is on.
 fn aimed(world: &World) -> Option<Aimed> {
     let (shooter, eye, forward) = view(world)?;
     let shooter = shooter?;
     let player = world.get::<Transform>(shooter)?.translation;
-    let height = world.query::<&Gun>().next().map_or(0.0, |gun| gun.rest.y);
-    let from = player + DVec3::Y * f64::from(height);
-    let abreast = (from - eye).as_vec3().dot(forward).max(0.0);
-    let cast = |origin: DVec3, way: Vec3, range: f32| {
-        let mut ray = Ray::new(origin, way).within(range);
-        ray.exclude = Some(shooter);
-        world.cast_ray(ray)
+    let ray = |origin: DVec3, way: Vec3, range: f32| {
+        let ray = Ray::new(origin, way).within(range);
+        ray.excluding(shooter)
     };
+    let standing = |hit: &Hit3D| {
+        let target = world.get::<Target>(hit.entity);
+        target.is_some_and(|target| target.fall <= 0.0)
+    };
+    // The camera looks past the player from behind, so its line starts abreast of the player.
+    let abreast = (player - eye).as_vec3().dot(forward).max(0.0);
     let start = eye + (forward * abreast).as_dvec3();
-    let seen = cast(start, forward, RANGE);
-    let on = seen.map_or(start + (forward * RANGE).as_dvec3(), |hit| hit.point);
-    let way = (on - from).as_vec3().try_normalize()?;
-    let hit = cast(from, way, RANGE);
+    let seen = world.cast_ray(ray(start, forward, RANGE));
+    let end = |hit: Option<Hit3D>| {
+        let far = start + (forward * RANGE).as_dvec3();
+        hit.map_or(far, |hit| hit.point)
+    };
+    let near = || {
+        let shape = CastShape::Sphere { radius: GRACE };
+        let range = seen.map_or(RANGE, |hit| hit.distance);
+        world.cast_shape(shape, Quat::IDENTITY, ray(start, forward, range))
+    };
+    let ahead = || {
+        let way = (end(seen) - player).as_vec3();
+        world.cast_ray(ray(player, way, POINT_BLANK))
+    };
+    let mut hit = (seen.filter(standing))
+        .or_else(|| near().filter(standing))
+        .or_else(|| ahead().filter(standing))
+        .or(seen);
+    let way = (end(hit) - player).as_vec3();
+    let facing = libm::atan2f(-way.x, -way.z).rem_euclid(TAU);
+    let mut from = player;
+    let mut blocked = false;
+    if let Some(muzzle) = muzzle(world) {
+        let turn = Quat::from_rotation_y(facing);
+        from = player + (turn * muzzle).as_dvec3();
+        // Along the barrel from beside the player. A wall it starts in is beside the player too, so
+        // it isn't in the way.
+        let beside = player + (turn * muzzle.with_z(0.0)).as_dvec3();
+        let barrel = ray(beside, turn * Vec3::NEG_Z, -muzzle.z);
+        let wall = world.cast_ray(barrel);
+        if let Some(wall) = wall.filter(|wall| wall.distance > 0.0 && !standing(wall)) {
+            from = wall.point;
+            blocked = hit.is_none_or(|hit| hit.entity != wall.entity);
+            if blocked {
+                hit = Some(wall);
+            }
+        }
+    }
     Some(Aimed {
         shooter,
-        from,
         eye,
-        way,
+        facing,
+        from,
+        to: end(hit),
         hit,
+        blocked,
     })
 }
 
@@ -632,22 +811,22 @@ fn aimed(world: &World) -> Option<Aimed> {
 fn fire(world: &mut World, sounds: Option<Sounds>) {
     let Some(Aimed {
         shooter,
-        from,
         eye,
-        way,
+        facing,
+        from,
+        to,
         hit,
+        ..
     }) = aimed(world)
     else {
         return;
     };
     // The player faces the shot at once, so its gun points along it.
-    let facing = libm::atan2f(-way.x, -way.z).rem_euclid(TAU);
-    let turn = Quat::from_rotation_y(facing);
-    let mut middle = from;
+    let mut way = Vec3::ZERO;
     if let Some((player, at)) = world.fetch_mut::<(&mut Player, &mut Transform)>(shooter) {
         (player.facing, player.faces) = (facing, FACES);
-        at.rotation = turn;
-        middle = at.translation;
+        at.rotation = Quat::from_rotation_y(facing);
+        way = (to - at.translation).as_vec3().normalize_or_zero();
     }
     let target = hit.map(|hit| world.get::<Target>(hit.entity).copied());
     let struck = match (hit, target) {
@@ -672,10 +851,7 @@ fn fire(world: &mut World, sounds: Option<Sounds>) {
         }
         _ => false,
     };
-    if let Some(muzzle) = muzzle(world) {
-        let end = hit.map_or(from + (way * RANGE).as_dvec3(), |hit| hit.point);
-        spawn_round(world, middle + (turn * muzzle).as_dvec3(), end, eye);
-    }
+    spawn_round(world, from, to, eye);
     for gun in world.query_mut::<&mut Gun>() {
         gun.kick = 1.0;
         if struck {
@@ -708,11 +884,13 @@ fn play(world: &mut World, sounds: Option<Sounds>, of: fn(&Sounds) -> Sound, pla
     }
 }
 
-/// Where the barrel of the gun ends as it rests, from the player.
+/// Where the barrel of the gun ends as it points along the look, from the player.
 fn muzzle(world: &World) -> Option<Vec3> {
     let (_, muzzle, gun) = world.query::<(&Muzzle, &Transform, &Parent)>().next()?;
     let (held, at) = (world.get::<Gun>(gun.0)?, world.get::<Transform>(gun.0)?);
-    Some(held.rest + AHEAD * (at.scale * muzzle.translation.as_vec3()))
+    let (rig, look) = world.query::<(&Rig, &Look)>().next()?;
+    let barrel = AHEAD * (at.scale * muzzle.translation.as_vec3());
+    Some(held.at(rig.side) + Quat::from_rotation_x(look.pitch) * barrel)
 }
 
 /// Sends a round from `from` to `to`, a streak of light one [`ROUND_LENGTH`] long unless it hasn't
@@ -972,26 +1150,58 @@ fn walk(world: &mut World) {
     }
 }
 
-/// Sets each rig's camera behind its target's shoulder: the follow's offset and aim, and the
-/// camera's rotation. The follow then places it, nearer where a wall would come between.
+/// Sets the rig's camera behind its target's shoulder: the follow's offset and aim, and the camera's
+/// rotation. The follow then places it, straight in where a wall is behind.
+///
+/// It's as far to the side as its view wants and there's room for. The less that is, the further it
+/// rises over the target's head.
 fn orbit(world: &mut World) {
     let dt = Tick::SECONDS;
-    for (rig, look, follow, at) in
-        world.query_mut::<(&mut Rig, &Look, &mut CameraFollow, &mut Transform)>()
-    {
-        // Eases in and out. `aim` closes `aim_rate` of what's left each second, and the view takes
-        // the smoothstep of it.
-        let goal = f32::from(rig.aiming);
-        rig.aim += (goal - rig.aim) * (1.0 - libm::expf(-rig.aim_rate * dt));
-        let eased = rig.aim * rig.aim * (3.0 - 2.0 * rig.aim);
-        let turn = look.rotation();
-        let distance = rig.distance + (rig.aim_distance - rig.distance) * eased;
-        let shoulder = rig.shoulder + (rig.aim_shoulder - rig.shoulder) * eased;
-        let pivot = Vec3::Y * rig.pivot_height;
-        follow.aim = pivot;
-        follow.offset = pivot + turn * Vec3::new(shoulder, 0.0, distance);
-        at.rotation = turn;
-    }
+    let rig = (world.query::<(Entity, &Rig, &Look, &CameraFollow)>()).next();
+    let Some((camera, &(mut rig), look, follow)) = rig else {
+        return;
+    };
+    // Eases in and out. `aim` closes `aim_rate` of what's left each second, and the view takes
+    // the smoothstep of it.
+    let close = 1.0 - libm::expf(-rig.aim_rate * dt);
+    rig.aim += (f32::from(rig.aiming) - rig.aim) * close;
+    rig.side += (rig.view.side() - rig.side) * close;
+    let eased = rig.aim * rig.aim * (3.0 - 2.0 * rig.aim);
+    let turn = look.rotation();
+    let distance = rig.distance + (rig.aim_distance - rig.distance) * eased;
+    let shoulder = rig.shoulder + (rig.aim_shoulder - rig.shoulder) * eased;
+    let target = follow.target.and_then(|target| {
+        let at = world.get::<Transform>(target)?;
+        Some((target, at.translation))
+    });
+    let shape = CastShape::Sphere {
+        radius: follow.pull_in,
+    };
+    // As much of `way` from `from`, a place from the target, as there's room for. It stops short of
+    // what it hits, because a cast that starts against something goes nowhere.
+    let room = |from: Vec3, way: Vec3| {
+        let hit = target.and_then(|(target, at)| {
+            let ray = Ray::new(at + from.as_dvec3(), way).within(way.length());
+            world.cast_shape(shape, Quat::IDENTITY, ray.excluding(target))
+        });
+        hit.map_or(way, |hit| {
+            way.normalize_or_zero() * (hit.distance - 0.02).max(0.0)
+        })
+    };
+    let head = Vec3::Y * rig.pivot_height;
+    let across = room(head, turn * Vec3::X * shoulder * rig.side);
+    let beside = across.length() / shoulder.max(f32::EPSILON);
+    let over = room(
+        head + across,
+        turn * Vec3::Y * OVER * (1.0 - beside).max(0.0),
+    );
+    let aim = head + across + over;
+    let parts = world.fetch_mut::<(&mut Rig, &mut CameraFollow, &mut Transform)>(camera);
+    let (kept, follow, at) = parts.expect("the rig's camera");
+    *kept = rig;
+    follow.aim = aim;
+    follow.offset = aim + turn * Vec3::Z * distance;
+    at.rotation = turn;
 }
 
 /// Holds each gun where it rests, along the look, kicked back by its last shot, and lets its
@@ -1000,13 +1210,15 @@ fn hold_gun(world: &mut World) {
     let dt = Tick::SECONDS;
     // Level while the player faces its own way.
     let rig = world.query::<(&Rig, &Look)>().next();
-    let (aim, pitch) = rig.map_or((0.0, 0.0), |(rig, look)| (rig.aim, look.pitch));
+    let (aim, side, pitch) = rig.map_or((0.0, 1.0, 0.0), |(rig, look)| {
+        (rig.aim, rig.side, look.pitch)
+    });
     let shot = world.query::<&Player>().any(|player| player.faces > 0.0);
     let pitch = pitch * if shot { 1.0 } else { aim };
     for (gun, at) in world.query_mut::<(&mut Gun, &mut Transform)>() {
         // Sharp at first, then settling.
         let kick = gun.kick * gun.kick;
-        at.translation = (gun.rest + Vec3::new(0.0, 0.02 * kick, 0.14 * kick)).as_dvec3();
+        at.translation = (gun.at(side) + Vec3::new(0.0, 0.02 * kick, 0.14 * kick)).as_dvec3();
         at.rotation = Quat::from_rotation_x(pitch + 0.3 * kick) * AHEAD;
         gun.kick = (gun.kick - dt / KICK).max(0.0);
         gun.marker = (gun.marker - dt).max(0.0);

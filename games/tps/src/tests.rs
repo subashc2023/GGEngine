@@ -55,6 +55,56 @@ fn player(world: &World) -> (Entity, DVec3) {
     (entity, at.translation)
 }
 
+/// Puts the player where nothing of the level is near, and answers where it then stands.
+fn in_the_open(cx: &mut Context, ticks: &mut Ticks) -> DVec3 {
+    let (entity, _) = player(cx.world());
+    let at = cx.world_mut().get_mut::<Transform>(entity);
+    at.expect("placed").translation = DVec3::new(-20.0, 1.0, 20.0);
+    run(cx, ticks, 64);
+    player(cx.world()).1
+}
+
+/// Adds a block that holds still, `size` around `at`.
+fn block(cx: &mut Context, at: DVec3, size: Vec3) -> Entity {
+    let at = Transform::from_translation(at).with_scale(size);
+    let body = RigidBody3D {
+        body_type: BodyType::Static,
+        ..RigidBody3D::default()
+    };
+    cx.world_mut().spawn((at, body, BoxCollider3D::default()))
+}
+
+/// Moves the red target to `at`.
+fn target(cx: &mut Context, at: DVec3) -> Entity {
+    let mut targets = cx
+        .world_mut()
+        .query_mut::<(Entity, &Target, &mut Transform)>();
+    let (entity, _, place) = targets
+        .find(|(_, target, _)| target.points == 3)
+        .expect("red");
+    place.translation = at;
+    entity
+}
+
+/// Turns the camera until its middle is on `at`, as it moves with its look.
+fn look_at(cx: &mut Context, ticks: &mut Ticks, at: DVec3) {
+    for _ in 0..8 {
+        let (_, eye, _) = view(cx.world()).expect("a camera");
+        let way = (at - eye).as_vec3().normalize();
+        for look in cx.world_mut().query_mut::<&mut Look>() {
+            look.yaw = libm::atan2f(-way.x, -way.z).rem_euclid(TAU);
+            look.pitch = libm::asinf(way.y);
+        }
+        run(cx, ticks, 1);
+    }
+}
+
+/// Sets the rig as `set` does, and runs until it got there.
+fn rig(cx: &mut Context, ticks: &mut Ticks, set: impl Fn(&mut Rig)) {
+    cx.world_mut().query_mut::<&mut Rig>().for_each(set);
+    run(cx, ticks, 128);
+}
+
 /// The start scene loads, and saves to its own bytes.
 #[test]
 fn the_scene_loads_and_saves_as_it_is() {
@@ -130,7 +180,7 @@ fn the_player_walks_forward_jumps_and_the_camera_follows() {
     assert_eq!(grounded(cx.world()), Some(false));
     let (_, camera, _) = view(cx.world()).expect("a camera");
     let behind = (camera - jumping).length();
-    assert!((2.0..8.0).contains(&behind), "{behind}");
+    assert!((2.0..5.0).contains(&behind), "{behind}");
 }
 
 /// The mouse turns the rig, and a shot from its middle removes the target it hits and scores.
@@ -165,15 +215,7 @@ fn a_shot_removes_the_target_it_hits() {
         rig.shoulder = 0.0;
         rig.aim_shoulder = 0.0;
     }
-    for _ in 0..4 {
-        let (_, from, _) = view(cx.world()).expect("a camera");
-        let way = (at - from).as_vec3().normalize();
-        for look in cx.world_mut().query_mut::<&mut Look>() {
-            look.yaw = libm::atan2f(-way.x, -way.z).rem_euclid(TAU);
-            look.pitch = libm::asinf(way.y);
-        }
-        run(&mut cx, &mut ticks, 1);
-    }
+    look_at(&mut cx, &mut ticks, at);
     apply(cx.world_mut(), &Command::Fire, None);
     // Knocked, not gone: it tumbles, and goes after TOPPLE seconds.
     assert_eq!(targets(cx.world()), 5);
@@ -246,56 +288,146 @@ fn every_shot_shows_whatever_it_meets() {
         let at = world.get::<Transform>(aim.shooter).expect("placed");
         let flat = |way: Vec3| way.with_y(0.0).normalize();
         assert!(
-            flat(at.forward()).dot(flat(aim.way)) > 0.999,
+            flat(at.forward()).dot(flat((aim.to - at.translation).as_vec3())) > 0.999,
             "it faces its shot"
         );
         // Its way ends where the shot landed.
         let (round, streak) = (world.query::<(&Round, &Transform)>()).next().expect("one");
         let ahead = (round.left + ROUND_LENGTH / 2.0) * round.way;
         let end = streak.translation + ahead.as_dvec3();
-        let landed = aim
-            .hit
-            .map_or(aim.from + (aim.way * RANGE).as_dvec3(), |hit| hit.point);
-        assert!((end - landed).length() < 0.05, "{end}, not {landed}");
+        assert!((end - aim.to).length() < 0.05, "{end}, not {}", aim.to);
+        assert!(aim.hit.is_none_or(|hit| hit.point == aim.to));
     }
     run(&mut cx, &mut ticks, (MARK / Tick::SECONDS).ceil() as u64);
     assert_eq!(count(&cx), [0, 0], "marks go");
 }
 
-/// A shot goes from the player to what the crosshair is on. So what stands between the camera and
-/// the player doesn't take it, and cover right before the player does.
+/// A shot hits what the crosshair is on, though a crate stands between the gun and there, from the
+/// hip and aiming, over either shoulder and over the head. What's between the camera and the player
+/// doesn't take it either.
 #[test]
-fn a_shot_leaves_the_player_and_not_the_camera() {
+fn the_crosshair_decides_what_a_shot_hits() {
     let (mut cx, _, mut ticks) = loaded();
-    run(&mut cx, &mut ticks, 64);
-    let fixed = RigidBody3D {
-        body_type: BodyType::Static,
-        ..RigidBody3D::default()
-    };
-    let hit = |cx: &Context| {
+    let at = in_the_open(&mut cx, &mut ticks);
+    // The player is before the crate, and the target behind it: past its side for a shoulder, and
+    // over its top for the head.
+    for (over, aiming, side, tall) in [
+        (View::Right, false, 1.0, 2.4),
+        (View::Right, true, 1.0, 2.4),
+        (View::Left, false, -1.0, 2.4),
+        (View::Left, true, -1.0, 2.4),
+        (View::Center, false, 1.0, 1.6),
+        (View::Center, true, 1.0, 1.6),
+    ] {
+        let what = format!("{over:?}, aiming: {aiming}");
+        rig(&mut cx, &mut ticks, |rig| {
+            (rig.view, rig.aiming) = (over, aiming);
+        });
+        let red = at + DVec3::new(2.9 * side, 0.0, -6.0);
+        let crate_at = at + DVec3::new(0.5 * side, f64::from(tall) / 2.0 - 0.9, -2.4);
+        let cover = block(&mut cx, crate_at, Vec3::new(1.2, tall, 1.2));
+        let red = (target(&mut cx, red), red);
+        look_at(&mut cx, &mut ticks, red.1);
+        let (_, eye, forward) = view(cx.world()).expect("a camera");
+        let back = eye + (forward * 0.6).as_dvec3();
+        let behind = block(&mut cx, back, Vec3::new(0.3, 0.3, 0.1));
+        run(&mut cx, &mut ticks, 1);
         let aim = aimed(cx.world()).expect("it aims");
-        aim.hit.expect("the ground, at least").entity
+        assert_eq!(aim.hit.map(|hit| hit.entity), Some(red.0), "{what}");
+        assert_eq!(aim.sight(cx.world()), Sight::Target, "{what}");
+        // The crate is in the player's own way there.
+        let way = (red.1 - at).as_vec3();
+        let straight = cx
+            .world()
+            .cast_ray(Ray::new(at, way).excluding(aim.shooter));
+        assert_eq!(straight.map(|hit| hit.entity), Some(cover), "{what}");
+        for added in [cover, behind] {
+            cx.world_mut().despawn(added).expect("alive");
+        }
+    }
+}
+
+/// A wall the barrel is in takes the shot, and the crosshair shows it, except where the crosshair is
+/// on that wall too. A wall beside the gun takes nothing.
+#[test]
+fn only_a_barrel_in_a_wall_is_blocked() {
+    let (mut cx, _, mut ticks) = loaded();
+    let at = in_the_open(&mut cx, &mut ticks);
+    let red = target(&mut cx, at + DVec3::new(0.8, 0.7, -9.0));
+    let sight = |cx: &Context| {
+        let aim = aimed(cx.world()).expect("it aims");
+        (aim.sight(cx.world()), aim.hit.expect("a hit").entity)
     };
-    let open = hit(&cx);
-    // Two units ahead of the camera, across all it sees, and short of the player.
-    let (_, eye, forward) = view(cx.world()).expect("a camera");
-    let at = Transform::from_translation(eye + (forward * 2.0).as_dvec3());
-    let behind = (at.with_scale(Vec3::new(0.5, 0.5, 0.1)), fixed);
-    let behind = cx
-        .world_mut()
-        .spawn((behind.0, behind.1, BoxCollider3D::default()));
-    run(&mut cx, &mut ticks, 2);
-    assert_eq!(hit(&cx), open);
-    cx.world_mut().despawn(behind).expect("alive");
-    // Before the player, off to the left of what the camera's middle passes.
-    let (_, at) = player(cx.world());
-    let cover = Transform::from_translation(at + DVec3::new(0.0, 0.0, -1.0));
-    let cover = cover.with_scale(Vec3::new(0.8, 2.0, 0.1));
-    let cover = cx
-        .world_mut()
-        .spawn((cover, fixed, BoxCollider3D::default()));
-    run(&mut cx, &mut ticks, 2);
-    assert_eq!(hit(&cx), cover);
+    look_at(&mut cx, &mut ticks, at + DVec3::new(0.8, 0.7, -9.0));
+    assert_eq!(sight(&cx), (Sight::Target, red));
+    // Right before the player, up to between the gun and the camera's line.
+    let wall = block(
+        &mut cx,
+        at + DVec3::new(-0.3, 0.5, -0.8),
+        Vec3::new(2.0, 3.0, 0.4),
+    );
+    run(&mut cx, &mut ticks, 1);
+    assert_eq!(sight(&cx), (Sight::Blocked, wall));
+    apply(cx.world_mut(), &Command::Fire, None);
+    let score = cx.world().query::<&Score>().next().expect("a score").hits;
+    assert_eq!((score, cx.world().query::<&Mark>().count()), (0, 1));
+    // Wide enough that the crosshair is on it as well.
+    cx.world_mut()
+        .get_mut::<Transform>(wall)
+        .expect("placed")
+        .scale
+        .x = 6.0;
+    run(&mut cx, &mut ticks, 1);
+    assert_eq!(sight(&cx), (Sight::Clear, wall));
+    cx.world_mut().despawn(wall).expect("alive");
+    // Along the player's right, with the gun in it.
+    block(
+        &mut cx,
+        at + DVec3::new(0.95, 0.5, 0.0),
+        Vec3::new(1.0, 3.0, 8.0),
+    );
+    look_at(&mut cx, &mut ticks, at + DVec3::new(0.0, 0.7, -9.0));
+    target(&mut cx, at + DVec3::new(0.0, 0.7, -9.0));
+    run(&mut cx, &mut ticks, 1);
+    assert_eq!(sight(&cx), (Sight::Target, red));
+}
+
+/// A shot that passes a target closely hits it, and so does one past a target right before the
+/// player. What the crosshair is on goes first, and a wall before the target still takes the shot.
+#[test]
+fn near_misses_and_targets_right_ahead_are_hit() {
+    let (mut cx, _, mut ticks) = loaded();
+    let at = in_the_open(&mut cx, &mut ticks);
+    for look in cx.world_mut().query_mut::<&mut Look>() {
+        (look.yaw, look.pitch) = (0.0, 0.0);
+    }
+    run(&mut cx, &mut ticks, 1);
+    let (_, eye, _) = view(cx.world()).expect("a camera");
+    let sight = |cx: &Context| aimed(cx.world()).expect("it aims").sight(cx.world());
+    // The red target's radius, and how far its side is from the crosshair's line.
+    let scene = target(&mut cx, at);
+    let scale = cx.world().get::<Transform>(scene).expect("placed").scale;
+    let radius = 0.5 * scale.max_element();
+    for (off, hits) in [(-0.05, true), (0.1, true), (0.2, false)] {
+        let away = DVec3::new(f64::from(radius + off), 0.0, -14.0);
+        target(&mut cx, eye + away);
+        run(&mut cx, &mut ticks, 1);
+        assert_eq!(sight(&cx) == Sight::Target, hits, "{off} off");
+    }
+    // Straight before the player, left of the crosshair's line, near and further off.
+    for (ahead, hits) in [(2.0, true), (5.0, false)] {
+        target(&mut cx, at + DVec3::new(-0.2, 0.0, -ahead));
+        run(&mut cx, &mut ticks, 1);
+        assert_eq!(sight(&cx) == Sight::Target, hits, "{ahead} ahead");
+    }
+    target(&mut cx, at + DVec3::new(-0.2, 0.0, -2.0));
+    block(
+        &mut cx,
+        at + DVec3::new(-0.35, 0.0, -1.2),
+        Vec3::new(1.7, 3.0, 0.1),
+    );
+    run(&mut cx, &mut ticks, 1);
+    assert_eq!(sight(&cx), Sight::Clear, "behind a wall");
 }
 
 /// A click grabs the cursor without firing. Escape releases the cursor and cancels aim.
@@ -327,36 +459,146 @@ fn a_click_grabs_the_cursor_and_escape_lets_go() {
     game.update(&mut cx, Duration::from_millis(16));
     assert!(!cx.cursor_grabbed());
     run(&mut cx, &mut ticks, 32);
-    assert!(distance(&cx) > 7.0, "Escape zooms back out");
+    assert!(distance(&cx) > 3.5, "Escape zooms back out");
 }
 
-/// The camera sits behind the player's shoulder, turned by its look, and a wall between them pulls
-/// it in.
+/// The mouse's button aims, however long it's down, and let go without a shot leaves it aiming until
+/// the next press. So a touchpad, which can't shoot with it down, shoots aimed once it's let go.
+/// Let go after a shot, it stops, as a mouse that holds it to shoot expects. A pad's trigger always
+/// does.
 #[test]
-fn the_camera_sits_behind_the_shoulder_and_walls_pull_it_in() {
-    let (mut cx, _, mut ticks) = loaded();
-    run(&mut cx, &mut ticks, 64);
-    let (_, at) = player(cx.world());
-    let camera = |cx: &Context| view(cx.world()).expect("a camera");
-    let (_, eye, forward) = camera(&cx);
-    let look = *cx.world().query::<&Look>().next().expect("a look");
-    assert!(
-        (forward - look.rotation() * Vec3::NEG_Z).length() < 1e-5,
-        "{forward}"
-    );
-    let behind = eye - at;
-    assert!((behind.x - 1.9).abs() < 0.01, "{behind}");
-    assert!((behind.length() - 7.8).abs() < 0.5, "{behind}");
-    // A wall a unit behind the player, across the camera's way.
-    let wall = Transform::from_translation(at + DVec3::new(0.0, 0.7, 1.5))
-        .with_scale(Vec3::new(8.0, 4.0, 0.2));
-    let fixed = RigidBody3D {
-        body_type: BodyType::Static,
-        ..RigidBody3D::default()
+fn letting_go_of_the_aim_without_a_shot_leaves_it_aiming() {
+    let (mut cx, mut game, mut ticks) = loaded();
+    let mouse = |button, pressed| Event::MouseButton { button, pressed };
+    let aim = |pressed| mouse(MouseButton::Right, pressed);
+    let shoot = |pressed| mouse(MouseButton::Left, pressed);
+    let trigger = |pressed| Event::PadButton {
+        pad: gg_engine::Pad(0),
+        button: PadButton::LeftTrigger,
+        pressed,
     };
-    cx.world_mut()
-        .spawn((wall, fixed, BoxCollider3D::default()));
-    run(&mut cx, &mut ticks, 2);
-    let (_, pulled, _) = camera(&cx);
-    assert!((pulled - at).length() < 2.0, "pulled in: {pulled}");
+    let look = Event::MouseMotion { x: 40.0, y: 5.0 };
+    let escape = Event::Key {
+        key: Key::Escape,
+        pressed: true,
+        repeat: false,
+    };
+    // Grabs the cursor.
+    let _ = game.event(&mut cx, &shoot(true));
+    let _ = game.event(&mut cx, &shoot(false));
+    // Each event, the ticks run after it, and whether it then aims.
+    let steps = [
+        ("a touchpad's press", aim(true), 128, true),
+        ("looking with it down", look, 64, true),
+        ("lifting", aim(false), 64, true),
+        ("a shot", shoot(true), 4, true),
+        ("a shot", shoot(false), 64, true),
+        ("looking", look, 64, true),
+        ("another shot", shoot(true), 4, true),
+        ("another shot", shoot(false), 64, true),
+        ("the next press", aim(true), 64, false),
+        ("the next press", aim(false), 1, false),
+        ("a tap within a tick", aim(true), 0, false),
+        ("a tap within a tick", aim(false), 1, true),
+        ("the next tap", aim(true), 0, true),
+        ("the next tap", aim(false), 1, false),
+        ("a mouse's hold", aim(true), 64, true),
+        ("a shot in it", shoot(true), 4, true),
+        ("a shot in it", shoot(false), 64, true),
+        ("letting go", aim(false), 1, false),
+        ("a trigger", trigger(true), 64, true),
+        ("a trigger", trigger(false), 1, false),
+        ("a press", aim(true), 1, true),
+        ("a press", aim(false), 1, true),
+        ("Escape", escape, 1, false),
+    ];
+    for (step, (what, event, count, aims)) in steps.into_iter().enumerate() {
+        let _ = game.event(&mut cx, &event);
+        run(&mut cx, &mut ticks, count);
+        let rig = cx.world().query::<&Rig>().next().expect("a rig");
+        assert_eq!(rig.aiming, aims, "step {step}, {what}");
+    }
+}
+
+/// The camera sits behind the player's shoulder, turned by its look. The button takes it over the
+/// head, then over the left shoulder with the gun in the left hand, and back.
+#[test]
+fn the_camera_goes_from_shoulder_to_head_to_shoulder() {
+    let (mut cx, mut game, mut ticks) = loaded();
+    run(&mut cx, &mut ticks, 64);
+    let look = *cx.world().query::<&Look>().next().expect("a look");
+    for (over, side, hand) in [
+        (View::Right, 0.8, 0.56),
+        (View::Center, 0.0, 0.56),
+        (View::Left, -0.8, -0.56),
+        (View::Right, 0.8, 0.56),
+    ] {
+        let world = cx.world();
+        let now = world.query::<&Rig>().next().expect("a rig").view;
+        assert_eq!(now, over);
+        let (_, eye, forward) = view(world).expect("a camera");
+        let ahead = look.rotation() * Vec3::NEG_Z;
+        assert!((forward - ahead).length() < 1e-5, "{forward}");
+        let behind = eye - player(world).1;
+        assert!((behind.x - side).abs() < 0.01, "{over:?}: {behind}");
+        assert!((behind.length() - 4.3).abs() < 0.3, "{over:?}: {behind}");
+        let (_, gun) = world.query::<(&Gun, &Transform)>().next().expect("a gun");
+        assert!((gun.translation.x - hand).abs() < 0.01, "{over:?}");
+        tap(&mut cx, &mut game, Key::KeyH);
+        run(&mut cx, &mut ticks, 128);
+    }
+}
+
+/// The player never covers what the crosshair is on: in each view and on the way to the next, looking
+/// up or down, from the hip or aiming, with a wall behind that pulls the camera in, or one on either
+/// side that leaves it no room there.
+#[test]
+fn the_player_never_covers_the_crosshair() {
+    let (mut cx, mut game, mut ticks) = loaded();
+    let at = in_the_open(&mut cx, &mut ticks);
+    let walls = [
+        None,
+        Some((DVec3::new(0.0, 0.0, 0.7), Vec3::new(8.0, 9.0, 0.4))),
+        Some((DVec3::new(0.7, 0.0, 0.0), Vec3::new(0.4, 9.0, 20.0))),
+        Some((DVec3::new(-0.7, 0.0, 0.0), Vec3::new(0.4, 9.0, 20.0))),
+    ];
+    for wall in walls {
+        let added = wall.map(|(off, size)| block(&mut cx, at + off, size));
+        for (aiming, pitch) in [(false, -1.2), (false, 0.0), (true, -0.6), (true, 0.5)] {
+            for look in cx.world_mut().query_mut::<&mut Look>() {
+                look.pitch = pitch;
+            }
+            rig(&mut cx, &mut ticks, |rig| rig.aiming = aiming);
+            for tick in 0..3 * 48 {
+                if tick % 48 == 0 {
+                    tap(&mut cx, &mut game, Key::KeyH);
+                }
+                run(&mut cx, &mut ticks, 1);
+                let (_, eye, forward) = view(cx.world()).expect("a camera");
+                let body = player(cx.world()).1;
+                // The body is what's within 0.4 of its axis, 0.5 up and down from its middle.
+                let near = (0..=20).map(|i| {
+                    let axis = body + DVec3::Y * (f64::from(i) / 20.0 - 0.5);
+                    let to = (axis - eye).as_vec3();
+                    to.reject_from_normalized(forward).length()
+                });
+                let near = near.fold(f32::INFINITY, f32::min);
+                assert!(near > 0.41, "{near}: {wall:?}, {aiming}, {pitch}, {tick}");
+                // Each wall's face is half a unit from the player.
+                let into = wall.map_or(0.0, |(off, _)| (eye - body).dot(off.normalize()));
+                assert!(into < 0.5, "{into}: {wall:?}, {aiming}, {pitch}, {tick}");
+                // Only the one behind pulls it in.
+                let behind = (body - eye).as_vec3().dot(forward);
+                let least = if aiming { 1.0 } else { 3.0 };
+                let pulled = wall.is_some_and(|(off, _)| off.z > 0.0);
+                assert!(
+                    pulled || behind > least,
+                    "{behind}: {wall:?}, {aiming}, {pitch}"
+                );
+            }
+        }
+        if let Some(added) = added {
+            cx.world_mut().despawn(added).expect("alive");
+        }
+    }
 }

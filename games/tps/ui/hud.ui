@@ -15,5 +15,6 @@ row {
     Prompt { action: "Jump"; label: "Jump" }
     Prompt { action: "Dodge"; label: "Roll" }
     Prompt { action: "Aim"; label: "Aim" }
+    Prompt { action: "View"; label: "Change view" }
     Prompt { action: "Fire"; label: "Shoot" }
 }
