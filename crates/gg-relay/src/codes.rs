@@ -1,6 +1,8 @@
 gg_diag::codes! {
     /// The relay listens at its address, with its limits; or, as an error, it can't, and ends.
     RELAY_START = "relay.start";
+    /// The relay reloaded host trust, kept the previous files or withdrew registrations.
+    RELAY_TRUST = "relay.trust";
     /// The relay listens on IPv4 only, because IPv6 can't be bound.
     RELAY_IPV6 = "relay.ipv6";
     /// The relay can't accept a connection, or start its thread.

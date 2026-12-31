@@ -10,11 +10,13 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
-use rustls::server::WebPkiClientVerifier;
 use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{
     ClientConfig, ClientConnection, Connection, RootCertStore, ServerConfig, ServerConnection,
 };
+
+mod trust;
+pub(crate) use trust::{HostChain, Server, server};
 
 use super::ANSWER;
 
@@ -27,15 +29,24 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, format!("relay TLS: {error}"))
 }
 
-fn certificates(file: &Path) -> io::Result<Vec<CertificateDer<'static>>> {
-    let chain = CertificateDer::pem_file_iter(file)
+fn credentials(cert: &Path, key: &Path) -> io::Result<Arc<SingleCertAndKey>> {
+    let chain = CertificateDer::pem_file_iter(cert)
         .map_err(invalid)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(invalid)?;
     if chain.is_empty() {
         return Err(invalid("expected at least one PEM certificate"));
     }
-    Ok(chain)
+    certified(chain, PrivateKeyDer::from_pem_file(key).map_err(invalid)?)
+}
+
+fn certified(
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> io::Result<Arc<SingleCertAndKey>> {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    let key = CertifiedKey::from_der(chain, key, &provider).map_err(invalid)?;
+    Ok(Arc::new(SingleCertAndKey::from(key)))
 }
 
 /// The certificate chain and private key a relay operator authorized to host rooms.
@@ -51,68 +62,8 @@ impl std::fmt::Debug for HostIdentity {
 impl HostIdentity {
     /// Reads a leaf-first PEM client chain and its unencrypted PEM private key.
     pub fn from_pem(cert: &Path, key: &Path) -> io::Result<Self> {
-        Self::new(
-            certificates(cert)?,
-            PrivateKeyDer::from_pem_file(key).map_err(invalid)?,
-        )
+        credentials(cert, key).map(Self)
     }
-
-    fn new(chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>) -> io::Result<Self> {
-        let provider = rustls::crypto::aws_lc_rs::default_provider();
-        let key = CertifiedKey::from_der(chain, key, &provider).map_err(invalid)?;
-        Ok(Self(Arc::new(SingleCertAndKey::from(key))))
-    }
-}
-
-pub(crate) struct Server {
-    config: Arc<ServerConfig>,
-    pub(crate) require_host_cert: bool,
-}
-
-pub(crate) fn server(cert: &Path, key: &Path, host_ca: Option<&Path>) -> io::Result<Server> {
-    let chain = certificates(cert)?;
-    let key = PrivateKeyDer::from_pem_file(key).map_err(invalid)?;
-    let roots = host_ca.map(certificates).transpose()?;
-    server_config(chain, key, roots)
-}
-
-fn server_config(
-    chain: Vec<CertificateDer<'static>>,
-    key: PrivateKeyDer<'static>,
-    host_ca: Option<Vec<CertificateDer<'static>>>,
-) -> io::Result<Server> {
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let require_host_cert = host_ca.is_some();
-    let verifier = if let Some(certs) = host_ca {
-        // Joiners and ticket pickups share this listener. Check the verified chain for each
-        // registration in relay::host, once we know which command the connection carries.
-        let mut roots = RootCertStore::empty();
-        for cert in certs {
-            roots.add(cert).map_err(invalid)?;
-        }
-        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
-            .allow_unauthenticated()
-            .build()
-            .map_err(invalid)?
-    } else {
-        WebPkiClientVerifier::no_client_auth()
-    };
-    let mut config = ServerConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .map_err(invalid)?
-        .with_client_cert_verifier(verifier)
-        .with_single_cert(chain, key)
-        .map_err(invalid)?;
-    config.alpn_protocols = vec![ALPN.to_vec()];
-    if require_host_cert {
-        config.alpn_protocols.push(HOST_ALPN.to_vec());
-        // Check certificate validity anew on every registration, including a lease reclaim.
-        config.send_tls13_tickets = 0;
-    }
-    Ok(Server {
-        config: Arc::new(config),
-        require_host_cert,
-    })
 }
 
 /// The trust store and the original name, even when a ticket goes to an already resolved IP.
@@ -250,11 +201,11 @@ impl Control {
 
     pub(crate) fn accept(
         socket: TcpStream,
-        server: Option<&Server>,
+        server: Option<Arc<ServerConfig>>,
         deadline: Instant,
     ) -> io::Result<Self> {
         let tls = server
-            .map(|server| ServerConnection::new(Arc::clone(&server.config)).map(Connection::from))
+            .map(|server| ServerConnection::new(server).map(Connection::from))
             .transpose()
             .map_err(invalid)?;
         Self::start(socket, tls, deadline)
@@ -281,14 +232,16 @@ impl Control {
     }
 
     /// Only after a completed server handshake with the operator's client verifier.
-    pub(crate) fn authenticated_host(&self) -> bool {
-        self.tls.as_ref().is_some_and(|tls| {
-            let conn = tls.lock().unwrap_or_else(PoisonError::into_inner);
-            conn.alpn_protocol() == Some(HOST_ALPN)
-                && conn
-                    .peer_certificates()
-                    .is_some_and(|chain| !chain.is_empty())
-        })
+    pub(crate) fn host_chain(&self) -> Option<HostChain> {
+        let conn = self
+            .tls
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if conn.alpn_protocol() != Some(HOST_ALPN) {
+            return None;
+        }
+        conn.peer_certificates().map(Arc::from)
     }
 
     pub(crate) fn try_clone(&self) -> io::Result<Self> {
@@ -400,9 +353,15 @@ impl Control {
 
 #[cfg(test)]
 mod tests {
+    mod reload;
     use std::thread;
 
     use super::*;
+    use rcgen::{
+        BasicConstraints, CertificateParams, CertifiedIssuer, ExtendedKeyUsagePurpose, IsCa,
+        KeyPair, KeyUsagePurpose,
+    };
+
     use crate::{Endpoint, Hosting, Joined, Limits, Room, relay};
 
     const ROOM: Room = Room([42; 16]);
@@ -423,7 +382,8 @@ mod tests {
             name: name("relay.test:7800").unwrap(),
             config: client_config(roots).unwrap(),
         };
-        (server_config(vec![cert], key, host_ca).unwrap(), client)
+        let resolver = certified(vec![cert], key).unwrap();
+        (Server::new(resolver, host_ca, Vec::new()).unwrap(), client)
     }
 
     fn start(server: Server) -> crate::Relay {
@@ -437,26 +397,30 @@ mod tests {
         .unwrap()
     }
 
-    fn host_identity() -> (CertificateDer<'static>, HostIdentity) {
-        use rcgen::{
-            BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-        };
+    type Ca = CertifiedIssuer<'static, KeyPair>;
 
-        let mut ca = CertificateParams::default();
-        ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
-        let signer = KeyPair::generate().unwrap();
-        let root = ca.self_signed(&signer).unwrap();
-        let issuer = Issuer::new(ca, signer);
-        let mut host = CertificateParams::new(vec!["host.test".to_owned()]).unwrap();
-        host.extended_key_usages
+    fn ca() -> Ca {
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        Ca::self_signed(params, KeyPair::generate().unwrap()).unwrap()
+    }
+
+    fn issue(ca: &Ca, serial: u64) -> HostIdentity {
+        let mut params = CertificateParams::default();
+        params.serial_number = Some(serial.into());
+        params
+            .extended_key_usages
             .push(ExtendedKeyUsagePurpose::ClientAuth);
         let key = KeyPair::generate().unwrap();
-        let cert = host.signed_by(&key, &issuer).unwrap();
-        let der = PrivateKeyDer::from_pem_slice(key.serialize_pem().as_bytes()).unwrap();
-        (
-            root.der().clone(),
-            HostIdentity::new(vec![cert.der().clone()], der).unwrap(),
-        )
+        let cert = params.signed_by(&key, ca).unwrap();
+        let der = PrivateKeyDer::Pkcs8(key.serialize_der().into());
+        HostIdentity(certified(vec![cert.der().clone()], der).unwrap())
+    }
+
+    fn host_identity() -> (CertificateDer<'static>, HostIdentity) {
+        let ca = ca();
+        (ca.der().clone(), issue(&ca, 1))
     }
 
     #[test]
@@ -572,35 +536,41 @@ mod tests {
         }
     }
 
-    fn pair(endpoint: &Endpoint<'_>, mut host: Hosting) {
+    fn connected(
+        endpoint: &Endpoint<'_>,
+        room: Room,
+        host: &mut Hosting,
+    ) -> (TcpStream, TcpStream) {
         let pickup = host.pickup();
         let deadline = Instant::now() + Duration::from_secs(30);
         thread::scope(|scope| {
-            let joining = scope.spawn(|| {
-                let Joined::Paired(mut joined) = endpoint.join(ROOM).expect("joined") else {
-                    panic!("the room has a host");
-                };
-                joined.stream.set_read_timeout(Some(ANSWER)).unwrap();
-                joined.stream.write_all(b"joiner").unwrap();
-                let mut came = [0; 4];
-                joined.stream.read_exact(&mut came).unwrap();
-                assert_eq!(&came, b"host");
-                joined.token
-            });
+            let joining = scope.spawn(|| endpoint.join(room).expect("joined"));
             let ticket = loop {
                 assert!(!joining.is_finished() && Instant::now() < deadline);
                 if let Some(ticket) = host.joiner().expect("ticket or keepalive") {
                     break ticket;
                 }
             };
-            let mut taken = pickup.take(&ticket).expect("ticket at the same TLS relay");
+            let taken = pickup.take(&ticket).expect("ticket at the same TLS relay");
+            let Joined::Paired(joined) = joining.join().unwrap() else {
+                panic!("the room has a host");
+            };
+            assert_ne!(taken.token, joined.token);
             taken.stream.set_read_timeout(Some(ANSWER)).unwrap();
-            taken.stream.write_all(b"host").unwrap();
-            let mut came = [0; 6];
-            taken.stream.read_exact(&mut came).unwrap();
-            assert_eq!(&came, b"joiner");
-            assert_ne!(taken.token, joining.join().unwrap());
-        });
+            joined.stream.set_read_timeout(Some(ANSWER)).unwrap();
+            (taken.stream, joined.stream)
+        })
+    }
+
+    fn pair(endpoint: &Endpoint<'_>, mut host: Hosting) {
+        let (mut taken, mut joined) = connected(endpoint, ROOM, &mut host);
+        joined.write_all(b"joiner").unwrap();
+        taken.write_all(b"host").unwrap();
+        let mut came = [0; 6];
+        taken.read_exact(&mut came).unwrap();
+        assert_eq!(&came, b"joiner");
+        joined.read_exact(&mut came[..4]).unwrap();
+        assert_eq!(&came[..4], b"host");
     }
 
     #[test]
@@ -642,7 +612,8 @@ mod tests {
         let at = listener.local_addr().unwrap().to_string();
         let serving = thread::spawn(move || {
             let (socket, _) = listener.accept().unwrap();
-            let stream = Control::accept(socket, Some(&server), Instant::now() + ANSWER).unwrap();
+            let stream =
+                Control::accept(socket, Some(server.config), Instant::now() + ANSWER).unwrap();
             assert_eq!(
                 crate::answer(&stream, ANSWER).unwrap(),
                 format!("{} join {ROOM}", crate::VERSION)

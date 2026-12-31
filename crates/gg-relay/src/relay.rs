@@ -20,7 +20,7 @@ use std::net::{
 };
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -29,7 +29,9 @@ use tracing::{debug, info, warn};
 use super::{
     ANSWER, BIND, BOUND, Control, DATAGRAM, ENDS, IDLE, KEEP, KEPT, Lease, Limits, MAX_DATAGRAM,
     MOST_KEPT, PROOF, PROVE, Proof, Rate, Room, SILENT, TAKE, Ticket, Token, VERSION, answer,
-    codes, control::Server, random, read_line,
+    codes,
+    control::{HostChain, Server},
+    random, read_line,
 };
 
 /// How often the relay frees rooms kept past [`Times::kept`], and how long a datagrams' thread
@@ -172,7 +174,8 @@ struct Shared {
     limits: Limits,
     /// Exact, canonical source addresses. An empty set skips the address check.
     host_ips: HashSet<IpAddr>,
-    tls: Option<Server>,
+    /// Take this lock before state. Only registrations hold it through a room claim.
+    tls: Option<RwLock<Server>>,
     times: Times,
     /// The key of the relay's proofs ([`Shared::proof`]), 256 bits from the OS's secure generator.
     ///
@@ -250,7 +253,7 @@ impl AcceptWarnings {
 struct State {
     /// Each open connection's stream, cloned for [`Relay::stop`] to shut. The map's length is how
     /// many connections the relay holds.
-    open: HashMap<u64, TcpStream>,
+    open: HashMap<u64, Arc<TcpStream>>,
     /// How many connections each address holds, by [`key`]. An address is here only while it holds
     /// any.
     addresses: HashMap<IpAddr, usize>,
@@ -505,6 +508,8 @@ enum Host {
     /// The host's connection. `come` takes joiners' tickets to its writing thread.
     Here {
         connection: u64,
+        address: IpAddr,
+        chain: Option<HostChain>,
         come: Sender<Ticket>,
     },
     /// When the host's connection ended and its source address by [`key`]. Until [`Times::kept`]
@@ -525,6 +530,8 @@ impl Hosted {
 /// A joiner waiting for its host. `paired` brings it the pair's number and the host's connection.
 struct Waiting {
     room: Room,
+    /// The registration that received the ticket. A later holder of the room has its own.
+    registration: u64,
     joiner: Control,
     paired: Sender<(u64, TcpStream)>,
 }
@@ -671,6 +678,12 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn server(&self) -> Option<RwLockReadGuard<'_, Server>> {
+        self.tls
+            .as_ref()
+            .map(|tls| tls.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
     /// Counts a refusal, like [`Refusals::log`].
     fn refusal(&self) -> Option<u64> {
         let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
@@ -774,11 +787,13 @@ pub(crate) fn serve_for(
         }
     }
     let datagrams = Arc::new(datagrams);
+    let host_ca = tls.as_ref().is_some_and(Server::requires_certificate);
+    let host_crl = tls.as_ref().is_some_and(Server::checks_revocation);
     let shared = Arc::new(Shared {
         state: Mutex::new(State::default()),
         limits,
         host_ips,
-        tls,
+        tls: tls.map(RwLock::new),
         times,
         secret,
         started: Instant::now(),
@@ -828,7 +843,8 @@ pub(crate) fn serve_for(
         address = %at,
         host_ips = shared.host_ips.len(),
         tls = shared.tls.is_some(),
-        host_ca = shared.tls.as_ref().is_some_and(|tls| tls.require_host_cert),
+        host_ca,
+        host_crl,
         most,
         per_address,
         starts = starts.per_second,
@@ -1184,7 +1200,7 @@ fn accept(listener: TcpListener, shared: &Arc<Shared>, close: &SyncSender<TcpStr
                 let number = state.number();
                 match stream.try_clone() {
                     Ok(clone) => {
-                        state.open.insert(number, clone);
+                        state.open.insert(number, Arc::new(clone));
                         *state.addresses.entry(address).or_default() += 1;
                         Ok(Open {
                             shared: Arc::clone(shared),
@@ -1278,7 +1294,11 @@ fn serve_connection(stream: TcpStream, open: Open) {
     )]
     let _ = stream.set_write_timeout(Some(within));
     let deadline = Instant::now() + within;
-    let stream = match Control::accept(stream, open.shared.tls.as_ref(), deadline) {
+    let config = open
+        .shared
+        .server()
+        .map(|server| Arc::clone(&server.config));
+    let stream = match Control::accept(stream, config, deadline) {
         Ok(stream) => stream,
         Err(error) => {
             debug!(
@@ -1394,18 +1414,25 @@ fn host(stream: Control, open: &Open, room: Room, lease: Option<Lease>) {
     if !open.may_host {
         return refuse(&stream, shared, "this address may not host rooms");
     }
-    if shared.tls.as_ref().is_some_and(|tls| tls.require_host_cert) && !stream.authenticated_host()
+    let chain = stream.host_chain();
+    // A reload either checks this registration or completes before we check its chain.
+    let server = shared.server();
+    if server
+        .as_ref()
+        .is_some_and(|tls| !tls.permits(chain.as_ref()))
     {
+        drop(server);
         return refuse(
             &stream,
             shared,
             "hosting requires a trusted client certificate",
         );
     }
-    // Drawn before the lock, and used only for a room no one holds.
+    // Drawn before locking the rooms, and used only for a room no one holds.
     let new = match random() {
         Ok(bytes) => Lease(bytes),
         Err(error) => {
+            drop(server);
             warn!(
                 code = codes::RELAY_RANDOM.as_str(),
                 "Can't make a room's lease: {error}"
@@ -1416,6 +1443,8 @@ fn host(stream: Control, open: &Open, room: Room, lease: Option<Lease>) {
     let (come, tickets) = mpsc::channel();
     let here = Host::Here {
         connection: open.number,
+        address: open.address,
+        chain,
         come,
     };
     let now = Instant::now();
@@ -1457,12 +1486,17 @@ fn host(stream: Control, open: &Open, room: Room, lease: Option<Lease>) {
         }
         result
     };
+    drop(server);
     let lease = match claimed {
         Ok(lease) => lease,
         Err(why) => return refuse(&stream, shared, &why),
     };
-    let writer = stream.try_clone().and_then(|writer| {
+    let reply = stream.try_clone().and_then(|writer| {
         writer.write_line(&format!("hosting {lease}"))?;
+        Ok(writer)
+    });
+    let unissued = reply.is_err() && lease == new;
+    let writer = reply.and_then(|writer| {
         thread::Builder::new()
             .name("gg-relay-host".to_owned())
             .spawn(move || write_tickets(writer, &tickets))
@@ -1482,10 +1516,20 @@ fn host(stream: Control, open: &Open, room: Room, lease: Option<Lease>) {
     // Leaving `Here` drops its `come`, which ends the writing thread. A host that never had its
     // lease can't take the room back, so its room isn't kept.
     let mut state = shared.lock();
-    let holds = state.rooms.get(&room).is_some_and(
-        |hosted| matches!(hosted.host, Host::Here { connection, .. } if connection == open.number),
-    );
-    if holds {
+    if let Some(Hosted {
+        host: Host::Here {
+            connection, chain, ..
+        },
+        ..
+    }) = state.rooms.get(&room)
+        && *connection == open.number
+    {
+        // An authenticated host that leaves must not retain tickets past a later revocation.
+        if chain.is_some() {
+            state
+                .waiting
+                .retain(|_, waiting| waiting.registration != open.number);
+        }
         if writer.is_ok() {
             state.keep_left(
                 room,
@@ -1498,6 +1542,18 @@ fn host(stream: Control, open: &Open, room: Room, lease: Option<Lease>) {
         } else {
             state.rooms.remove(&room);
         }
+    } else if unissued
+        && let Some(Hosted {
+            lease: held,
+            host: Host::Left { address, .. },
+        }) = state.rooms.get(&room)
+        && *held == new
+    {
+        // A reload withdrew this registration before the reply. Nobody got its new lease.
+        let address = *address;
+        state.rooms.remove(&room);
+        state.unkeep(address);
+        state.trim_left();
     }
     drop(state);
     shutdown_quietly(&stream.socket, Shutdown::Both);
@@ -1541,24 +1597,28 @@ fn join(stream: Control, open: Open, room: Room) {
     let (paired, pairing) = mpsc::channel();
     let told = {
         let mut state = open.shared.lock();
-        let told = match state.rooms.get(&room) {
-            Some(Hosted {
-                host: Host::Here { come, .. },
-                ..
-            }) => come.send(ticket).is_ok(),
-            _ => false,
-        };
-        if told {
+        if let Some(Hosted {
+            host: Host::Here {
+                come, connection, ..
+            },
+            ..
+        }) = state.rooms.get(&room)
+            && come.send(ticket).is_ok()
+        {
+            let registration = *connection;
             state.waiting.insert(
                 ticket,
                 Waiting {
                     room,
+                    registration,
                     joiner,
                     paired,
                 },
             );
+            true
+        } else {
+            false
         }
-        told
     };
     if !told {
         #[expect(
@@ -1652,6 +1712,7 @@ fn take(stream: Control, open: Open, ticket: &Ticket) {
         room,
         joiner,
         paired,
+        ..
     } = waiting;
     info!(
         code = codes::RELAY_PAIRED.as_str(),
@@ -1787,10 +1848,128 @@ fn end(shared: &Shared, number: u64, side: usize, bytes: u64, held: Duration) {
     );
 }
 
+/// End only registrations that lost authorization. Keep each lease as for a disconnect.
+/// A ticket becomes a pair under the same lock, so no cancelled ticket can later be taken.
+fn withdraw(shared: &Shared, server: &Server) -> usize {
+    // Do the certificate work outside the lock that also serves streams and datagrams.
+    let mut hosts: Vec<_> = shared
+        .lock()
+        .rooms
+        .iter()
+        .filter_map(|(&room, hosted)| match &hosted.host {
+            Host::Here {
+                connection,
+                address,
+                chain,
+                ..
+            } => Some((room, *connection, *address, chain.clone())),
+            Host::Left { .. } => None,
+        })
+        .collect();
+    hosts.retain(|(_, _, _, chain)| !server.permits(chain.as_ref()));
+    if hosts.is_empty() {
+        return 0;
+    }
+
+    // Use connection order when several leases compete for the same address's last slots.
+    hosts.sort_unstable_by_key(|&(_, connection, _, _)| connection);
+    let mut state = shared.lock();
+    let now = Instant::now();
+    let mut sockets = Vec::new();
+    let mut withdrawn = HashSet::new();
+    for (room, id, address, _) in hosts {
+        if let Some(Hosted {
+            host: Host::Here { connection, .. },
+            ..
+        }) = state.rooms.get(&room)
+            && *connection == id
+        {
+            withdrawn.insert(id);
+            if let Some(socket) = state.open.get(&id) {
+                sockets.push(Arc::clone(socket));
+            }
+            state.keep_left(
+                room,
+                address,
+                now,
+                shared.times.kept,
+                shared.limits.per_address,
+                shared.times.most_kept,
+            );
+        }
+    }
+    state
+        .waiting
+        .retain(|_, waiting| !withdrawn.contains(&waiting.registration));
+    drop(state);
+    for socket in sockets {
+        shutdown_quietly(&socket, Shutdown::Both);
+    }
+    withdrawn.len()
+}
+
+/// Only this thread publishes trust changes. Keep serving the last parsed files on read or
+/// parse errors. Their certificates and CRLs can still expire.
+fn refresh(shared: &Shared, tls: &RwLock<Server>, warned: &mut bool, check_expiry: bool) {
+    let current = tls.read().unwrap_or_else(PoisonError::into_inner);
+    match current.replacement() {
+        Ok(Some(server)) => {
+            drop(current);
+            let mut current = tls.write().unwrap_or_else(PoisonError::into_inner);
+            let closed = withdraw(shared, &server);
+            *current = server;
+            drop(current);
+            *warned = false;
+            info!(
+                code = codes::RELAY_TRUST.as_str(),
+                closed, "Reloaded host trust"
+            );
+            return;
+        }
+        Ok(None) => *warned = false,
+        Err(error) => {
+            if !*warned {
+                warn!(
+                    code = codes::RELAY_TRUST.as_str(),
+                    "Kept previous host trust: {error}"
+                );
+                *warned = true;
+            }
+        }
+    }
+    if check_expiry {
+        let closed = withdraw(shared, &current);
+        if closed > 0 {
+            info!(
+                code = codes::RELAY_TRUST.as_str(),
+                closed, "Closed expired host registrations"
+            );
+        }
+    }
+}
+
 /// Frees rooms kept past [`Times::kept`] and full address buckets every [`WAKE`].
 fn free(shared: &Shared) {
+    let hosts = shared.tls.as_ref().filter(|tls| {
+        tls.read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .requires_certificate()
+    });
+    let mut polled = Instant::now();
+    let mut checked = polled;
+    let mut warned = false;
     while !shared.stopping.load(Ordering::SeqCst) {
         thread::sleep(WAKE);
+        if let Some(tls) = hosts
+            && polled.elapsed() >= Duration::from_secs(1)
+        {
+            polled = Instant::now();
+            let check_expiry = checked.elapsed() >= Duration::from_secs(30);
+            if check_expiry {
+                checked = polled;
+            }
+            refresh(shared, tls, &mut warned, check_expiry);
+        }
         let mut state = shared.lock();
         let now = Instant::now();
         state.free_lapsed(shared.times.kept, now);
@@ -2141,7 +2320,12 @@ mod tests {
                 room,
                 Hosted {
                     lease: Lease([connection as u8; 32]),
-                    host: Host::Here { connection, come },
+                    host: Host::Here {
+                        connection,
+                        address: ip_a,
+                        chain: None,
+                        come,
+                    },
                 },
             );
         };

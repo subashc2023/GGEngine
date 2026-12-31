@@ -1886,6 +1886,13 @@ A game can also host and join sessions from its own UI, so its players need no f
     - Only an explicit `--host` or `--serve` with one `--relay tls://host:port` takes
       `--relay-host-cert` and `--relay-host-key`. The host reads both files once before listening.
       Never put these credentials in a game package. See [deployment](apps/relay/gg-relay.service).
+    - `--host-crl` requires a current signed revocation list for each issuer in the chain.
+      A missing list, a bad signature or a list past its next update denies that chain.
+    - The relay polls the host trust files every second. It rechecks registered hosts on a
+      change and every 30 seconds for expiry. An unreadable or malformed update leaves the
+      previous files in effect.
+    - Losing authorization ends the registration and cancels its pending tickets. The usual
+      lease still applies. Established pairs keep their streams and datagrams.
     - `--host-ip` also limits registrations and reclaims by source IP. Everyone sharing an IP
       passes the same address check. Neither check applies to joins or ticket pickups.
   - Packets go direct by UDP hole punching where the routers let them. They go direct only while

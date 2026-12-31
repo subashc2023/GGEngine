@@ -15,6 +15,7 @@ gg-sha256.workspace = true
 getrandom.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
+rustls-webpki.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
