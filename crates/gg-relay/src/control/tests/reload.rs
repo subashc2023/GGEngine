@@ -408,3 +408,76 @@ fn hosts_need_a_current_crl_signed_by_their_issuer() {
         relay.stop();
     }
 }
+
+#[test]
+fn lifecycle_alerts_follow_active_trust() {
+    // The logger belongs to the process. Keep the other relays' events out of these counts.
+    const CHILD: &str = "GG_RELAY_LIFECYCLE_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "control::tests::reload::lifecycle_alerts_follow_active_trust",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("RUST_LOG", "info")
+            .env("NO_COLOR", "1")
+            .output()
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{log}");
+        for (field, count) in [
+            ("role=host status=expired", 1),
+            ("[relay.crl]", 1),
+            ("status=unhealthy", 1),
+            ("status=healthy", 2),
+            ("reason=lower_number", 1),
+            ("reason=number_reused", 1),
+            ("reason=earlier_this_update", 1),
+            ("[relay.crl_rollback]", 3),
+        ] {
+            assert_eq!(log.matches(field).count(), count, "{field} in {log}");
+        }
+        return;
+    }
+
+    gg_core::log::init("relay", None, true);
+    let issuer = ca();
+    let files = Files::trusted(&issuer.pem(), &crl_until(&issuer, 2, &[], 2021));
+    let current = files.load(true).unwrap();
+    let mut params = CertificateParams::default();
+    params.not_after = date_time_ymd(2021, 1, 1);
+    let expired = params
+        .signed_by(&KeyPair::generate().unwrap(), &issuer)
+        .unwrap();
+    let chain: HostChain = Arc::from([expired.der().clone()]);
+    let hosts = [chain.clone(), chain];
+    let mut monitor = Monitor::default();
+    monitor.check(&current, &hosts);
+    let state = files.0.join("crl.state");
+    let saved = fs::read(&state).unwrap();
+    fs::write(&state, []).unwrap();
+    monitor.check(&current, &hosts);
+    monitor.check(&current, &hosts);
+    fs::write(&state, saved).unwrap();
+    monitor.check(&current, &hosts);
+
+    // A rejected update must not suppress a different failure at the next poll.
+    for bad in [
+        String::new(),
+        crl(&issuer, 1, &[]),
+        crl(&issuer, 2, &[]),
+        dated_crl(&issuer, 3.into(), &[], 2019, 4096),
+    ] {
+        files.put("crl", &bad);
+        let error = current.replacement().err().unwrap();
+        monitor.rejected(&error);
+        monitor.rejected(&error);
+        monitor.check(&current, &hosts);
+    }
+    files.put("crl", &crl(&issuer, 3, &[]));
+    let next = current.replacement().unwrap().unwrap();
+    assert!(monitor.accepted());
+    monitor.check(&next, &[]);
+}

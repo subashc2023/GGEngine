@@ -3,6 +3,14 @@ gg_diag::codes! {
     RELAY_START = "relay.start";
     /// The relay reloaded host trust, kept the previous files or withdrew registrations.
     RELAY_TRUST = "relay.trust";
+    /// A relay or host certificate needs attention.
+    RELAY_CERTIFICATE = "relay.certificate";
+    /// A host revocation list is due for renewal or outside its validity period.
+    RELAY_CRL = "relay.crl";
+    /// The relay refused an older or conflicting host revocation list.
+    RELAY_CRL_ROLLBACK = "relay.crl_rollback";
+    /// The relay checked, loaded or saved its persistent revocation history.
+    RELAY_CRL_STATE = "relay.crl_state";
     /// The relay listens on IPv4 only, because IPv6 can't be bound.
     RELAY_IPV6 = "relay.ipv6";
     /// The relay can't accept a connection, or start its thread.

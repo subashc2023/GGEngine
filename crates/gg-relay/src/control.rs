@@ -16,7 +16,7 @@ use rustls::{
 };
 
 mod trust;
-pub(crate) use trust::{HostChain, Server, server};
+pub(crate) use trust::{HostChain, Monitor, Server, server};
 
 use super::ANSWER;
 
@@ -29,7 +29,7 @@ fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, format!("relay TLS: {error}"))
 }
 
-fn credentials(cert: &Path, key: &Path) -> io::Result<Arc<SingleCertAndKey>> {
+fn credentials(cert: &Path, key: &Path) -> io::Result<CertifiedKey> {
     let chain = CertificateDer::pem_file_iter(cert)
         .map_err(invalid)?
         .collect::<Result<Vec<_>, _>>()
@@ -43,10 +43,9 @@ fn credentials(cert: &Path, key: &Path) -> io::Result<Arc<SingleCertAndKey>> {
 fn certified(
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
-) -> io::Result<Arc<SingleCertAndKey>> {
+) -> io::Result<CertifiedKey> {
     let provider = rustls::crypto::aws_lc_rs::default_provider();
-    let key = CertifiedKey::from_der(chain, key, &provider).map_err(invalid)?;
-    Ok(Arc::new(SingleCertAndKey::from(key)))
+    CertifiedKey::from_der(chain, key, &provider).map_err(invalid)
 }
 
 /// The certificate chain and private key a relay operator authorized to host rooms.
@@ -62,7 +61,7 @@ impl std::fmt::Debug for HostIdentity {
 impl HostIdentity {
     /// Reads a leaf-first PEM client chain and its unencrypted PEM private key.
     pub fn from_pem(cert: &Path, key: &Path) -> io::Result<Self> {
-        credentials(cert, key).map(Self)
+        Ok(Self(Arc::new(credentials(cert, key)?.into())))
     }
 }
 
@@ -382,8 +381,8 @@ mod tests {
             name: name("relay.test:7800").unwrap(),
             config: client_config(roots).unwrap(),
         };
-        let resolver = certified(vec![cert], key).unwrap();
-        (Server::new(resolver, host_ca, Vec::new()).unwrap(), client)
+        let identity = Arc::new(certified(vec![cert], key).unwrap());
+        (Server::new(identity, host_ca, Vec::new()).unwrap(), client)
     }
 
     fn start(server: Server) -> crate::Relay {
@@ -415,7 +414,9 @@ mod tests {
         let key = KeyPair::generate().unwrap();
         let cert = params.signed_by(&key, ca).unwrap();
         let der = PrivateKeyDer::Pkcs8(key.serialize_der().into());
-        HostIdentity(certified(vec![cert.der().clone()], der).unwrap())
+        HostIdentity(Arc::new(
+            certified(vec![cert.der().clone()], der).unwrap().into(),
+        ))
     }
 
     fn host_identity() -> (CertificateDer<'static>, HostIdentity) {

@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gg_core::files::{read_file, write_whole};
 use gg_sha256::digest;
@@ -20,6 +21,8 @@ pub(super) struct Store {
     // Lock a stable file because each save replaces the state file.
     lock: File,
     state: PathBuf,
+    // Only the reload thread checks or changes this, including across trust replacements.
+    save_failed: AtomicBool,
 }
 
 impl Store {
@@ -37,9 +40,10 @@ impl Store {
         let store = Self {
             lock,
             state: dir.join("crl.state"),
+            save_failed: AtomicBool::new(false),
         };
         let history = if store.exists()? {
-            let history = decode(&read_file(&store.state, MAX_BYTES as u64 + 1)?)?;
+            let history = store.read()?;
             // The first run could have stopped between the rename and the marker.
             store.mark_initialized()?;
             history
@@ -49,7 +53,48 @@ impl Store {
         Ok((store, history))
     }
 
+    /// Check what a restart would read without repairing the marker or replacing the history.
+    pub(super) fn check(&self, expected: &History) -> io::Result<()> {
+        let lock = regular(&self.state.with_file_name("crl.lock"))?
+            .ok_or_else(|| invalid("missing crl.lock"))?;
+        let held = self.lock.metadata()?;
+        if held.len() != 1 || lock.len() != 1 {
+            return Err(invalid("invalid crl.lock marker"));
+        }
+        if lock.permissions().readonly() {
+            return Err(invalid("read-only crl.lock"));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (held.dev(), held.ino()) != (lock.dev(), lock.ino()) {
+                return Err(invalid("crl.lock was replaced"));
+            }
+            let dir = self.state.with_file_name(".");
+            if fs::metadata(dir)?.permissions().readonly() {
+                return Err(invalid("read-only CRL state directory"));
+            }
+        }
+        let state = regular(&self.state)?.ok_or_else(|| invalid("missing crl.state"))?;
+        if state.permissions().readonly() {
+            return Err(invalid("read-only crl.state"));
+        }
+        if &self.read()? != expected {
+            return Err(invalid("crl.state differs from the relay's CRL history"));
+        }
+        if self.save_failed.load(Ordering::Relaxed) {
+            return Err(invalid("the last CRL history write or sync failed"));
+        }
+        Ok(())
+    }
+
+    fn read(&self) -> io::Result<History> {
+        decode(&read_file(&self.state, MAX_BYTES as u64 + 1)?)
+    }
+
     pub(super) fn save(&self, history: &History) -> io::Result<()> {
+        // Restoring an older file that matches memory cannot demonstrate that saves work.
+        self.save_failed.store(true, Ordering::Relaxed);
         if !(1..=MOST).contains(&history.len()) {
             return Err(invalid(format!("CRL history needs 1 to {MOST} issuers")));
         }
@@ -73,17 +118,21 @@ impl Store {
             && let Err(error) = File::open(dir).and_then(|file| file.sync_all())
         {
             tracing::warn!(
-                code = crate::codes::RELAY_TRUST.as_str(),
+                code = crate::codes::RELAY_CRL_STATE.as_str(),
+                status = "unhealthy",
+                operation = "sync",
                 path = %dir.display(),
                 %error,
                 "Could not sync the CRL state directory"
             );
+            return Ok(());
         }
+        self.save_failed.store(false, Ordering::Relaxed);
         Ok(())
     }
 
     fn exists(&self) -> io::Result<bool> {
-        let exists = regular(&self.state)?;
+        let exists = regular(&self.state)?.is_some();
         match self.lock.metadata()?.len() {
             1 if !exists => Err(invalid("missing crl.state in an initialized directory")),
             0 | 1 => Ok(exists),
@@ -102,10 +151,10 @@ impl Store {
 }
 
 /// Refuse links before write_whole can follow one or update a shared inode in place.
-fn regular(path: &Path) -> io::Result<bool> {
+fn regular(path: &Path) -> io::Result<Option<fs::Metadata>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     if !metadata.is_file() {
@@ -115,7 +164,7 @@ fn regular(path: &Path) -> io::Result<bool> {
     if std::os::unix::fs::MetadataExt::nlink(&metadata) != 1 {
         return Err(invalid(format!("hard link at {}", path.display())));
     }
-    Ok(true)
+    Ok(Some(metadata))
 }
 
 fn decode(bytes: &[u8]) -> io::Result<History> {
@@ -143,4 +192,56 @@ fn decode(bytes: &[u8]) -> io::Result<History> {
         history.insert(issuer, version);
     }
     Ok(history)
+}
+
+#[test]
+fn checks_detect_damage_and_an_older_valid_history_without_repairing_either() {
+    let id = u64::from_ne_bytes(crate::random().unwrap()[..8].try_into().unwrap());
+    let dir = std::env::temp_dir().join(format!("gg-crl-{id}"));
+    fs::create_dir(&dir).unwrap();
+    let (store, mut history) = Store::open(&dir).unwrap();
+    let version = Version {
+        number: [1; 20],
+        issued: 1,
+        content: [2; 32],
+    };
+    history.insert([3; 32], version);
+    store.save(&history).unwrap();
+    let old = fs::read(&store.state).unwrap();
+    history.insert([4; 32], version);
+    store.save(&history).unwrap();
+    let current = fs::read(&store.state).unwrap();
+    store.check(&history).unwrap();
+    for bad in [old, vec![0]] {
+        fs::write(&store.state, &bad).unwrap();
+        assert!(store.check(&history).is_err());
+        assert_eq!(fs::read(&store.state).unwrap(), bad);
+    }
+    fs::remove_file(&store.state).unwrap();
+    assert!(store.check(&history).is_err());
+    fs::write(&store.state, current).unwrap();
+    store.check(&history).unwrap();
+    let permissions = fs::metadata(&store.state).unwrap().permissions();
+    let mut locked = permissions.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&store.state, locked).unwrap();
+    assert!(store.check(&history).is_err());
+    assert!(store.save(&history).is_err());
+    fs::set_permissions(&store.state, permissions).unwrap();
+    assert!(store.check(&history).is_err());
+    store.save(&history).unwrap();
+    store.check(&history).unwrap();
+    store.lock.set_len(0).unwrap();
+    assert!(store.check(&history).is_err());
+    assert_eq!(store.lock.metadata().unwrap().len(), 0);
+    #[cfg(unix)]
+    {
+        store.lock.set_len(1).unwrap();
+        let lock = dir.join("crl.lock");
+        fs::remove_file(&lock).unwrap();
+        fs::write(lock, [0]).unwrap();
+        assert!(store.check(&history).is_err());
+    }
+    drop(store);
+    fs::remove_dir_all(dir).unwrap();
 }

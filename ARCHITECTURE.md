@@ -1895,6 +1895,9 @@ A game can also host and join sessions from its own UI, so its players need no f
     - The relay polls the host trust files every second. It rechecks registered hosts on a
       change and every 30 seconds for expiry. A failed update keeps the previous trust
       in effect, including its expiration times.
+    - Monitoring checks the active certificates and lists even on an idle relay. It compares
+      saved history with the relay's copy without changing either. The verifier still
+      enforces certificate validity and CRL freshness on each host's chain.
     - Losing authorization ends the registration and cancels its pending tickets. The usual
       lease still applies. Established pairs keep their streams and datagrams.
     - `--host-ip` also limits registrations and reclaims by source IP. Everyone sharing an IP

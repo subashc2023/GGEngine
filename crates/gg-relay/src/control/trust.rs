@@ -1,6 +1,6 @@
 //! The relay's TLS identity stays fixed while its host authorities and revocations change.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,7 +9,8 @@ use gg_sha256::digest;
 use rustls::pki_types::{
     CertificateDer, CertificateRevocationListDer, SubjectPublicKeyInfoDer, UnixTime, pem::PemObject,
 };
-use rustls::server::{ResolvesServerCert, WebPkiClientVerifier, danger::ClientCertVerifier};
+use rustls::server::{WebPkiClientVerifier, danger::ClientCertVerifier};
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{RootCertStore, ServerConfig};
 use webpki::{BorrowedCertRevocationList, CertRevocationList, RawPublicKeyEntity};
 use x509_parser::{
@@ -19,14 +20,19 @@ use x509_parser::{
 };
 
 use super::{ALPN, HOST_ALPN, credentials, invalid};
+pub(crate) use monitor::Monitor;
+use monitor::{Certificate, Fault};
 use store::Store;
 
+mod monitor;
 mod store;
 
 pub(crate) type HostChain = Arc<[CertificateDer<'static>]>;
 
 pub(crate) struct Server {
     pub(crate) config: Arc<ServerConfig>,
+    identity: Arc<CertifiedKey>,
+    certificates: Vec<Certificate>,
     verifier: Option<Arc<dyn ClientCertVerifier>>,
     trust: Option<Trust>,
 }
@@ -34,6 +40,8 @@ pub(crate) struct Server {
 struct Trust {
     files: Files,
     history: History,
+    // Only the active lists have deadlines. History also includes retired issuers.
+    updates: BTreeMap<[u8; 32], i64>,
     store: Option<Arc<Store>>,
 }
 
@@ -52,7 +60,11 @@ struct Version {
 }
 
 impl Version {
-    fn read(der: &[u8], signers: Option<&Signers<'_>>) -> io::Result<Self> {
+    fn read(
+        der: &[u8],
+        issuer: [u8; 32],
+        signers: Option<&Signers<'_>>,
+    ) -> io::Result<(Self, i64)> {
         let (rest, list) = parse_x509_crl(der).map_err(invalid)?;
         if !rest.is_empty() {
             return Err(invalid("trailing data after host CRL"));
@@ -71,8 +83,18 @@ impl Version {
             .ok_or_else(|| invalid("host CRL number exceeds 20 bytes"))?;
         number[start..].copy_from_slice(&bytes);
         let issued = list.last_update().timestamp();
+        let next = list
+            .next_update()
+            .ok_or_else(|| invalid("missing host CRL nextUpdate"))?
+            .timestamp();
         if issued > UnixTime::now().as_secs() as i64 {
-            return Err(invalid("host CRL thisUpdate is in the future"));
+            return Err(Fault::Future {
+                issuer,
+                number,
+                issued,
+                next,
+            }
+            .into());
         }
         if let Some(signers) = signers {
             // A client may never supply the key that advances persistent history.
@@ -92,21 +114,33 @@ impl Version {
             }
             verify_signature(&list, signer)?;
         }
-        Ok(Self {
-            number,
-            issued,
-            content: digest(list.tbs_cert_list.as_ref()),
-        })
+        Ok((
+            Self {
+                number,
+                issued,
+                content: digest(list.tbs_cert_list.as_ref()),
+            },
+            next,
+        ))
     }
 
-    fn check(self, old: Self) -> io::Result<()> {
-        if self.number < old.number || self.issued < old.issued {
-            return Err(invalid("host CRL rollback: number or thisUpdate decreased"));
+    fn check(self, issuer: [u8; 32], old: Self) -> io::Result<()> {
+        let reason = if self.number < old.number {
+            "lower_number"
+        } else if self.issued < old.issued {
+            "earlier_this_update"
+        } else if self.number == old.number && self.content != old.content {
+            "number_reused"
+        } else {
+            return Ok(());
+        };
+        Err(Fault::Rollback {
+            issuer,
+            reason,
+            old,
+            candidate: self,
         }
-        if self.number == old.number && self.content != old.content {
-            return Err(invalid("host CRL number reused for different contents"));
-        }
-        Ok(())
+        .into())
     }
 }
 
@@ -165,7 +199,7 @@ impl Files {
 
     fn build(
         self,
-        resolver: Arc<dyn ResolvesServerCert>,
+        identity: Arc<CertifiedKey>,
         previous: &History,
         store: Option<Arc<Store>>,
     ) -> io::Result<Server> {
@@ -174,6 +208,8 @@ impl Files {
             .map_err(invalid)?;
         let mut crls = Vec::new();
         let mut history = previous.clone();
+        let mut updates = BTreeMap::new();
+        let mut certificates = Vec::new();
         if self.crl.is_some() {
             let pem = self.lists.as_ref().unwrap_or(&self.authorities);
             crls = CertificateRevocationListDer::pem_slice_iter(pem)
@@ -185,7 +221,6 @@ impl Files {
             }
             // A separate list bundle may pin intermediate signing keys. Only the CA
             // file supplies roots to rustls, even if the list bundle includes certificates.
-            let mut certificates = Vec::new();
             let signers = if store.is_some() {
                 if let Some(pem) = &self.lists {
                     certificates = CertificateDer::pem_slice_iter(pem)
@@ -197,7 +232,6 @@ impl Files {
                 None
             };
             // webpki uses the first matching list. Never let an old list hide a later one.
-            let mut issuers = HashSet::new();
             for der in &crls {
                 let list = CertRevocationList::from(
                     BorrowedCertRevocationList::from_der(der).map_err(invalid)?,
@@ -208,28 +242,35 @@ impl Files {
                     ));
                 }
                 let issuer = digest(list.issuer());
-                if !issuers.insert(issuer) {
+                let (version, next) = Version::read(der, issuer, signers.as_ref())?;
+                if updates.insert(issuer, next).is_some() {
                     return Err(invalid("--host-crl takes only one list per issuer"));
                 }
-                let version = Version::read(der, signers.as_ref())?;
                 if let Some(old) = history.insert(issuer, version) {
-                    version.check(old)?;
+                    version.check(issuer, old)?;
                 }
             }
         }
-        let mut server = Server::new(resolver, Some(roots), crls)?;
+        let mut server = Server::new(identity, Some(roots), crls)?;
+        server.certificates.extend(
+            certificates
+                .iter()
+                .map(|der| Certificate::read("host_signer", der)),
+        );
         // Validate the whole candidate before committing any issuer. One thread publishes
         // updates, and an I/O failure leaves the active verifier and its history untouched.
         if let Some(store) = &store
             && history != *previous
         {
-            store
-                .save(&history)
-                .map_err(|error| invalid(format!("saving --host-crl-state: {error}")))?;
+            store.save(&history).map_err(|error| Fault::State {
+                operation: "save",
+                error,
+            })?;
         }
         server.trust = Some(Trust {
             files: self,
             history,
+            updates,
             store,
         });
         Ok(server)
@@ -265,39 +306,43 @@ pub(crate) fn server(
     if host_crl_state.is_some() && host_crl.is_none() {
         return Err(invalid("--host-crl-state requires --host-crl"));
     }
-    let resolver = credentials(cert, key)?;
+    let identity = Arc::new(credentials(cert, key)?);
     match host_ca {
         Some(ca) => {
             let files = Files::read(ca, host_crl)?;
             let (store, history) = match host_crl_state {
                 Some(dir) => {
-                    let (store, history) = Store::open(dir).map_err(|error| {
-                        invalid(format!(
-                            "opening --host-crl-state {}: {error}",
-                            dir.display()
-                        ))
+                    let (store, history) = Store::open(dir).map_err(|error| Fault::State {
+                        operation: "open",
+                        error: invalid(format!("{}: {error}", dir.display())),
                     })?;
                     (Some(Arc::new(store)), history)
                 }
                 None => (None, History::new()),
             };
-            files.build(resolver, &history, store)
+            files.build(identity, &history, store)
         }
         None if host_crl.is_some() => Err(invalid("--host-crl requires --host-ca")),
-        None => Server::new(resolver, None, Vec::new()),
+        None => Server::new(identity, None, Vec::new()),
     }
 }
 
 impl Server {
     pub(super) fn new(
-        resolver: Arc<dyn ResolvesServerCert>,
+        identity: Arc<CertifiedKey>,
         host_ca: Option<Vec<CertificateDer<'static>>>,
         crls: Vec<CertificateRevocationListDer<'static>>,
     ) -> io::Result<Self> {
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut certificates: Vec<_> = identity
+            .cert
+            .iter()
+            .map(|der| Certificate::read("relay", der))
+            .collect();
         let verifier = if let Some(certs) = host_ca {
             let mut roots = RootCertStore::empty();
             for cert in certs {
+                certificates.push(Certificate::read("host_ca", &cert));
                 roots.add(cert).map_err(invalid)?;
             }
             // Joiners and ticket pickups share this listener. Only registrations require a chain.
@@ -321,7 +366,7 @@ impl Server {
                     .clone()
                     .unwrap_or_else(WebPkiClientVerifier::no_client_auth),
             )
-            .with_cert_resolver(resolver);
+            .with_cert_resolver(Arc::new(SingleCertAndKey::from(Arc::clone(&identity))));
         config.alpn_protocols = vec![ALPN.to_vec()];
         if verifier.is_some() {
             config.alpn_protocols.push(HOST_ALPN.to_vec());
@@ -330,6 +375,8 @@ impl Server {
         }
         Ok(Self {
             config: Arc::new(config),
+            identity,
+            certificates,
             verifier,
             trust: None,
         })
@@ -362,7 +409,7 @@ impl Server {
         }
         files
             .build(
-                Arc::clone(&self.config.cert_resolver),
+                Arc::clone(&self.identity),
                 &trust.history,
                 trust.store.clone(),
             )

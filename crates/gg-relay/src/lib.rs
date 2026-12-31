@@ -21,6 +21,8 @@
 //! With `--host-crl`, supply one current, signed and numbered certificate revocation list per
 //! issuer in each host's chain. The relay remembers each issuer's latest list across reloads.
 //! `--host-crl-state` keeps that history across restarts. Established pairs stay connected.
+//! See the [service guide](../../../apps/relay/gg-relay.service) for certificate warnings,
+//! CRL deadlines, rollback alerts and saved history checks.
 //!
 //! The protocol's lines each end in `\n` and hold at most [`MAX_LINE`] bytes:
 //!
@@ -832,6 +834,9 @@ Each end of a pair may send, a second and in a burst:
   datagrams      {datagram_rate:>4}      {datagram_burst:>5}      dropped past them
   their bytes    {bytes_rate:>4} KiB  {bytes_burst:>5} KiB  dropped past them
 
+With TLS, the relay warns 30 days before certificate expiry and 24 hours before a CRL
+needs renewal. Watch relay.certificate, relay.crl, relay.crl_rollback and relay.crl_state.
+
 Environment:
   RUST_LOG             The log filter, such as `debug`
 
@@ -905,6 +910,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
             host_crl.as_deref(),
             host_crl_state.as_deref(),
         )
+        .inspect_err(control::Monitor::startup_error)
         .map(Some),
         (None, None) => Ok(None),
         _ => unreachable!("parse requires both TLS files together"),

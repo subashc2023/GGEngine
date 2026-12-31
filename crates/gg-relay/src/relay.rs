@@ -30,7 +30,7 @@ use super::{
     ANSWER, BIND, BOUND, Control, DATAGRAM, ENDS, IDLE, KEEP, KEPT, Lease, Limits, MAX_DATAGRAM,
     MOST_KEPT, PROOF, PROVE, Proof, Rate, Room, SILENT, TAKE, Ticket, Token, VERSION, answer,
     codes,
-    control::{HostChain, Server},
+    control::{HostChain, Monitor, Server},
     random, read_line,
 };
 
@@ -1852,7 +1852,7 @@ fn end(shared: &Shared, number: u64, side: usize, bytes: u64, held: Duration) {
 
 /// End only registrations that lost authorization. Keep each lease as for a disconnect.
 /// A ticket becomes a pair under the same lock, so no cancelled ticket can later be taken.
-fn withdraw(shared: &Shared, server: &Server) -> usize {
+fn withdraw(shared: &Shared, server: &Server) -> (usize, Vec<HostChain>) {
     // Do the certificate work outside the lock that also serves streams and datagrams.
     let mut hosts: Vec<_> = shared
         .lock()
@@ -1868,18 +1868,25 @@ fn withdraw(shared: &Shared, server: &Server) -> usize {
             Host::Left { .. } => None,
         })
         .collect();
-    hosts.retain(|(_, _, _, chain)| !server.permits(chain.as_ref()));
+    // Report even an expiring host that this check withdraws. Keep the chains until
+    // after publication so logging and parsing cannot delay authorization changes.
+    let mut chains = Vec::with_capacity(hosts.len());
+    hosts.retain_mut(|(_, _, _, chain)| {
+        let permitted = server.permits(chain.as_ref());
+        chains.extend(chain.take());
+        !permitted
+    });
     if hosts.is_empty() {
-        return 0;
+        return (0, chains);
     }
 
     // Use connection order when several leases compete for the same address's last slots.
-    hosts.sort_unstable_by_key(|&(_, connection, _, _)| connection);
+    hosts.sort_unstable_by_key(|&(_, connection, ..)| connection);
     let mut state = shared.lock();
     let now = Instant::now();
     let mut sockets = Vec::new();
     let mut withdrawn = HashSet::new();
-    for (room, id, address, _) in hosts {
+    for (room, id, address, ..) in hosts {
         if let Some(Hosted {
             host: Host::Here { connection, .. },
             ..
@@ -1907,62 +1914,67 @@ fn withdraw(shared: &Shared, server: &Server) -> usize {
     for socket in sockets {
         shutdown_quietly(&socket, Shutdown::Both);
     }
-    withdrawn.len()
+    (withdrawn.len(), chains)
 }
 
 /// Only this thread publishes trust changes. Keep serving the last parsed files on read or
 /// parse errors. Their certificates and CRLs can still expire.
-fn refresh(shared: &Shared, tls: &RwLock<Server>, warned: &mut bool, check_expiry: bool) {
+fn refresh(shared: &Shared, tls: &RwLock<Server>, monitor: &mut Monitor, check_expiry: bool) {
     let current = tls.read().unwrap_or_else(PoisonError::into_inner);
-    match current.replacement() {
+    let recovered = match current.replacement() {
         Ok(Some(server)) => {
             drop(current);
             let mut current = tls.write().unwrap_or_else(PoisonError::into_inner);
-            let closed = withdraw(shared, &server);
+            let (closed, chains) = withdraw(shared, &server);
             *current = server;
-            drop(current);
-            *warned = false;
+            let current = std::sync::RwLockWriteGuard::downgrade(current);
             info!(
                 code = codes::RELAY_TRUST.as_str(),
                 closed, "Reloaded host trust"
             );
+            monitor.accepted();
+            monitor.check(&current, &chains);
             return;
         }
-        Ok(None) => *warned = false,
+        Ok(None) => monitor.accepted(),
         Err(error) => {
-            if !*warned {
-                warn!(
-                    code = codes::RELAY_TRUST.as_str(),
-                    "Kept previous host trust: {error}"
-                );
-                *warned = true;
-            }
+            monitor.rejected(&error);
+            false
         }
+    };
+    if recovered {
+        info!(
+            code = codes::RELAY_TRUST.as_str(),
+            "Host trust files match active trust again"
+        );
     }
-    if check_expiry {
-        let closed = withdraw(shared, &current);
+    if check_expiry || recovered {
+        let (closed, chains) = if current.requires_certificate() {
+            withdraw(shared, &current)
+        } else {
+            (0, Vec::new())
+        };
         if closed > 0 {
             info!(
                 code = codes::RELAY_TRUST.as_str(),
                 closed, "Closed expired host registrations"
             );
         }
+        monitor.check(&current, &chains);
     }
 }
 
 /// Frees rooms kept past [`Times::kept`] and full address buckets every [`WAKE`].
 fn free(shared: &Shared) {
-    let hosts = shared.tls.as_ref().filter(|tls| {
-        tls.read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .requires_certificate()
-    });
+    let mut monitor = Monitor::default();
+    if let Some(server) = shared.server() {
+        monitor.check(&server, &[]);
+    }
     let mut polled = Instant::now();
     let mut checked = polled;
-    let mut warned = false;
     while !shared.stopping.load(Ordering::SeqCst) {
         thread::sleep(WAKE);
-        if let Some(tls) = hosts
+        if let Some(tls) = &shared.tls
             && polled.elapsed() >= Duration::from_secs(1)
         {
             polled = Instant::now();
@@ -1970,7 +1982,7 @@ fn free(shared: &Shared) {
             if check_expiry {
                 checked = polled;
             }
-            refresh(shared, tls, &mut warned, check_expiry);
+            refresh(shared, tls, &mut monitor, check_expiry);
         }
         let mut state = shared.lock();
         let now = Instant::now();

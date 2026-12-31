@@ -68,10 +68,33 @@
 # retired ones. Missing state after initialization, damaged history or a rollback stops
 # startup. Restore the latest state and supply a current bundle before retrying.
 #
-# Check relay.trust for reload errors and how many registrations closed. A failed
-# reload keeps the previous bundle. A lower number, earlier issue time or changed
-# signed fields at the same number rejects the whole update. The relay still checks
-# signatures and expiry against each host's chain. Omitting --host-crl disables revocation checks.
+# Monitor the journal with journalctl -u gg-relay -f. The relay checks loaded credentials
+# at startup, after reloads and every 30 seconds. Repeated warnings for the same credential
+# and status appear daily. Dates are Unix seconds. remaining_secs is negative past expiry.
+#
+# relay.certificate warns within 30 days of expiry. Match fingerprint to the certificate's
+# SHA-256 in lowercase hex. role names the relay chain (relay), a host root (host_ca),
+# a pinned intermediate (host_signer) or a registered host's leaf (host). Check the clock
+# for not_yet_valid and inspect the certificate for unknown. Restart after renewing the
+# relay chain. Replace host trust files live.
+#
+# relay.crl warns within 24 hours of nextUpdate. Publish a newer signed list before expiry.
+# An expired list prevents hosting through its issuer. The relay rechecks registered hosts
+# even if the files on disk are unreadable. Omitting --host-crl disables revocation checks.
+#
+# relay.crl_rollback reports the issuer, previous and attempted numbers in hex, and issue
+# times. A lower number, earlier issue time or changed signed fields at the same number
+# rejects the whole update. Supply a newer list. Keep the saved history intact.
+# Check relay.trust for file errors, successful reloads and how many registrations closed.
+# A failed reload keeps the previous bundle.
+#
+# relay.crl_state reports memory_only without --host-crl-state when lists are enabled.
+# With persistence, expect healthy at startup, on recovery and hourly. issuers includes
+# retired names and active counts current lists. For unhealthy, check the lock, permissions
+# and history before restarting. The periodic check reads the files without testing writes.
+# A failed save blocks the new bundle. A directory sync failure follows the rename, so
+# the new bundle takes effect but may not survive a crash. After either failure, check
+# storage and publish a newer list. Only a successful save clears the failure while running.
 #
 # Give each host its own short-lived TLS client certificate and key outside the game's assets.
 # For example, start a Shards server with files readable only by its service account.
