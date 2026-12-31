@@ -45,10 +45,13 @@ impl Files {
     fn new() -> Self {
         let id = u64::from_ne_bytes(crate::random().unwrap()[..8].try_into().unwrap());
         let dir = std::env::temp_dir().join(format!("gg-relay-{id}"));
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&dir).unwrap();
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        }
+        #[cfg(not(unix))]
+        fs::create_dir(&dir).unwrap();
         Self(dir)
     }
 

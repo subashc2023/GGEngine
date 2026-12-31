@@ -2380,8 +2380,19 @@ mod tests {
         let _real_time = crate::testing::real_time();
         let mut server = Node::serving(Context::seeded(1), Game::default());
         let mut clients = [server.joining(2)];
+        // Repeat the loss and jitter on each link when measuring a single second.
+        server.server().random = 1;
+        clients[0].client().random = 2;
         until(&mut server, &mut clients, |server, clients| {
             clients[0].joined() && server.server().clients[0].newest.is_some()
+        });
+        // The first input proves only one direction. Wait for a state sent after it
+        // and for the client to catch up. Jumping to a newer state skips ticks.
+        let joined = server.stepper.ticks;
+        until(&mut server, &mut clients, |server, clients| {
+            clients[0].client().settled(joined)
+                && clients[0].stepper.ticks >= server.stepper.ticks
+                && (clients[0].client().lead - LEAD as f64).abs() < 0.5
         });
         clients[0].minimized = true;
         let clock = server.clock.clone();
@@ -2389,7 +2400,6 @@ mod tests {
         until(&mut server, &mut clients, |_, _| {
             clock.now() - start >= Duration::from_secs(1)
         });
-        // It also makes up what it was behind by as it joined.
         let ran = clients[0].stepper.ran() - before;
         assert!((56..=72).contains(&ran), "{ran} ticks in a second");
         until(&mut server, &mut clients, |_, clients| {
