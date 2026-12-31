@@ -7,10 +7,15 @@
 //! and datagrams both ways. It reads none of them, because the runs seal them under keys of their
 //! own.
 //!
-//! Use [`Endpoint`] for a game's configured relay. `tls://host:port` requires TLS 1.3 with ALPN
-//! `gg-relay/2` and a certificate for that host. The relay takes a PEM chain and private key
+//! Use [`Endpoint`] for a game's configured relay. `tls://host:port` requires TLS 1.3 and
+//! a certificate for that host. The relay takes a PEM chain and private key
 //! (`--tls-cert`, `--tls-key`). It takes no plain registrations in this mode. Bare `host:port`
 //! and [`serve`] keep the original plain protocol.
+//!
+//! TLS negotiates ALPN `gg-relay/2` except for [`Endpoint::host_with_identity`], which requires
+//! `gg-relay/2-host`. Only a relay with `--host-ca` accepts that protocol. It requires both that
+//! protocol and a client certificate from a listed authority for every `host`, even with a lease.
+//! A `join` or `take` needs no client certificate. The lines and datagrams stay the same.
 //!
 //! The protocol's lines each end in `\n` and hold at most [`MAX_LINE`] bytes:
 //!
@@ -100,6 +105,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
+pub use control::HostIdentity;
 use control::{Client, Control};
 pub use relay::{Relay, key, serve, serve_keeping};
 
@@ -383,7 +389,19 @@ impl<'a> Endpoint<'a> {
 
     /// Like [`Hosting::start`], using this endpoint's transport for registration and tickets.
     pub fn host(&self, room: Room, lease: Option<&Lease>) -> io::Result<Hosting> {
-        Hosting::register(self.address, self.tls.clone(), room, lease)
+        Hosting::register(self.address, self.tls.as_ref(), None, room, lease)
+    }
+
+    /// Registers or reclaims a room with a client certificate, only at a relay requiring one.
+    ///
+    /// The identity stays on this TLS connection. Joins and ticket pickups never use it.
+    pub fn host_with_identity(
+        &self,
+        room: Room,
+        lease: Option<&Lease>,
+        identity: &HostIdentity,
+    ) -> io::Result<Hosting> {
+        Hosting::register(self.address, self.tls.as_ref(), Some(identity), room, lease)
     }
 
     /// Like [`join`], using this endpoint's transport.
@@ -437,17 +455,28 @@ impl Hosting {
     /// held or kept for another lease. Also fails if `relay` names no address, if no address takes
     /// the connection within 5 s, or if writing or reading the answer within 5 s fails.
     pub fn start(relay: impl ToSocketAddrs, room: Room, lease: Option<&Lease>) -> io::Result<Self> {
-        Self::register(relay, None, room, lease)
+        Self::register(relay, None, None, room, lease)
     }
 
     fn register(
         relay: impl ToSocketAddrs,
-        tls: Option<Client>,
+        tls: Option<&Client>,
+        identity: Option<&HostIdentity>,
         room: Room,
         lease: Option<&Lease>,
     ) -> io::Result<Self> {
+        let registration = match (tls, identity) {
+            (None, Some(_)) => {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "a host identity requires a tls:// relay",
+                ));
+            }
+            (Some(client), Some(identity)) => Some(client.for_host(identity)),
+            (_, None) => None,
+        };
         let (socket, address) = open(relay)?;
-        let stream = Control::connect(socket, tls.as_ref())?;
+        let stream = Control::connect(socket, registration.as_ref().or(tls))?;
         let line = match lease {
             Some(lease) => format!("{VERSION} host {room} {lease}"),
             None => format!("{VERSION} host {room}"),
@@ -461,7 +490,10 @@ impl Hosting {
         let now = Instant::now();
         Ok(Self {
             stream,
-            pickup: Pickup { address, tls },
+            pickup: Pickup {
+                address,
+                tls: tls.cloned(),
+            },
             lease,
             partial: Vec::new(),
             heard: now,
@@ -763,6 +795,10 @@ Options:
                        leaf first. Clients use tls://HOST:PORT and verify HOST and the chain.
   --tls-key <FILE>     Unencrypted PEM private key for --tls-cert. Supply both or neither.
                        Without them the relay accepts only plain text registration.
+  --host-ca <FILE>     Require a client certificate from this dedicated PEM CA bundle to
+                       register or reclaim rooms. Requires TLS. Joiners need no certificate.
+                       Hosts use --relay-host-cert and --relay-host-key. If --host-ip is
+                       also set, hosts must pass both checks.
   --host-ip <IP>       Only this source IP may register or reclaim rooms. Repeat for more.
                        Default: any address. Joiners can always come from any address.
                        A shared router or proxy grants every host behind it the same access.
@@ -797,6 +833,7 @@ Exits 1 if it can't load TLS files or listen, and 2 on bad arguments.
 struct Options {
     listen: String,
     host_ips: HashSet<IpAddr>,
+    host_ca: Option<PathBuf>,
     tls_cert: Option<PathBuf>,
     tls_key: Option<PathBuf>,
     limits: Limits,
@@ -820,6 +857,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let Options {
         listen,
         host_ips,
+        host_ca,
         tls_cert,
         tls_key,
         limits,
@@ -844,7 +882,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     });
     gg_core::log::init("relay", (!journal).then_some(logs.as_path()), true);
     let tls = match (tls_cert, tls_key) {
-        (Some(cert), Some(key)) => control::server(&cert, &key).map(Some),
+        (Some(cert), Some(key)) => control::server(&cert, &key, host_ca.as_deref()).map(Some),
         (None, None) => Ok(None),
         _ => unreachable!("parse requires both TLS files together"),
     };
@@ -870,6 +908,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
     let mut options = Options {
         listen: LISTEN.to_owned(),
         host_ips: HashSet::new(),
+        host_ca: None,
         tls_cert: None,
         tls_key: None,
         limits: Limits::default(),
@@ -903,11 +942,11 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
         match flag {
             "-h" | "--help" => return Ok(None),
             "--listen" => options.listen = value()?,
-            "--tls-cert" | "--tls-key" => {
-                let path = if flag == "--tls-cert" {
-                    &mut options.tls_cert
-                } else {
-                    &mut options.tls_key
+            "--tls-cert" | "--tls-key" | "--host-ca" => {
+                let path = match flag {
+                    "--tls-cert" => &mut options.tls_cert,
+                    "--tls-key" => &mut options.tls_key,
+                    _ => &mut options.host_ca,
                 };
                 let given = value()?;
                 if given.is_empty() || path.is_some() {
@@ -941,6 +980,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
     }
     if options.tls_cert.is_some() != options.tls_key.is_some() {
         return Err("give `--tls-cert` and `--tls-key` together".to_owned());
+    }
+    if options.host_ca.is_some() && options.tls_cert.is_none() {
+        return Err("`--host-ca` requires `--tls-cert` and `--tls-key`".to_owned());
     }
     if options.journal && options.logs.is_some() {
         return Err("`--journal` writes no JSON log, so it takes no `--logs`".to_owned());

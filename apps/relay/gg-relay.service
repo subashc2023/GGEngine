@@ -30,8 +30,24 @@
 # Use tls://relay.example.com:7800 in project.ron or --relay on every run. Use the name on the
 # certificate. The relay and its clients never switch between TLS and plain text on that port.
 #
-# By default any client may host a room. For fixed game servers, append --host-ip IP to ExecStart
-# for each trusted source IP. Everyone sharing one can host. The setting leaves joins open.
+# By default any client may host a room. To restrict hosting, add this to the TLS drop-in
+# and append --host-ca %d/hosts to its ExecStart line.
+#
+#     LoadCredential=hosts:/etc/gg-relay/host-ca.pem
+#
+# Trust only a dedicated CA's public certificate in hosts. Keep its signing key off the relay.
+# Give each host its own short-lived TLS client certificate and key outside the game's assets.
+# For example, start a Shards server with files readable only by its service account.
+#
+#     gg-shards --serve --relay tls://relay.example.com:7800 \
+#         --relay-host-cert /etc/shards/host.pem --relay-host-key /etc/shards/host.key
+#
+# Restart the host to load renewed files. Every valid client certificate from a listed CA may
+# host. The relay checks at registration and reclaim, without revocation lists. To remove an
+# issuer, replace the CA bundle and restart the relay. A restart ends current sessions.
+# For fixed game servers, append --host-ip IP to ExecStart for each trusted source IP. Everyone
+# sharing an IP passes its address check. With both options a host must pass both checks.
+# Joiners need neither a client certificate nor a listed address.
 # At the default log level (info), watch relay.refused for admission limits, relay.limited for
 # traffic limits and relay.accept for socket or thread failures. Check relay.start for the rates.
 # --starts and --starts-per-address set new connections per second. Allow for shared routers.

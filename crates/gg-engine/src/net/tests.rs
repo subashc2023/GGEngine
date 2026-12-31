@@ -2921,10 +2921,7 @@ fn below_dynamic(ip: &str) -> gg_relay::Relay {
 }
 
 fn relayed(at: &str, game: impl Fn() -> Game) -> (Peer, Peer) {
-    let listen = Listen {
-        address: None,
-        relay: Some(at.to_owned()),
-    };
+    let listen = Listen::through(at.to_owned());
     let mut host = Peer::new(&Net::Host(listen), Context::seeded(1), game());
     assert_eq!(host.net().listening, None);
     let endpoint = Endpoint::Relay(at.to_owned());
@@ -3311,10 +3308,7 @@ fn a_run_with_the_code_but_not_the_key_can_t_pose_as_the_host() {
     let refused = client.recv_timeout(PATIENCE).expect("an end");
     let refused = refused.err().expect("refused");
     assert_eq!(refused.kind(), ErrorKind::PermissionDenied, "{refused}");
-    let listen = Listen {
-        address: None,
-        relay: Some(at),
-    };
+    let listen = Listen::through(at);
     let mut host = Peer::new(&Net::Host(listen), Context::seeded(1), Game::default());
     until_phase(&mut host, |phase| {
         matches!(phase, Some(SessionPhase::Unreachable { .. }))
@@ -3354,10 +3348,7 @@ fn a_server_restarted_with_its_key_s_file_keeps_its_code_and_its_room() {
     let relay = gg_relay::serve_keeping("127.0.0.1:0", gg_relay::Limits::default(), kept);
     let relay = relay.expect("a relay");
     let at = relay.address().to_string();
-    let listen = Listen {
-        address: None,
-        relay: Some(at.clone()),
-    };
+    let listen = Listen::through(at.clone());
     let scratch = crate::dirs::tests::Scratch::new("restarted-server");
     let path = scratch.0.join("server.key");
     let kept_key = || match given(&Net::Serve(listen.clone()), None, Some(&path)) {
@@ -3589,10 +3580,7 @@ fn peers_of_both_families_play_through_a_relay_at_both() {
     let _unpunched = Unpunched::new();
     let relay = below_dynamic("[::]");
     let port = relay.address().port();
-    let listen = Listen {
-        address: None,
-        relay: Some(format!("127.0.0.1:{port}")),
-    };
+    let listen = Listen::through(format!("127.0.0.1:{port}"));
     let mut host = Peer::new(&Net::Host(listen), Context::seeded(1), Game::default());
     let endpoint = Endpoint::Relay(format!("[::1]:{port}"));
     let mut joiner = Peer::new(&Net::Join(endpoint), Context::seeded(2), Game::default());

@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gg_core::{Error, Result};
-use gg_relay::{Joined, Token};
+use gg_relay::{HostIdentity, Joined, Token};
 use tracing::{info, warn};
 
 #[cfg(not(test))]
@@ -226,12 +226,22 @@ fn allowed() -> Duration {
 /// A connection past the caps on handshakes under way ([`DIRECT`]) is refused as it comes.
 /// Refused connections and handshakes log as `net.refused` at a bounded rate ([`WARNINGS`]).
 ///
-/// Fails with `net.start` if it can't listen there or start either thread.
+/// Fails with `net.start` if it can't load the relay credentials, listen there or start either thread.
 pub(super) fn listen(
     at: &Listen,
     what: &'static str,
     key: Key,
 ) -> Result<(Accepted, Option<SocketAddr>)> {
+    // Load once, before opening even a direct listener. Every retry uses the same credentials.
+    let identity = at
+        .identity
+        .as_ref()
+        .map(|files| HostIdentity::from_pem(&files.cert, &files.key))
+        .transpose()
+        .map_err(|error| {
+            let why = "can't load the relay host's `--relay-host-cert` and `--relay-host-key`";
+            Error::new(codes::NET_START, why).with_source(error)
+        })?;
     let (shaken, handshaken) = mpsc::channel();
     let session = Arc::new(());
     let heard = Heard::default();
@@ -266,7 +276,7 @@ pub(super) fn listen(
         let (relay, kept, heard) = (relay.clone(), Arc::downgrade(&session), heard.clone());
         thread::Builder::new()
             .name("gg-net-relay".to_owned())
-            .spawn(move || register(&relay, &taker, &kept, &heard))
+            .spawn(move || register(&relay, identity.as_ref(), &taker, &kept, &heard))
             .map_err(started)?;
     }
     let accepted = Accepted {
@@ -398,14 +408,21 @@ fn waits_after(error: &io::Error) -> bool {
 /// again with the lease the relay last gave it, which takes back the room the relay keeps for it
 /// ([`gg_relay::Endpoint::host`]). A relay refuses the room while the host it lost still holds it.
 /// Logs `net.relay` once each time. Notes in `heard` whether the room is registered, or why not.
-fn register(relay: &str, taker: &Taker, kept: &Weak<()>, heard: &Heard) {
+fn register(
+    relay: &str,
+    identity: Option<&HostIdentity>,
+    taker: &Taker,
+    kept: &Weak<()>,
+    heard: &Heard,
+) {
     let (what, room) = (taker.what, taker.key.code().room());
     let mut warned = false;
     let mut lease = None;
     while kept.strong_count() > 0 {
-        let lost = match gg_relay::Endpoint::new(relay)
-            .and_then(|endpoint| endpoint.host(room, lease.as_ref()))
-        {
+        let lost = match gg_relay::Endpoint::new(relay).and_then(|endpoint| match identity {
+            Some(identity) => endpoint.host_with_identity(room, lease.as_ref(), identity),
+            None => endpoint.host(room, lease.as_ref()),
+        }) {
             Ok(mut hosting) => {
                 lease = Some(hosting.lease());
                 info!(relay, "Registered the session at its relay, for {what}");
@@ -987,6 +1004,20 @@ pub(super) fn connect(
 mod tests {
     use super::super::tests::PATIENCE;
     use super::*;
+
+    #[test]
+    fn unreadable_host_credentials_stop_the_session_before_it_listens() {
+        let scratch = crate::dirs::tests::Scratch::new("relay-identity");
+        let mut at = Listen::through("tls://relay.example.com:7800".to_owned());
+        at.address = Some("127.0.0.1:0".to_owned());
+        at.identity = Some(crate::args::RelayIdentity {
+            cert: scratch.0.join("missing.pem"),
+            key: scratch.0.join("missing.key"),
+        });
+        let error = listen(&at, "tests", secure::TESTED).err().expect("no host");
+        assert_eq!(error.code(), "net.start");
+        assert!(error.to_string().contains("--relay-host-cert"), "{error}");
+    }
 
     /// A listening run takes at most [`PER_ADDRESS`] handshakes from one address, [`DIRECT`] in
     /// all, and [`RELAYED`] through its relay. Each place comes back as its slot drops.

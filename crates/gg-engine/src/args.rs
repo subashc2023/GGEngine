@@ -105,15 +105,33 @@ pub(crate) enum Net {
 pub(crate) struct Listen {
     pub(crate) address: Option<String>,
     pub(crate) relay: Option<String>,
+    /// Only an explicit host or server can present credentials at its chosen TLS relay.
+    pub(crate) identity: Option<RelayIdentity>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RelayIdentity {
+    pub(crate) cert: PathBuf,
+    pub(crate) key: PathBuf,
 }
 
 impl Listen {
+    /// Hosting through the game's relay, without a client certificate.
+    pub(crate) fn through(relay: String) -> Self {
+        Self {
+            address: None,
+            relay: Some(relay),
+            identity: None,
+        }
+    }
+
     /// Listening only at `address`.
     #[cfg(test)]
     pub(crate) fn at(address: &str) -> Self {
         Self {
             address: Some(address.to_owned()),
             relay: None,
+            identity: None,
         }
     }
 }
@@ -196,7 +214,7 @@ pub(crate) enum Dump {
 }
 
 /// The run flags a replay refuses, because a replay renders, records and serves nothing.
-const NOT_REPLAYED: [&str; 31] = [
+const NOT_REPLAYED: [&str; 33] = [
     "--record",
     "--restore",
     "--headless",
@@ -223,6 +241,8 @@ const NOT_REPLAYED: [&str; 31] = [
     "--serve",
     "--connect",
     "--relay",
+    "--relay-host-cert",
+    "--relay-host-key",
     "--code",
     "--key",
     "--rollback",
@@ -312,6 +332,12 @@ diverge log `net.desync`, the joiner `net.desync_field`, naming the field and va
                       for registration. The game checks the relay's certificate against the system's
                       trusted roots. A bare `host:port` registers in plain text. The code finds the
                       session's room. Packets go direct where the routers let them, else through it
+  --relay-host-cert <FILE>
+                      Present this PEM client certificate chain, leaf first, when registering at a
+                      relay with --host-ca. Requires --host or --serve and --relay tls://HOST:PORT
+  --relay-host-key <FILE>
+                      Unencrypted PEM private key for --relay-host-cert. Give both files together.
+                      Keep the key private and outside game assets. It is separate from --key
   --code <CODE>       The session's code, 20 digits and letters as `7KQ2-9XMB-4TZD-P0WH-3RNA`, which
                       its host or server prints on stdout (`code <CODE>`): only runs given it take
                       part, only what they send reaches them, and only the run that holds the key it
@@ -415,7 +441,7 @@ fn parse_with(
     let mut not_replayed = None;
     // The session flag, its address if given, and the relay.
     let mut session: Option<(End, Option<String>)> = None;
-    let mut relay = None;
+    let mut relay = RelayArgs::default();
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
         let arg = match arg.into_string() {
@@ -509,6 +535,7 @@ fn parse_with(
              takes no `{flag}`"
         )));
     }
+    let (relay, identity) = relay.finish(session.as_ref().map(|(end, _)| *end))?;
     parsed.net = match session {
         // The relay for sessions started from the game's own UI.
         None => {
@@ -529,8 +556,16 @@ fn parse_with(
                     end.flag()
                 )));
             }
-            (End::Host, address, relay) => Net::Host(Listen { address, relay }),
-            (End::Serve, address, relay) => Net::Serve(Listen { address, relay }),
+            (End::Host, address, relay) => Net::Host(Listen {
+                address,
+                relay,
+                identity,
+            }),
+            (End::Serve, address, relay) => Net::Serve(Listen {
+                address,
+                relay,
+                identity,
+            }),
             (End::Join, Some(address), None) => Net::Join(Endpoint::Address(address)),
             (End::Join, None, Some(relay)) => Net::Join(Endpoint::Relay(relay)),
             (End::Connect, Some(address), None) => Net::Connect(Endpoint::Address(address)),
@@ -582,7 +617,8 @@ pub(crate) fn again(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
                 let address = |next: &OsString| !next.to_string_lossy().starts_with('-');
                 let _ = args.next_if(|next| !valued && address(next));
             }
-            "--code" | "--link" | "--restore" | "--record" => {
+            "--code" | "--link" | "--restore" | "--record" | "--relay-host-cert"
+            | "--relay-host-key" => {
                 let _ = args.next_if(|_| !valued);
             }
             _ => again.push(arg),
@@ -728,11 +764,49 @@ fn determinism(
     Ok(true)
 }
 
-/// Like `option`, for networking flags except the session flags `parse` takes. `--relay` goes
-/// into `relay`.
+/// The host's credentials and destination may come before its session flag.
+#[derive(Default)]
+struct RelayArgs {
+    address: Option<String>,
+    repeated: bool,
+    cert: Option<PathBuf>,
+    key: Option<PathBuf>,
+}
+
+impl RelayArgs {
+    fn finish(self, end: Option<End>) -> Result<(Option<String>, Option<RelayIdentity>)> {
+        let identity = match (self.cert, self.key) {
+            (None, None) => None,
+            (Some(cert), Some(key)) => {
+                // The last --relay normally wins. A credential must have one clear destination.
+                if self.repeated
+                    || !matches!(end, Some(End::Host | End::Serve))
+                    || !self.address.as_deref().is_some_and(|address| {
+                        address.starts_with("tls://") && crate::package::is_relay(address)
+                    })
+                {
+                    return Err(bad(
+                        "`--relay-host-cert` and `--relay-host-key` need `--host` or `--serve` \
+                         with one `--relay tls://host:port`"
+                            .to_owned(),
+                    ));
+                }
+                Some(RelayIdentity { cert, key })
+            }
+            _ => {
+                return Err(bad(
+                    "give `--relay-host-cert` and `--relay-host-key` together".to_owned(),
+                ));
+            }
+        };
+        Ok((self.address, identity))
+    }
+}
+
+/// Like `option`, for networking flags except the session flags `parse` takes.
 fn networking(
     parsed: &mut Args,
-    relay: &mut Option<String>,
+    relay: &mut RelayArgs,
     flag: &str,
     value_of: &mut impl FnMut(&str) -> Result<String>,
 ) -> Result<bool> {
@@ -748,7 +822,19 @@ fn networking(
                 ))
             })?);
         }
-        "--relay" => *relay = Some(value_of(flag)?),
+        "--relay" => relay.repeated |= relay.address.replace(value_of(flag)?).is_some(),
+        "--relay-host-cert" | "--relay-host-key" => {
+            let path = if flag == "--relay-host-cert" {
+                &mut relay.cert
+            } else {
+                &mut relay.key
+            };
+            let file = value_of(flag)?;
+            if path.is_some() || file.is_empty() || file.starts_with("--") {
+                return Err(bad(format!("give `{flag}` once with a file")));
+            }
+            *path = Some(file.into());
+        }
         // Not echoed in its error, because the code is nearly a session's key.
         "--code" => {
             parsed.code = Some(value_of(flag)?.parse().map_err(|why| {
@@ -1029,6 +1115,16 @@ mod tests {
             (
                 &["--join", "--relay", "r:1", "--code", code, "--rollback"],
                 &["--relay", "r:1"],
+            ),
+            (
+                &[
+                    "--host",
+                    "--relay=tls://r:1",
+                    "--relay-host-cert",
+                    "host.pem",
+                    "--relay-host-key=host.key",
+                ],
+                &["--relay=tls://r:1"],
             ),
             (&["--host", "a:1", "--link", "1,2,3"], &[]),
             // A key's file is left out like an address, and so is `--key` alone.
@@ -1321,6 +1417,8 @@ mod tests {
                 "--serve",
                 "--connect",
                 "--relay",
+                "--relay-host-cert",
+                "--relay-host-key",
                 "--code",
                 "--mods",
             ]
@@ -1349,6 +1447,7 @@ mod tests {
                 Net::Host(Listen {
                     address: None,
                     relay: relay.clone(),
+                    identity: None,
                 }),
             ),
             (
@@ -1356,6 +1455,7 @@ mod tests {
                 Net::Serve(Listen {
                     address: Some("0.0.0.0:7700".to_owned()),
                     relay: relay.clone(),
+                    identity: None,
                 }),
             ),
             (
@@ -1367,6 +1467,7 @@ mod tests {
                 Net::Host(Listen {
                     address: None,
                     relay: Some(tls.to_owned()),
+                    identity: None,
                 }),
             ),
             (
@@ -1407,6 +1508,47 @@ mod tests {
         ] {
             let error = parse_strs(&[args, &key[..]].concat()).unwrap_err();
             assert_eq!(error.code(), "engine.args", "{args:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn only_an_explicit_host_or_server_can_use_credentials_at_one_tls_relay() {
+        let files = ["--relay-host-key=host.key", "--relay-host-cert", "host.pem"];
+        let tls = "--relay=tls://relay.example.com:7800";
+        for end in ["--host", "--serve"] {
+            let args = [&files[..], &[end, "0.0.0.0:7700", tls, "--key"]].concat();
+            let parsed = parse_strs(&args).unwrap().unwrap();
+            assert_eq!(parsed.key, Some(KeyFile::BesideSettings));
+            let Some(Net::Host(at) | Net::Serve(at)) = parsed.net else {
+                panic!("a host or server");
+            };
+            let identity = at.identity.unwrap();
+            assert_eq!(identity.cert, PathBuf::from("host.pem"));
+            assert_eq!(identity.key, PathBuf::from("host.key"));
+        }
+        for flags in [
+            &[tls][..],
+            &["--host", "127.0.0.1:0"],
+            &["--host", "--relay=relay.example.com:7800"],
+            &["--host", "--relay=tls://relay.example.com:0"],
+            &["--join", tls, "--key"],
+            &["--connect", tls, "--key"],
+            &["--serve", "--relay=tls://other:1", tls],
+            &["--host", tls, "--relay-host-key=other.key"],
+            &["--host", tls, "--relay-host-cert=other.pem"],
+        ] {
+            let args = [flags, &files].concat();
+            assert!(parse_strs(&args).is_err(), "{args:?}");
+        }
+        for flags in [
+            &files[..1],
+            &files[1..],
+            &["--relay-host-cert=", "--relay-host-key=host.key"],
+            &["--relay-host-key=", "--relay-host-cert=host.pem"],
+            &["--relay-host-key", "--relay-host-cert", "host.pem"],
+        ] {
+            let args = [flags, &["--serve", tls]].concat();
+            assert!(parse_strs(&args).is_err(), "{args:?}");
         }
     }
 

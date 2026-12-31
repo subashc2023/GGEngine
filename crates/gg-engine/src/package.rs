@@ -622,7 +622,7 @@ pub(crate) fn inside(path: &str) -> bool {
 }
 
 /// Whether `address` is a relay's `tls://host:port` or `host:port`, matching `gg_api::Project::check`.
-fn is_relay(address: &str) -> bool {
+pub(crate) fn is_relay(address: &str) -> bool {
     let address = address.strip_prefix("tls://").unwrap_or(address);
     let Some((host, port)) = address.rsplit_once(':') else {
         return false;

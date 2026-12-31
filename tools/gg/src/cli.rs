@@ -706,9 +706,18 @@ fn build_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 )));
             }
             if run.peers > 1
-                && let Some(flag) = ["--host", "--join", "--relay", "--code", "--key", "--record"]
-                    .into_iter()
-                    .find(|&flag| run.given(flag))
+                && let Some(flag) = [
+                    "--host",
+                    "--join",
+                    "--relay",
+                    "--relay-host-cert",
+                    "--relay-host-key",
+                    "--code",
+                    "--key",
+                    "--record",
+                ]
+                .into_iter()
+                .find(|&flag| run.given(flag))
             {
                 return Err(bad(format!(
                     "`--peers 2` gives the peers their `--host`, `--join` and `--key` itself, on \
@@ -2463,6 +2472,23 @@ mod tests {
                 "7KQ2-9XMB-4TZD-P0WH-3RNA",
             ],
             &["run", "a", "--peers", "2", "--", "--key", "a.key"],
+            &[
+                "run",
+                "a",
+                "--peers",
+                "2",
+                "--",
+                "--relay-host-cert=host.pem",
+            ],
+            &[
+                "run",
+                "a",
+                "--peers",
+                "2",
+                "--",
+                "--relay-host-key",
+                "host.key",
+            ],
             &["run", "a", "--peers", "2", "--", "--record=run.recording"],
             &[
                 "run",

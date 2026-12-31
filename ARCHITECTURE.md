@@ -1870,7 +1870,7 @@ A game can also host and join sessions from its own UI, so its players need no f
   - The relay sees the room. It can't find the code, nor read or forge what it carries.
   - A run given another code asks for a room no host holds. A run with the room but not the code
     fails the handshake. A run with the code but not the key that takes the room fails every
-    joiner's and client's handshake. The relay doesn't check the host's identity.
+    joiner's and client's handshake. Only the runs check the key that owns the session.
   - Use `tls://relay.example.com:7800` in the manifest or `--relay` for an internet relay.
     The relay takes `--tls-cert` and `--tls-key` together, reads them at startup and requires TLS 1.3
     on every TCP connection. The game verifies the configured name or IP. A TLS failure ends
@@ -1880,8 +1880,14 @@ A game can also host and join sessions from its own UI, so its players need no f
   - TLS protects the room, lease and tickets on the way to the relay. The host's registration
     stays in TLS. Each paired stream leaves TLS before the runs start Noise. UDP binds and proofs
     are unchanged. TLS authenticates the relay to a run. The runs still authenticate each other.
-  - An operator with fixed hosts can limit registrations and renewals by source IP with
-    `--host-ip`. That includes everyone sharing that IP. Joiners can come from any address.
+  - A relay accepts any host by default. With `--host-ca`, it checks a TLS client certificate
+    against a dedicated set of issuers on each registration and lease reclaim. This authorizes
+    hosting on the relay. It grants no particular room or session key.
+    - Only an explicit `--host` or `--serve` with one `--relay tls://host:port` takes
+      `--relay-host-cert` and `--relay-host-key`. The host reads both files once before listening.
+      Never put these credentials in a game package. See [deployment](apps/relay/gg-relay.service).
+    - `--host-ip` also limits registrations and reclaims by source IP. Everyone sharing an IP
+      passes the same address check. Neither check applies to joins or ticket pickups.
   - Packets go direct by UDP hole punching where the routers let them. They go direct only while
     both ends hear each other directly, so a path that works in only one direction is never taken.
     A direct path that stops, as while one end stops at a script's breakpoint, is probed until it

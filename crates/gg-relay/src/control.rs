@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
+use rustls::server::WebPkiClientVerifier;
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use rustls::{
     ClientConfig, ClientConnection, Connection, RootCertStore, ServerConfig, ServerConnection,
 };
@@ -18,34 +20,99 @@ use super::ANSWER;
 
 /// Require the relay's protocol before either side writes a control line.
 const ALPN: &[u8] = b"gg-relay/2";
+/// A host configured with credentials must never register at a relay that doesn't check them.
+const HOST_ALPN: &[u8] = b"gg-relay/2-host";
 
 fn invalid(error: impl std::fmt::Display) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, format!("relay TLS: {error}"))
 }
 
-pub(crate) fn server(cert: &Path, key: &Path) -> io::Result<Arc<ServerConfig>> {
-    let chain = CertificateDer::pem_file_iter(cert)
+fn certificates(file: &Path) -> io::Result<Vec<CertificateDer<'static>>> {
+    let chain = CertificateDer::pem_file_iter(file)
         .map_err(invalid)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(invalid)?;
+    if chain.is_empty() {
+        return Err(invalid("expected at least one PEM certificate"));
+    }
+    Ok(chain)
+}
+
+/// The certificate chain and private key a relay operator authorized to host rooms.
+#[derive(Clone)]
+pub struct HostIdentity(Arc<SingleCertAndKey>);
+
+impl std::fmt::Debug for HostIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostIdentity(..)")
+    }
+}
+
+impl HostIdentity {
+    /// Reads a leaf-first PEM client chain and its unencrypted PEM private key.
+    pub fn from_pem(cert: &Path, key: &Path) -> io::Result<Self> {
+        Self::new(
+            certificates(cert)?,
+            PrivateKeyDer::from_pem_file(key).map_err(invalid)?,
+        )
+    }
+
+    fn new(chain: Vec<CertificateDer<'static>>, key: PrivateKeyDer<'static>) -> io::Result<Self> {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let key = CertifiedKey::from_der(chain, key, &provider).map_err(invalid)?;
+        Ok(Self(Arc::new(SingleCertAndKey::from(key))))
+    }
+}
+
+pub(crate) struct Server {
+    config: Arc<ServerConfig>,
+    pub(crate) require_host_cert: bool,
+}
+
+pub(crate) fn server(cert: &Path, key: &Path, host_ca: Option<&Path>) -> io::Result<Server> {
+    let chain = certificates(cert)?;
     let key = PrivateKeyDer::from_pem_file(key).map_err(invalid)?;
-    server_config(chain, key)
+    let roots = host_ca.map(certificates).transpose()?;
+    server_config(chain, key, roots)
 }
 
 fn server_config(
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
-) -> io::Result<Arc<ServerConfig>> {
-    let mut config = ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .map_err(invalid)?
-    .with_no_client_auth()
-    .with_single_cert(chain, key)
-    .map_err(invalid)?;
+    host_ca: Option<Vec<CertificateDer<'static>>>,
+) -> io::Result<Server> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let require_host_cert = host_ca.is_some();
+    let verifier = if let Some(certs) = host_ca {
+        // Joiners and ticket pickups share this listener. Check the verified chain for each
+        // registration in relay::host, once we know which command the connection carries.
+        let mut roots = RootCertStore::empty();
+        for cert in certs {
+            roots.add(cert).map_err(invalid)?;
+        }
+        WebPkiClientVerifier::builder_with_provider(Arc::new(roots), Arc::clone(&provider))
+            .allow_unauthenticated()
+            .build()
+            .map_err(invalid)?
+    } else {
+        WebPkiClientVerifier::no_client_auth()
+    };
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(invalid)?
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(chain, key)
+        .map_err(invalid)?;
     config.alpn_protocols = vec![ALPN.to_vec()];
-    Ok(Arc::new(config))
+    if require_host_cert {
+        config.alpn_protocols.push(HOST_ALPN.to_vec());
+        // Check certificate validity anew on every registration, including a lease reclaim.
+        config.send_tls13_tickets = 0;
+    }
+    Ok(Server {
+        config: Arc::new(config),
+        require_host_cert,
+    })
 }
 
 /// The trust store and the original name, even when a ticket goes to an already resolved IP.
@@ -83,6 +150,18 @@ fn native() -> io::Result<Arc<ClientConfig>> {
 }
 
 impl Client {
+    pub(crate) fn for_host(&self, identity: &HostIdentity) -> Self {
+        // Keep credentials out of the shared trust configuration and the ticket pickup.
+        let mut config = (*self.config).clone();
+        config.client_auth_cert_resolver = identity.0.clone();
+        config.resumption = rustls::client::Resumption::disabled();
+        config.alpn_protocols = vec![HOST_ALPN.to_vec()];
+        Self {
+            name: self.name.clone(),
+            config: Arc::new(config),
+        }
+    }
+
     pub(crate) fn parse(address: &str) -> io::Result<(&str, Option<Self>)> {
         let Some(address) = address.strip_prefix("tls://") else {
             if address.contains("://") {
@@ -171,11 +250,11 @@ impl Control {
 
     pub(crate) fn accept(
         socket: TcpStream,
-        config: Option<&Arc<ServerConfig>>,
+        server: Option<&Server>,
         deadline: Instant,
     ) -> io::Result<Self> {
-        let tls = config
-            .map(|config| ServerConnection::new(Arc::clone(config)).map(Connection::from))
+        let tls = server
+            .map(|server| ServerConnection::new(Arc::clone(&server.config)).map(Connection::from))
             .transpose()
             .map_err(invalid)?;
         Self::start(socket, tls, deadline)
@@ -191,13 +270,24 @@ impl Control {
                 socket: &socket,
                 deadline,
             })?;
-            if conn.is_handshaking() || conn.alpn_protocol() != Some(ALPN) {
+            if conn.is_handshaking() || !matches!(conn.alpn_protocol(), Some(ALPN | HOST_ALPN)) {
                 return Err(invalid("the relay protocol was not negotiated"));
             }
         }
         Ok(Self {
             socket,
             tls: tls.map(|conn| Arc::new(Mutex::new(conn))),
+        })
+    }
+
+    /// Only after a completed server handshake with the operator's client verifier.
+    pub(crate) fn authenticated_host(&self) -> bool {
+        self.tls.as_ref().is_some_and(|tls| {
+            let conn = tls.lock().unwrap_or_else(PoisonError::into_inner);
+            conn.alpn_protocol() == Some(HOST_ALPN)
+                && conn
+                    .peer_certificates()
+                    .is_some_and(|chain| !chain.is_empty())
         })
     }
 
@@ -318,7 +408,11 @@ mod tests {
     const ROOM: Room = Room([42; 16]);
 
     // Trust only this test's certificate. The name is deliberately different from the socket's IP.
-    fn identity() -> (Arc<ServerConfig>, Client) {
+    fn identity() -> (Server, Client) {
+        relay_identity(None)
+    }
+
+    fn relay_identity(host_ca: Option<Vec<CertificateDer<'static>>>) -> (Server, Client) {
         let identity = rcgen::generate_simple_self_signed(vec!["relay.test".to_owned()]).unwrap();
         let cert = identity.cert.der().clone();
         let key =
@@ -329,10 +423,10 @@ mod tests {
             name: name("relay.test:7800").unwrap(),
             config: client_config(roots).unwrap(),
         };
-        (server_config(vec![cert], key).unwrap(), client)
+        (server_config(vec![cert], key, host_ca).unwrap(), client)
     }
 
-    fn start(server: Arc<ServerConfig>) -> crate::Relay {
+    fn start(server: Server) -> crate::Relay {
         relay::serve_for(
             "127.0.0.1:0",
             Limits::default(),
@@ -341,6 +435,68 @@ mod tests {
             Some(server),
         )
         .unwrap()
+    }
+
+    fn host_identity() -> (CertificateDer<'static>, HostIdentity) {
+        use rcgen::{
+            BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+        };
+
+        let mut ca = CertificateParams::default();
+        ca.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        let signer = KeyPair::generate().unwrap();
+        let root = ca.self_signed(&signer).unwrap();
+        let issuer = Issuer::new(ca, signer);
+        let mut host = CertificateParams::new(vec!["host.test".to_owned()]).unwrap();
+        host.extended_key_usages
+            .push(ExtendedKeyUsagePurpose::ClientAuth);
+        let key = KeyPair::generate().unwrap();
+        let cert = host.signed_by(&key, &issuer).unwrap();
+        let der = PrivateKeyDer::from_pem_slice(key.serialize_pem().as_bytes()).unwrap();
+        (
+            root.der().clone(),
+            HostIdentity::new(vec![cert.der().clone()], der).unwrap(),
+        )
+    }
+
+    #[test]
+    fn credentials_require_a_relay_that_checks_them() {
+        let (server, client) = identity();
+        let relay = start(server);
+        let at = relay.address().to_string();
+        let (_, host) = host_identity();
+        for tls in [None, Some(client)] {
+            let endpoint = Endpoint { address: &at, tls };
+            assert!(endpoint.host_with_identity(ROOM, None, &host).is_err());
+        }
+        assert_eq!(relay.holds()[2], 0);
+        relay.stop();
+    }
+
+    #[test]
+    fn a_host_certificate_does_not_replace_the_source_address_check() {
+        let (ca, host) = host_identity();
+        let (server, client) = relay_identity(Some(vec![ca]));
+        let relay = relay::serve_for(
+            "127.0.0.1:0",
+            Limits::default(),
+            relay::Times::default(),
+            ["192.0.2.1".parse().unwrap()].into(),
+            Some(server),
+        )
+        .unwrap();
+        let at = relay.address().to_string();
+        let endpoint = Endpoint {
+            address: &at,
+            tls: Some(client),
+        };
+        let refusal = endpoint
+            .host_with_identity(ROOM, None, &host)
+            .err()
+            .unwrap();
+        assert!(refusal.to_string().contains("address may not host"));
+        assert!(matches!(endpoint.join(ROOM), Ok(Joined::Unhosted)));
+        relay.stop();
     }
 
     #[test]
@@ -356,16 +512,67 @@ mod tests {
         let first = endpoint.host(ROOM, None).unwrap();
         let lease = first.lease();
         drop(first);
+        wait_for_disconnect(&relay);
+        let error = endpoint.host(ROOM, None).err().expect("a lease is needed");
+        assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+        let host = endpoint.host(ROOM, Some(&lease)).expect("reclaimed");
+        assert_eq!(host.lease(), lease);
+        assert_eq!(host.relay(), relay.address());
+        pair(&endpoint, host);
+        relay.stop();
+    }
+
+    #[test]
+    fn a_host_needs_a_trusted_certificate_even_when_reclaiming_with_a_lease() {
+        let (ca, host) = host_identity();
+        let (server, client) = relay_identity(Some(vec![ca]));
+        let relay = start(server);
+        let at = relay.address().to_string();
+        // Negotiating the host protocol without a client certificate grants no access.
+        let mut anonymous = client.clone();
+        Arc::make_mut(&mut anonymous.config).alpn_protocols = vec![HOST_ALPN.to_vec()];
+        let anonymous = Endpoint {
+            address: &at,
+            tls: Some(anonymous),
+        };
+        let endpoint = Endpoint {
+            address: &at,
+            tls: Some(client),
+        };
+        let (_, other) = host_identity();
+        let refused = |lease| {
+            for guest in [&endpoint, &anonymous] {
+                let error = guest.host(ROOM, lease).err().expect("no certificate");
+                assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
+                assert!(error.to_string().contains("trusted client certificate"));
+            }
+            assert!(endpoint.host_with_identity(ROOM, lease, &other).is_err());
+        };
+        refused(None);
+        assert_eq!(relay.holds()[2], 0);
+        let first = endpoint.host_with_identity(ROOM, None, &host).unwrap();
+        let lease = first.lease();
+        drop(first);
+        wait_for_disconnect(&relay);
+        refused(Some(&lease));
+        assert!(endpoint.host_with_identity(ROOM, None, &host).is_err());
+        let reclaimed = endpoint
+            .host_with_identity(ROOM, Some(&lease), &host)
+            .unwrap();
+        assert_eq!(reclaimed.lease(), lease);
+        pair(&endpoint, reclaimed);
+        relay.stop();
+    }
+
+    fn wait_for_disconnect(relay: &crate::Relay) {
         let start = Instant::now();
         while relay.holds()[0] > 0 {
             assert!(start.elapsed() < Duration::from_secs(20));
             thread::sleep(Duration::from_millis(10));
         }
-        let error = endpoint.host(ROOM, None).err().expect("a lease is needed");
-        assert_eq!(error.kind(), ErrorKind::ConnectionRefused);
-        let mut host = endpoint.host(ROOM, Some(&lease)).expect("reclaimed");
-        assert_eq!(host.lease(), lease);
-        assert_eq!(host.relay(), relay.address());
+    }
+
+    fn pair(endpoint: &Endpoint<'_>, mut host: Hosting) {
         let pickup = host.pickup();
         let deadline = Instant::now() + Duration::from_secs(30);
         thread::scope(|scope| {
@@ -394,8 +601,6 @@ mod tests {
             assert_eq!(&came, b"joiner");
             assert_ne!(taken.token, joining.join().unwrap());
         });
-        drop(host);
-        relay.stop();
     }
 
     #[test]

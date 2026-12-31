@@ -29,7 +29,7 @@ use tracing::{debug, info, warn};
 use super::{
     ANSWER, BIND, BOUND, Control, DATAGRAM, ENDS, IDLE, KEEP, KEPT, Lease, Limits, MAX_DATAGRAM,
     MOST_KEPT, PROOF, PROVE, Proof, Rate, Room, SILENT, TAKE, Ticket, Token, VERSION, answer,
-    codes, random, read_line,
+    codes, control::Server, random, read_line,
 };
 
 /// How often the relay frees rooms kept past [`Times::kept`], and how long a datagrams' thread
@@ -170,9 +170,9 @@ impl Default for Times {
 struct Shared {
     state: Mutex<State>,
     limits: Limits,
-    /// Exact, canonical source addresses. An empty set allows any host.
+    /// Exact, canonical source addresses. An empty set skips the address check.
     host_ips: HashSet<IpAddr>,
-    tls: Option<Arc<rustls::ServerConfig>>,
+    tls: Option<Server>,
     times: Times,
     /// The key of the relay's proofs ([`Shared::proof`]), 256 bits from the OS's secure generator.
     ///
@@ -742,7 +742,7 @@ pub(crate) fn serve_for(
     limits: Limits,
     times: Times,
     host_ips: HashSet<IpAddr>,
-    tls: Option<Arc<rustls::ServerConfig>>,
+    tls: Option<Server>,
 ) -> io::Result<Relay> {
     let rates = [
         limits.starts,
@@ -828,6 +828,7 @@ pub(crate) fn serve_for(
         address = %at,
         host_ips = shared.host_ips.len(),
         tls = shared.tls.is_some(),
+        host_ca = shared.tls.as_ref().is_some_and(|tls| tls.require_host_cert),
         most,
         per_address,
         starts = starts.per_second,
@@ -1392,6 +1393,14 @@ fn host(stream: Control, open: &Open, room: Room, lease: Option<Lease>) {
     let shared = &open.shared;
     if !open.may_host {
         return refuse(&stream, shared, "this address may not host rooms");
+    }
+    if shared.tls.as_ref().is_some_and(|tls| tls.require_host_cert) && !stream.authenticated_host()
+    {
+        return refuse(
+            &stream,
+            shared,
+            "hosting requires a trusted client certificate",
+        );
     }
     // Drawn before the lock, and used only for a room no one holds.
     let new = match random() {

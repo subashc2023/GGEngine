@@ -2407,10 +2407,7 @@ mod tests {
         let logged = crate::testing::logged();
         let relay = gg_relay::serve("127.0.0.1:0", gg_relay::Limits::default()).expect("a relay");
         let at = relay.address().to_string();
-        let listen = crate::args::Listen {
-            address: None,
-            relay: Some(at.clone()),
-        };
+        let listen = crate::args::Listen::through(at.clone());
         let node = |net, seed| {
             let cx = Context::seeded(seed);
             Node::of(&net, cx, Game::default(), Clock::default())
@@ -2469,10 +2466,7 @@ mod tests {
         let _unpunched = Unpunched::new();
         let relay = gg_relay::serve("127.0.0.1:0", gg_relay::Limits::default()).expect("a relay");
         let at = relay.address().to_string();
-        let listen = crate::args::Listen {
-            address: None,
-            relay: Some(at.clone()),
-        };
+        let listen = crate::args::Listen::through(at.clone());
         let node = |net, seed| {
             let cx = Context::seeded(seed);
             Node::of(&net, cx, Game::default(), Clock::default())

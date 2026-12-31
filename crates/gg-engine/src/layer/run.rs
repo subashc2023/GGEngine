@@ -433,10 +433,7 @@ impl Context {
         let key = Key::make().map_err(|error| {
             Error::new(codes::NET_START, "can't make the session's key").with_source(error)
         })?;
-        let net = Net::Host(Listen {
-            address: None,
-            relay: Some(relay),
-        });
+        let net = Net::Host(Listen::through(relay));
         self.start_session(&net, Given::Key(key))
     }
 

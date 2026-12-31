@@ -1122,6 +1122,7 @@ fn a_relay_s_arguments() {
     let default = Options {
         listen: LISTEN.to_owned(),
         host_ips: HashSet::new(),
+        host_ca: None,
         tls_cert: None,
         tls_key: None,
         limits: Limits::default(),
@@ -1135,6 +1136,7 @@ fn a_relay_s_arguments() {
         "--tls-cert=chain.pem",
         "--tls-key",
         "key.pem",
+        "--host-ca=hosts.pem",
         "--host-ip=::1",
         "--host-ip",
         "127.0.0.1",
@@ -1151,6 +1153,7 @@ fn a_relay_s_arguments() {
         listen: "127.0.0.1:7801".to_owned(),
         tls_cert: Some("chain.pem".into()),
         tls_key: Some("key.pem".into()),
+        host_ca: Some("hosts.pem".into()),
         host_ips: HashSet::from([
             IpAddr::V6(Ipv6Addr::LOCALHOST),
             IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -1175,6 +1178,7 @@ fn a_relay_s_arguments() {
     let journal = Options {
         listen: LISTEN.to_owned(),
         host_ips: HashSet::new(),
+        host_ca: None,
         tls_cert: None,
         tls_key: None,
         limits: Limits::default(),
@@ -1190,6 +1194,9 @@ fn a_relay_s_arguments() {
         &["--tls-key=key.pem"],
         &["--tls-key=", "--tls-cert=chain.pem"],
         &["--tls-key=k", "--tls-cert=c", "--tls-key=k"],
+        &["--host-ca=hosts.pem"],
+        &["--tls-key=k", "--tls-cert=c", "--host-ca="],
+        &["--tls-key=k", "--tls-cert=c", "--host-ca=a", "--host-ca=b"],
         &["--host-ip"],
         &["--host-ip="],
         &["--host-ip", "example.org"],
