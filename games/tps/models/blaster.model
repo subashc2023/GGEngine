@@ -1,4 +1,4 @@
--- A blaster, 0.4 m long: a slab-sided body, a square barrel that glows at its mouth, a raked grip.
+-- A blaster, 0.4 m long: a slab-sided body, a square barrel that glows at its mouth, a grip raked back.
 -- Its barrel's mouth is at {0, -0.277, 0.172}.
 local steel, dark, trim = "#5b6675", "#22272f", "#e8762c"
 local function made(shape, color, rough)
@@ -12,7 +12,7 @@ local mouth = gg.box({0, -0.274, 0.012}, {0.018, 0.006, 0.02}, 0)
     :paint("#ffd9a0"):surface{ glow = 2, glow_color = "#ff9a3c" }
 local stripe = made(gg.box({0.0265, -0.02, 0.006}, {0.005, 0.14, 0.014}, 0), trim):mirrored()
 local grip = made(gg.box({0, 0, 0}, {0.04, 0.06, 0.14}, 0.014, {facets = 2}), dark, 0.8)
-    :turned("x", -16):moved({0, 0.085, -0.085})
+    :turned("x", 16):moved({0, 0.085, -0.085})
 local guard = made(gg.box({0, 0.012, -0.046}, {0.016, 0.08, 0.026}, 0.003), dark)
 local sight = made(gg.box({0, -0.09, 0.062}, {0.012, 0.03, 0.016}, 0.003), trim)
 local parts = { body, spine, barrel, ring, mouth, stripe, grip, guard, sight }

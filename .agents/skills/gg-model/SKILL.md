@@ -95,7 +95,7 @@ out. A mistake is an error with its line and what would do. What a file prints c
 | `a:blend(b, reach?)`, `a:cut(b, reach?)` | Melted together within `reach` metres (0.05); a cut with a soft edge |
 | `gg.join({a, b, ...}, reach?)` | Up to 4,096 at once, in any order. Where a loop makes many, list them for it: shapes nest at most 400 deep |
 | `gg.apart({a, b, ...})` | Each a surface of its own, for what touches at rest and parts as it moves |
-| `:moved({x, y, z})`, `:turned(axis, degrees, about?)`, `:scaled(n or {x, y, z}, about?)` | `about` is a place, the origin unless given. `scaled` asks for it where the shape is elsewhere |
+| `:moved({x, y, z})`, `:turned(axis, degrees, about?)`, `:scaled(n or {x, y, z}, about?)` | `about` is a place, the origin unless given. `scaled` asks for it where the shape is elsewhere. A positive x turn swings what hangs to the back, as a pistol's grip rakes; a positive y turn lowers the left; a positive z turn takes the left to the back |
 | `:mirrored(axis?, about?)` | It and its image across x: make the left, `.l`, and its bones become `.r` on the right |
 | `:around(count, axis?, about?)`, `:repeated(step, count)` | Rings of teeth, rows of planks |
 | `:grown(by)`, `:hollow(thickness)`, `:twisted(degrees_a_metre)` | |
