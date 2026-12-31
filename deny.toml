@@ -69,6 +69,7 @@ deny = [
     { crate = "rustls", wrappers = ["gg-relay"], reason = "the relay protects its control connections with TLS" },
     { crate = "rustls-native-certs", wrappers = ["gg-relay"], reason = "the relay's clients load trusted roots" },
     { crate = "rustls-webpki", wrappers = ["rustls", "gg-relay"], reason = "the relay checks the issuers of host revocation lists" },
+    { crate = "x509-parser", wrappers = ["gg-relay"], reason = "the relay tracks signed CRL numbers" },
     { crate = "rcgen", wrappers = ["gg-relay"], reason = "the relay's tests make their own certificates" },
     { crate = "tracy-client", wrappers = ["gg-core"], reason = "gg-core's profile module is the way into Tracy" },
     { crate = "tracy-client-sys", wrappers = ["tracy-client", "gg-core"], reason = "gg-core's profile module is the way into Tracy" },

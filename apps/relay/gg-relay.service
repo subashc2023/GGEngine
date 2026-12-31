@@ -37,9 +37,10 @@
 #
 # Put only dedicated host root certificates and signed X509 CRLs in the bundle. Hosts
 # send any intermediate certificates with their leaf. Keep CA signing keys off the relay.
-# Give each issuer a distinct name. Publish one complete CRL per issuer, including each
-# intermediate CA. Start with signed empty lists. Replace each list before nextUpdate.
-# Omitting --host-crl disables revocation checks.
+# Give each issuer a distinct name. Publish one full numbered CRL per issuer, including
+# each intermediate CA. Omit distribution points and delta lists. Start with signed empty
+# lists. Increase the number on each issue, even after a key change. Keep thisUpdate
+# monotonic and no later than now. Replace each list before nextUpdate.
 #
 # The service reads this public file directly. LoadCredential copies files at startup only.
 # Use a root-owned directory (0755) and file (0644). To revoke a host, publish the whole
@@ -49,10 +50,28 @@
 #     install -m 644 hosts.pem /etc/gg-relay-trust/hosts.new
 #     mv -f /etc/gg-relay-trust/hosts.new /etc/gg-relay-trust/hosts.pem
 #
-# Check relay.trust for reload errors and how many registrations closed. The relay keeps
-# the last parsed bundle on read or parse errors. It checks CRL signatures and expiry
-# against each host's chain. A missing, expired or incorrectly signed list denies that chain.
-# Use a fresh bundle on every update. The relay doesn't track previous CRL numbers.
+# The relay remembers published numbers and issue times in memory. To keep that history
+# through restarts, add these lines to the [Service] drop-in and append
+# --host-crl-state /var/lib/gg-relay to ExecStart.
+#
+#     StateDirectory=gg-relay
+#     StateDirectoryMode=0700
+#
+# With persistent history the relay verifies signatures before saving new numbers.
+# For intermediate issuers, use separate files. Put only roots in --host-ca and put
+# intermediate CA certificates with the lists in --host-crl. Protect both files as
+# operator inputs. The intermediate certificates identify CRL signers only.
+#
+# Start with a known current bundle. Give each relay its own private state directory.
+# Preserve crl.lock and crl.state together. Deleting or restoring the whole directory
+# can erase revocations from its history. It holds up to 4,096 issuer names, including
+# retired ones. Missing state after initialization, damaged history or a rollback stops
+# startup. Restore the latest state and supply a current bundle before retrying.
+#
+# Check relay.trust for reload errors and how many registrations closed. A failed
+# reload keeps the previous bundle. A lower number, earlier issue time or changed
+# signed fields at the same number rejects the whole update. The relay still checks
+# signatures and expiry against each host's chain. Omitting --host-crl disables revocation checks.
 #
 # Give each host its own short-lived TLS client certificate and key outside the game's assets.
 # For example, start a Shards server with files readable only by its service account.
@@ -85,8 +104,7 @@ RestartSec=2
 LimitNOFILE=16384
 TasksMax=10240
 
-# A user of its own, made as it starts, which can write nothing: port 7800 needs no capability, and
-# it speaks IPv4 and IPv6 alone.
+# The dynamic user needs no capabilities. Only the optional StateDirectory persists writes.
 DynamicUser=yes
 CapabilityBoundingSet=
 AmbientCapabilities=

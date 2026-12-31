@@ -789,6 +789,7 @@ pub(crate) fn serve_for(
     let datagrams = Arc::new(datagrams);
     let host_ca = tls.as_ref().is_some_and(Server::requires_certificate);
     let host_crl = tls.as_ref().is_some_and(Server::checks_revocation);
+    let host_crl_state = tls.as_ref().is_some_and(Server::persists_crl_history);
     let shared = Arc::new(Shared {
         state: Mutex::new(State::default()),
         limits,
@@ -845,6 +846,7 @@ pub(crate) fn serve_for(
         tls = shared.tls.is_some(),
         host_ca,
         host_crl,
+        host_crl_state,
         most,
         per_address,
         starts = starts.per_second,

@@ -270,6 +270,9 @@ rustls = { version = "0.23.49", default-features = false, features = ["std", "pr
 rustls-native-certs = "0.8.5"
 # Read each CRL's issuer with rustls's own parser. Reject two lists for one issuer.
 rustls-webpki = { version = "0.103.17", default-features = false }
+# webpki checks CRL numbers but discards them. Read the signed fields for the relay's
+# history. The same webpki algorithms as in rustls check the signatures.
+x509-parser = { version = "0.18.1", default-features = false }
 # Only the relay's tests make certificates. They use the same provider as the relay.
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
 scoped-tls = "1.0.1"
@@ -311,6 +314,8 @@ symphonia = { version = "0.6.1", default-features = false, features = [
 # serde_derive's version, with `full` as macOS's foreign-types-macros asks, so that host derives
 # build once across `-p gg-renderer` and workspace builds.
 syn = { version = "3.0.9", features = ["full"] }
+# x509-parser's derives use synstructure, which enables these features on syn 2.
+syn2 = { package = "syn", version = "2.0.119", features = ["extra-traits", "visit"] }
 # Unused, as either is.
 thiserror = "2.0.21"
 # Reads TOML, for gg, which holds a game's clippy.toml and rust-toolchain.toml against its engine's,

@@ -18,8 +18,9 @@
 //! A `join` or `take` needs no client certificate. The lines and datagrams stay the same.
 //!
 //! The relay reloads `--host-ca` and `--host-crl` automatically and rechecks registered hosts.
-//! With `--host-crl`, supply one current, signed certificate revocation list per issuer in each
-//! host's chain, including intermediate authorities. Established pairs stay connected.
+//! With `--host-crl`, supply one current, signed and numbered certificate revocation list per
+//! issuer in each host's chain. The relay remembers each issuer's latest list across reloads.
+//! `--host-crl-state` keeps that history across restarts. Established pairs stay connected.
 //!
 //! The protocol's lines each end in `\n` and hold at most [`MAX_LINE`] bytes:
 //!
@@ -804,9 +805,12 @@ Options:
                        Hosts use --relay-host-cert and --relay-host-key. If --host-ip is
                        also set, hosts must pass both checks.
   --host-crl <FILE>    Check host certificates against a PEM bundle of revocation lists.
-                       Requires --host-ca. Supply one current signed list per issuer,
-                       including intermediate authorities. The relay reloads both files
-                       automatically and rechecks registered hosts.
+                       Requires --host-ca. Supply one current, signed and numbered full list
+                       per issuer. Reloads reject older lists and recheck registered hosts.
+  --host-crl-state <DIR>
+                       Remember the latest lists across restarts in this private directory.
+                       Requires --host-crl. For intermediate CAs, include their certificates
+                       in a separate --host-crl bundle. Keep only roots in --host-ca.
   --host-ip <IP>       Only this source IP may register or reclaim rooms. Repeat for more.
                        Default: any address. Joiners can always come from any address.
                        A shared router or proxy grants every host behind it the same access.
@@ -843,6 +847,7 @@ struct Options {
     host_ips: HashSet<IpAddr>,
     host_ca: Option<PathBuf>,
     host_crl: Option<PathBuf>,
+    host_crl_state: Option<PathBuf>,
     tls_cert: Option<PathBuf>,
     tls_key: Option<PathBuf>,
     limits: Limits,
@@ -868,6 +873,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         host_ips,
         host_ca,
         host_crl,
+        host_crl_state,
         tls_cert,
         tls_key,
         limits,
@@ -892,9 +898,14 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     });
     gg_core::log::init("relay", (!journal).then_some(logs.as_path()), true);
     let tls = match (tls_cert, tls_key) {
-        (Some(cert), Some(key)) => {
-            control::server(&cert, &key, host_ca.as_deref(), host_crl.as_deref()).map(Some)
-        }
+        (Some(cert), Some(key)) => control::server(
+            &cert,
+            &key,
+            host_ca.as_deref(),
+            host_crl.as_deref(),
+            host_crl_state.as_deref(),
+        )
+        .map(Some),
         (None, None) => Ok(None),
         _ => unreachable!("parse requires both TLS files together"),
     };
@@ -922,6 +933,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
         host_ips: HashSet::new(),
         host_ca: None,
         host_crl: None,
+        host_crl_state: None,
         tls_cert: None,
         tls_key: None,
         limits: Limits::default(),
@@ -955,19 +967,20 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
         match flag {
             "-h" | "--help" => return Ok(None),
             "--listen" => options.listen = value()?,
-            "--tls-cert" | "--tls-key" | "--host-ca" | "--host-crl" => {
+            "--tls-cert" | "--tls-key" | "--host-ca" | "--host-crl" | "--host-crl-state" => {
                 let path = match flag {
                     "--tls-cert" => &mut options.tls_cert,
                     "--tls-key" => &mut options.tls_key,
                     "--host-ca" => &mut options.host_ca,
-                    _ => &mut options.host_crl,
+                    "--host-crl" => &mut options.host_crl,
+                    _ => &mut options.host_crl_state,
                 };
                 let given = value()?;
                 if given.is_empty()
                     || path.is_some()
                     || (switch && (given.starts_with("--") || given == "-h"))
                 {
-                    return Err(format!("`{flag}` takes one file"));
+                    return Err(format!("`{flag}` takes one path"));
                 }
                 *path = Some(given.into());
             }
@@ -1003,6 +1016,9 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
     }
     if options.host_crl.is_some() && options.host_ca.is_none() {
         return Err("`--host-crl` requires `--host-ca`".to_owned());
+    }
+    if options.host_crl_state.is_some() && options.host_crl.is_none() {
+        return Err("`--host-crl-state` requires `--host-crl`".to_owned());
     }
     if options.journal && options.logs.is_some() {
         return Err("`--journal` writes no JSON log, so it takes no `--logs`".to_owned());

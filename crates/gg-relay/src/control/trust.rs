@@ -1,23 +1,141 @@
 //! The relay's TLS identity stays fixed while its host authorities and revocations change.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, UnixTime, pem::PemObject};
+use gg_sha256::digest;
+use rustls::pki_types::{
+    CertificateDer, CertificateRevocationListDer, SubjectPublicKeyInfoDer, UnixTime, pem::PemObject,
+};
 use rustls::server::{ResolvesServerCert, WebPkiClientVerifier, danger::ClientCertVerifier};
 use rustls::{RootCertStore, ServerConfig};
-use webpki::{BorrowedCertRevocationList, CertRevocationList};
+use webpki::{BorrowedCertRevocationList, CertRevocationList, RawPublicKeyEntity};
+use x509_parser::{
+    asn1_rs::{FromDer, Sequence},
+    parse_x509_certificate, parse_x509_crl,
+    prelude::{CertificateRevocationList, X509Certificate},
+};
 
 use super::{ALPN, HOST_ALPN, credentials, invalid};
+use store::Store;
+
+mod store;
 
 pub(crate) type HostChain = Arc<[CertificateDer<'static>]>;
 
 pub(crate) struct Server {
     pub(crate) config: Arc<ServerConfig>,
     verifier: Option<Arc<dyn ClientCertVerifier>>,
-    files: Option<Files>,
+    trust: Option<Trust>,
+}
+
+struct Trust {
+    files: Files,
+    history: History,
+    store: Option<Arc<Store>>,
+}
+
+/// Key by the issuer name webpki matches. Removing an issuer or changing its key
+/// must not reset its sequence. Each issuer publishes one full list (RFC 5280 §5.2.3).
+type History = BTreeMap<[u8; 32], Version>;
+type Signers<'a> = BTreeMap<Vec<u8>, X509Certificate<'a>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Version {
+    /// Unsigned, big-endian and left-padded so array comparison is numeric.
+    number: [u8; 20],
+    issued: i64,
+    /// Hash the signed fields. A fresh signature on the same fields changes nothing.
+    content: [u8; 32],
+}
+
+impl Version {
+    fn read(der: &[u8], signers: Option<&Signers<'_>>) -> io::Result<Self> {
+        let (rest, list) = parse_x509_crl(der).map_err(invalid)?;
+        if !rest.is_empty() {
+            return Err(invalid("trailing data after host CRL"));
+        }
+        // webpki checks the integer's encoding and size but drops its value. Require
+        // exactly one number before comparing, even on first publication.
+        list.tbs_cert_list.extensions_map().map_err(invalid)?;
+        let bytes = list
+            .crl_number()
+            .ok_or_else(|| invalid("missing host CRL number"))?
+            .to_bytes_be();
+        let mut number = [0; 20];
+        let start = number
+            .len()
+            .checked_sub(bytes.len())
+            .ok_or_else(|| invalid("host CRL number exceeds 20 bytes"))?;
+        number[start..].copy_from_slice(&bytes);
+        let issued = list.last_update().timestamp();
+        if issued > UnixTime::now().as_secs() as i64 {
+            return Err(invalid("host CRL thisUpdate is in the future"));
+        }
+        if let Some(signers) = signers {
+            // A client may never supply the key that advances persistent history.
+            // rustls still validates every host's actual chain, CRL signatures and expiry.
+            let signer = signers.get(list.issuer().as_raw()).ok_or_else(|| {
+                invalid("missing host CRL signer certificate in --host-ca or --host-crl")
+            })?;
+            if !signer.is_ca()
+                || signer
+                    .key_usage()
+                    .map_err(invalid)?
+                    .is_some_and(|ku| !ku.value.crl_sign())
+            {
+                return Err(invalid(
+                    "host CRL signer needs a CA certificate with CRL signing permission",
+                ));
+            }
+            verify_signature(&list, signer)?;
+        }
+        Ok(Self {
+            number,
+            issued,
+            content: digest(list.tbs_cert_list.as_ref()),
+        })
+    }
+
+    fn check(self, old: Self) -> io::Result<()> {
+        if self.number < old.number || self.issued < old.issued {
+            return Err(invalid("host CRL rollback: number or thisUpdate decreased"));
+        }
+        if self.number == old.number && self.content != old.content {
+            return Err(invalid("host CRL number reused for different contents"));
+        }
+        Ok(())
+    }
+}
+
+/// Use the relay's TLS algorithms here too. webpki has already required the inner
+/// and outer signature identifiers to agree. Match their parameters as well as the OID.
+fn verify_signature(
+    list: &CertificateRevocationList<'_>,
+    signer: &X509Certificate<'_>,
+) -> io::Result<()> {
+    let (_, outer) = Sequence::from_der(list.as_raw()).map_err(invalid)?;
+    let (rest, _) = Sequence::from_der(outer.as_ref()).map_err(invalid)?;
+    let (_, algorithm) = Sequence::from_der(rest).map_err(invalid)?;
+    let spki = SubjectPublicKeyInfoDer::from(signer.public_key().raw);
+    let key = RawPublicKeyEntity::try_from(&spki).map_err(invalid)?;
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    for &candidate in provider.signature_verification_algorithms.all {
+        if candidate.signature_alg_id().as_ref() == algorithm.as_ref()
+            && key
+                .verify_signature(
+                    candidate,
+                    list.tbs_cert_list.as_ref(),
+                    &list.signature_value.data,
+                )
+                .is_ok()
+        {
+            return Ok(());
+        }
+    }
+    Err(invalid("invalid or unsupported host CRL signature"))
 }
 
 /// Compare contents even when two replacements have the same size and modification time.
@@ -45,11 +163,17 @@ impl Files {
         })
     }
 
-    fn build(self, resolver: Arc<dyn ResolvesServerCert>) -> io::Result<Server> {
+    fn build(
+        self,
+        resolver: Arc<dyn ResolvesServerCert>,
+        previous: &History,
+        store: Option<Arc<Store>>,
+    ) -> io::Result<Server> {
         let roots = CertificateDer::pem_slice_iter(&self.authorities)
             .collect::<Result<Vec<_>, _>>()
             .map_err(invalid)?;
         let mut crls = Vec::new();
+        let mut history = previous.clone();
         if self.crl.is_some() {
             let pem = self.lists.as_ref().unwrap_or(&self.authorities);
             crls = CertificateRevocationListDer::pem_slice_iter(pem)
@@ -59,21 +183,76 @@ impl Files {
             if crls.is_empty() {
                 return Err(invalid("--host-crl requires at least one PEM X509 CRL"));
             }
+            // A separate list bundle may pin intermediate signing keys. Only the CA
+            // file supplies roots to rustls, even if the list bundle includes certificates.
+            let mut certificates = Vec::new();
+            let signers = if store.is_some() {
+                if let Some(pem) = &self.lists {
+                    certificates = CertificateDer::pem_slice_iter(pem)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(invalid)?;
+                }
+                Some(signing_keys(roots.iter().chain(&certificates))?)
+            } else {
+                None
+            };
             // webpki uses the first matching list. Never let an old list hide a later one.
             let mut issuers = HashSet::new();
             for der in &crls {
                 let list = CertRevocationList::from(
                     BorrowedCertRevocationList::from_der(der).map_err(invalid)?,
                 );
-                if !issuers.insert(list.issuer().to_vec()) {
+                if list.issuing_distribution_point().is_some() {
+                    return Err(invalid(
+                        "--host-crl requires a full list without a distribution point",
+                    ));
+                }
+                let issuer = digest(list.issuer());
+                if !issuers.insert(issuer) {
                     return Err(invalid("--host-crl takes only one list per issuer"));
+                }
+                let version = Version::read(der, signers.as_ref())?;
+                if let Some(old) = history.insert(issuer, version) {
+                    version.check(old)?;
                 }
             }
         }
         let mut server = Server::new(resolver, Some(roots), crls)?;
-        server.files = Some(self);
+        // Validate the whole candidate before committing any issuer. One thread publishes
+        // updates, and an I/O failure leaves the active verifier and its history untouched.
+        if let Some(store) = &store
+            && history != *previous
+        {
+            store
+                .save(&history)
+                .map_err(|error| invalid(format!("saving --host-crl-state: {error}")))?;
+        }
+        server.trust = Some(Trust {
+            files: self,
+            history,
+            store,
+        });
         Ok(server)
     }
+}
+
+fn signing_keys<'a>(
+    certificates: impl Iterator<Item = &'a CertificateDer<'static>>,
+) -> io::Result<Signers<'a>> {
+    let mut keys = Signers::new();
+    for der in certificates {
+        let (rest, cert) = parse_x509_certificate(der).map_err(invalid)?;
+        if !rest.is_empty()
+            || keys
+                .insert(cert.subject().as_raw().to_vec(), cert)
+                .is_some()
+        {
+            return Err(invalid(
+                "expected one host CRL signer certificate per issuer name",
+            ));
+        }
+    }
+    Ok(keys)
 }
 
 pub(crate) fn server(
@@ -81,10 +260,29 @@ pub(crate) fn server(
     key: &Path,
     host_ca: Option<&Path>,
     host_crl: Option<&Path>,
+    host_crl_state: Option<&Path>,
 ) -> io::Result<Server> {
+    if host_crl_state.is_some() && host_crl.is_none() {
+        return Err(invalid("--host-crl-state requires --host-crl"));
+    }
     let resolver = credentials(cert, key)?;
     match host_ca {
-        Some(ca) => Files::read(ca, host_crl)?.build(resolver),
+        Some(ca) => {
+            let files = Files::read(ca, host_crl)?;
+            let (store, history) = match host_crl_state {
+                Some(dir) => {
+                    let (store, history) = Store::open(dir).map_err(|error| {
+                        invalid(format!(
+                            "opening --host-crl-state {}: {error}",
+                            dir.display()
+                        ))
+                    })?;
+                    (Some(Arc::new(store)), history)
+                }
+                None => (None, History::new()),
+            };
+            files.build(resolver, &history, store)
+        }
         None if host_crl.is_some() => Err(invalid("--host-crl requires --host-ca")),
         None => Server::new(resolver, None, Vec::new()),
     }
@@ -133,7 +331,7 @@ impl Server {
         Ok(Self {
             config: Arc::new(config),
             verifier,
-            files: None,
+            trust: None,
         })
     }
 
@@ -142,19 +340,32 @@ impl Server {
     }
 
     pub(crate) fn checks_revocation(&self) -> bool {
-        self.files.as_ref().is_some_and(|files| files.crl.is_some())
+        self.trust
+            .as_ref()
+            .is_some_and(|trust| trust.files.crl.is_some())
+    }
+
+    pub(crate) fn persists_crl_history(&self) -> bool {
+        self.trust
+            .as_ref()
+            .is_some_and(|trust| trust.store.is_some())
     }
 
     pub(crate) fn replacement(&self) -> io::Result<Option<Self>> {
-        let Some(old) = &self.files else {
+        let Some(trust) = &self.trust else {
             return Ok(None);
         };
+        let old = &trust.files;
         let files = Files::read(&old.ca, old.crl.as_deref())?;
         if files.authorities == old.authorities && files.lists == old.lists {
             return Ok(None);
         }
         files
-            .build(Arc::clone(&self.config.cert_resolver))
+            .build(
+                Arc::clone(&self.config.cert_resolver),
+                &trust.history,
+                trust.store.clone(),
+            )
             .map(Some)
     }
 

@@ -34,6 +34,8 @@ egui = ["dep:epaint"]
 # on macOS do.
 [build-dependencies]
 syn.workspace = true
+# Match the relay's derives in workspace builds on the older syn too.
+syn2.workspace = true
 
 [dev-dependencies]
 egui.workspace = true

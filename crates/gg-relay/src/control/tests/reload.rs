@@ -1,7 +1,10 @@
 use std::{fs, path::PathBuf};
 
 use gg_core::files::write_whole;
-use rcgen::{CertificateRevocationListParams, KeyIdMethod, RevokedCertParams, date_time_ymd};
+use rcgen::{
+    CertificateRevocationListParams, DnType, KeyIdMethod, RevokedCertParams, SerialNumber,
+    date_time_ymd,
+};
 
 use super::*;
 
@@ -10,11 +13,15 @@ fn crl(ca: &Ca, number: u64, revoked: &[u64]) -> String {
 }
 
 fn crl_until(ca: &Ca, number: u64, revoked: &[u64], year: i32) -> String {
-    let this_update = date_time_ymd(2020, 1, 1);
+    dated_crl(ca, number.into(), revoked, 2020, year)
+}
+
+fn dated_crl(ca: &Ca, number: SerialNumber, revoked: &[u64], issued: i32, year: i32) -> String {
+    let this_update = date_time_ymd(issued, 1, 1);
     CertificateRevocationListParams {
         this_update,
         next_update: date_time_ymd(year, 1, 1),
-        crl_number: number.into(),
+        crl_number: number,
         issuing_distribution_point: None,
         key_identifier_method: KeyIdMethod::Sha256,
         revoked_certs: revoked
@@ -61,6 +68,26 @@ impl Files {
         path
     }
 
+    fn trusted(roots: &str, lists: &str) -> Self {
+        let files = Self::new();
+        let tls = rcgen::generate_simple_self_signed(vec!["relay.test".to_owned()]).unwrap();
+        files.put("cert", &tls.cert.pem());
+        files.put("key", &tls.signing_key.serialize_pem());
+        files.put("ca", roots);
+        files.put("crl", lists);
+        files
+    }
+
+    fn load(&self, persist: bool) -> io::Result<Server> {
+        server(
+            &self.0.join("cert"),
+            &self.0.join("key"),
+            Some(&self.0.join("ca")),
+            Some(&self.0.join("crl")),
+            persist.then_some(self.0.as_path()),
+        )
+    }
+
     fn listen(&self, ca: &Ca, lists: Option<String>) -> (crate::Relay, Client) {
         let tls = rcgen::generate_simple_self_signed(vec!["relay.test".to_owned()]).unwrap();
         let config = server(
@@ -68,6 +95,7 @@ impl Files {
             &self.put("key", &tls.signing_key.serialize_pem()),
             Some(&self.put("ca", &ca.pem())),
             lists.map(|pem| self.put("crl", &pem)).as_deref(),
+            None,
         )
         .unwrap();
         let mut roots = RootCertStore::empty();
@@ -78,6 +106,150 @@ impl Files {
         };
         (start(config), client)
     }
+}
+
+#[test]
+fn reloads_require_monotonic_numbers_and_dates_and_allow_identical_signed_fields() {
+    let issuer = ca();
+    let initial = crl(&issuer, 255, &[1]);
+    let files = Files::trusted(&issuer.pem(), &initial);
+    let first = files.load(false).unwrap();
+    for bad in [
+        crl(&issuer, 254, &[]),
+        crl(&issuer, 255, &[]),
+        dated_crl(&issuer, 256.into(), &[1], 2019, 4096),
+        dated_crl(&issuer, 256.into(), &[1], 4000, 4096),
+    ] {
+        files.put("crl", &bad);
+        assert!(first.replacement().is_err());
+    }
+    files.put("crl", &format!("\n{}", crl(&issuer, 255, &[1])));
+    let same = first.replacement().unwrap().unwrap();
+    files.put("crl", &crl(&issuer, 256, &[1]));
+    let next = same.replacement().unwrap().unwrap();
+    let wide = SerialNumber::from_slice(&[0x7f; 20]);
+    files.put("crl", &dated_crl(&issuer, wide, &[1], 2020, 4096));
+    let latest = next.replacement().unwrap().unwrap();
+    files.put("crl", &crl(&issuer, u64::MAX, &[]));
+    assert!(latest.replacement().is_err());
+    assert!(!files.0.join("crl.state").exists());
+}
+
+#[test]
+fn restart_refuses_rollback_missing_or_damaged_history_and_concurrent_use() {
+    let issuer = ca();
+    let old = crl(&issuer, 1, &[]);
+    let new = crl(&issuer, 2, &[1]);
+    let files = Files::trusted(&issuer.pem(), &old);
+    let state = files.0.join("crl.state");
+    {
+        let first = files.load(true).unwrap();
+        assert!(files.load(true).is_err());
+        files.put("crl", &new);
+        let next = first.replacement().unwrap().unwrap();
+        drop(first);
+        assert!(files.load(true).is_err());
+        files.put("crl", &old);
+        assert!(next.replacement().is_err());
+    }
+    assert!(files.load(true).is_err());
+    files.put("crl", &crl(&issuer, 2, &[]));
+    assert!(files.load(true).is_err());
+    files.put("crl", &new);
+    assert!(files.load(true).is_ok());
+    let mut bytes = fs::read(&state).unwrap();
+    bytes[10] ^= 1;
+    fs::write(&state, &bytes).unwrap();
+    assert!(files.load(true).is_err());
+    fs::write(&state, []).unwrap();
+    assert!(files.load(true).is_err());
+    fs::remove_file(state).unwrap();
+    assert!(files.load(true).is_err());
+}
+
+#[test]
+fn an_invalid_signature_or_failed_write_cannot_pin_a_higher_crl_number() {
+    let issuer = ca();
+    let wrong = crl(&ca(), 99, &[]);
+    let files = Files::trusted(&issuer.pem(), &wrong);
+    assert!(files.load(true).is_err());
+    files.put("crl", &crl(&issuer, 3, &[]));
+    let initial = files.load(true).unwrap();
+    let state = files.0.join("crl.state");
+    let original = fs::read(&state).unwrap();
+    files.put("crl", &wrong);
+    assert!(initial.replacement().is_err());
+    let permissions = fs::metadata(&state).unwrap().permissions();
+    let mut locked = permissions.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(&state, locked).unwrap();
+    files.put("crl", &crl(&issuer, 5, &[1]));
+    assert!(initial.replacement().is_err());
+    fs::set_permissions(&state, permissions).unwrap();
+    assert_eq!(fs::read(&state).unwrap(), original);
+    files.put("crl", &crl(&issuer, 4, &[1]));
+    assert!(initial.replacement().unwrap().is_some());
+    assert_ne!(fs::read(&state).unwrap(), original);
+}
+
+#[test]
+fn pinning_an_intermediate_crl_signer_does_not_make_it_a_host_root() {
+    let mut params = CertificateParams::default();
+    params.distinguished_name.push(DnType::CommonName, "Root");
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let root = Ca::self_signed(params, KeyPair::generate().unwrap()).unwrap();
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.serial_number = Some(7.into());
+    let issuer = Ca::signed_by(params, KeyPair::generate().unwrap(), &root).unwrap();
+    let leaf = CertificateParams::default()
+        .signed_by(&KeyPair::generate().unwrap(), &issuer)
+        .unwrap();
+    let chain: HostChain = Arc::from([leaf.der().clone(), issuer.der().clone()]);
+    let lists = format!("{}{}", crl(&root, 1, &[]), crl(&issuer, 1, &[]));
+    let files = Files::trusted(&root.pem(), &lists);
+    assert!(files.load(true).is_err());
+    files.put("crl", &format!("{}{lists}", issuer.pem()));
+    let current = files.load(true).unwrap();
+    assert!(current.permits(Some(&chain)));
+    files.put(
+        "crl",
+        &format!(
+            "{}{}{}",
+            issuer.pem(),
+            crl(&root, 2, &[7]),
+            crl(&issuer, 1, &[])
+        ),
+    );
+    let revoked = current.replacement().unwrap().unwrap();
+    assert!(!revoked.permits(Some(&chain)));
+}
+
+#[test]
+fn history_survives_removing_an_issuer_and_a_failed_bundle_advances_none() {
+    let first = ca();
+    let mut params = CertificateParams::default();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "Second CA");
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    let second = Ca::self_signed(params, KeyPair::generate().unwrap()).unwrap();
+    let roots = format!("{}{}", first.pem(), second.pem());
+    let lists = |a, b| format!("{}{}", crl(&second, b, &[]), crl(&first, a, &[]));
+    let files = Files::trusted(&roots, &lists(7, 1));
+    let initial = files.load(true).unwrap();
+    files.put("crl", &lists(6, 20));
+    assert!(initial.replacement().is_err());
+    files.put("ca", &second.pem());
+    files.put("crl", &crl(&second, 2, &[]));
+    let remaining = initial.replacement().unwrap().unwrap();
+    files.put("ca", &roots);
+    files.put("crl", &lists(6, 3));
+    assert!(remaining.replacement().is_err());
+    drop((initial, remaining));
+    assert!(files.load(true).is_err());
+    files.put("crl", &lists(8, 3));
+    assert!(files.load(true).is_ok());
 }
 
 fn wait_for_removal(host: &mut Hosting) {
@@ -196,7 +368,7 @@ fn unreadable_empty_malformed_or_ambiguous_files_cannot_replace_host_trust() {
     let key = files.put("key", &tls.signing_key.serialize_pem());
     let current = crl(&ca, 1, &[1]);
     let trust = files.put("trust", &format!("{}{current}", ca.pem()));
-    let load = || server(&cert, &key, Some(&trust), Some(&trust));
+    let load = || server(&cert, &key, Some(&trust), Some(&trust), None);
     let initial = load().unwrap();
     assert!(initial.replacement().unwrap().is_none());
     fs::remove_file(&trust).unwrap();
