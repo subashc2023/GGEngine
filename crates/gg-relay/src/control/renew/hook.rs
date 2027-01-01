@@ -51,6 +51,7 @@ fn collect(
     output: Option<UnixStream>,
     deadline: Instant,
 ) -> io::Result<Vec<u8>> {
+    const POLL: Duration = Duration::from_millis(10);
     let left = || {
         deadline
             .checked_duration_since(Instant::now())
@@ -59,16 +60,19 @@ fn collect(
     };
     let mut bytes = Vec::new();
     if let Some(mut socket) = output {
+        // On macOS, setting a read timeout after the issuer closes stdout fails
+        // with EINVAL even when the socket still holds the complete bundle.
+        socket.set_nonblocking(true)?;
         let mut chunk = [0; 8192];
         loop {
-            socket.set_read_timeout(Some(left()?))?;
+            left()?;
             match socket.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) if bytes.len() + n <= LIMIT as usize => bytes.extend_from_slice(&chunk[..n]),
                 Ok(_) => return Err(io::Error::other("issuer output exceeds 1 MiB")),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    return Err(io::ErrorKind::TimedOut.into());
+                    thread::sleep(left()?.min(POLL));
                 }
                 Err(e) => return Err(e),
             }
@@ -82,13 +86,35 @@ fn collect(
                 Err(io::Error::other(format!("program failed with {status}")))
             };
         }
-        thread::sleep(left()?.min(Duration::from_millis(10)));
+        thread::sleep(left()?.min(POLL));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renewal_reads_buffered_output_after_the_issuer_exits() {
+        let (reader, writer) = UnixStream::pair().unwrap();
+        let mut child = Command::new("/bin/echo")
+            .arg("bundle")
+            .stdout(OwnedFd::from(writer))
+            .spawn()
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            collect(&mut child, Some(reader), deadline).unwrap(),
+            b"bundle\n"
+        );
+
+        // A descendant can keep stdout open even after the issuer exits.
+        let (reader, _writer) = UnixStream::pair().unwrap();
+        let deadline = Instant::now() + Duration::from_millis(50);
+        let error = collect(&mut child, Some(reader), deadline).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
 
     #[test]
     fn renewal_bounds_issuer_output_and_kills_a_stalled_program() {
