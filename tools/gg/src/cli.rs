@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::game::{self, Pick};
 use crate::help::{overview, section};
 use crate::run::{Check, Run};
-use crate::ship::Ship;
+use crate::ship::{Ship, Signing};
 use crate::{Scope, api, art, codes, gates, lab, new, pixel, ui};
 
 pub(crate) enum Command {
@@ -107,7 +107,9 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-pub(crate) const VALUED: [&str; 90] = [
+pub(crate) const VALUED: [&str; 92] = [
+    "--developer-id",
+    "--notarize",
     "--words",
     "--revision",
     "--recipe",
@@ -742,6 +744,7 @@ fn build_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             let project = parsed.scope()?;
             Command::Ship(Ship {
                 package: parsed.package("ship", project.as_ref())?,
+                signing: Signing::new(parsed.value("--developer-id"), parsed.value("--notarize"))?,
                 project,
             })
         }
@@ -2040,6 +2043,7 @@ mod tests {
             panic!("a ship");
         };
         assert_eq!((ship.package.as_str(), ship.project), ("shards", None));
+        assert!(matches!(ship.signing, Signing::AdHoc));
         let Ok(Command::Ship(ship)) = parsed(&["ship", "--project", at]) else {
             panic!("a ship");
         };
@@ -2631,6 +2635,9 @@ mod tests {
             &["ship"],
             &["ship", "a", "b"],
             &["ship", "a", "--release"],
+            &["ship", "a", "--notarize", "profile"],
+            &["ship", "a", "--developer-id", "-"],
+            &["ship", "a", "--developer-id", "1234"],
             &["ship", "a", "--", "--headless"],
             &["gates", "now"],
             &["gates", "--tests=yes"],

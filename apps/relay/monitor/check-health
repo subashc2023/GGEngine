@@ -1,0 +1,216 @@
+#!/usr/bin/python3 -I
+"""Check a local TLS relay and its hourly renewal job without opening a room."""
+
+import argparse
+import hashlib
+import json
+import re
+import socket
+import ssl
+import subprocess
+import sys
+import time
+
+DAY = 86400
+WINDOW = 1024
+EVENT = re.compile(r"^\s*\d+\.\d+\s+(INFO|WARN|ERROR)\s+\S+\s+\[([a-z0-9_.]+)\]\s")
+FIELDS = re.compile(r"\b([a-z_]+)=([a-z0-9_]+)(?=\s|$)")
+
+
+def command(*args):
+    # Neither unit details nor journal messages belong in a health report.
+    return subprocess.check_output(args, stderr=subprocess.DEVNULL, timeout=4).splitlines()
+
+
+def unit(name, properties):
+    lines = command("/usr/bin/systemctl", "show", "--property=ActiveState,SubState," + properties, name)
+    return dict(line.decode().split("=", 1) for line in lines)
+
+
+def journal(service, limit, *filters):
+    # JSON bounds long MESSAGE fields and keeps newlines inside one event.
+    lines = command("/usr/bin/journalctl", "--quiet", "--no-pager",
+                    "--output=json", "--output-fields=MESSAGE", "--lines=" + str(limit),
+                    "_SYSTEMD_UNIT=" + service, *filters)
+    for line in lines:
+        message = json.loads(line)["MESSAGE"]
+        if not isinstance(message, str):
+            raise ValueError("unreadable journal entry")
+        match = EVENT.match(message)
+        yield (*match.groups(), dict(FIELDS.findall(message))) if match else ("", "", {})
+
+
+def listener(name, port, ca, report):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    if ca:
+        context.load_verify_locations(cafile=ca)
+    else:
+        context.load_default_certs()
+    context.hostname_checks_common_name = False
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.set_alpn_protocols(["gg-relay/2"])
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as tcp:
+        with context.wrap_socket(tcp, server_hostname=name) as tls:
+            if tls.selected_alpn_protocol() != "gg-relay/2":
+                report["critical"].append("tls.alpn")
+                return None
+            left = int(ssl.cert_time_to_seconds(tls.getpeercert()["notAfter"]) - time.time())
+            report["metrics"]["tls_remaining_secs"] = left
+            if left <= 14 * DAY:
+                report["critical" if left <= 7 * DAY else "warning"].append("tls.expiry")
+            return hashlib.sha256(tls.getpeercert(binary_form=True)).hexdigest()
+
+
+def udp(port, uid):
+    # Linux lists the local address in host byte order and the port in hex.
+    loopback = socket.inet_aton("127.0.0.1")
+    addresses = {"00000000", f"{int.from_bytes(loopback, sys.byteorder):08X}", "0" * 32}
+    for path in ("/proc/net/udp", "/proc/net/udp6"):
+        try:
+            with open(path, encoding="ascii") as table:
+                next(table, None)
+                for row in table:
+                    cols = row.split()
+                    addr, number = cols[1].split(":")
+                    if (addr in addresses and int(number, 16) == port
+                            and cols[3] == "07" and cols[7] == uid):
+                        return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def relay(service, port, require_trust, report):
+    state = unit(service, "UID,InvocationID,NRestarts,TasksCurrent,TasksMax,MemoryCurrent,MemoryMax")
+    if (state["ActiveState"], state["SubState"]) != ("active", "running"):
+        report["critical"].append("relay.down")
+        return
+    metrics = report["metrics"]
+    metrics["restarts"] = int(state["NRestarts"])
+    for resource in ("Tasks", "Memory"):
+        used = state[resource + "Current"]
+        limit = state[resource + "Max"]
+        if used.isdigit():
+            metrics[resource.lower()] = int(used)
+            if limit.isdigit() and int(used) * 5 >= int(limit) * 4:
+                report["warning"].append("relay." + resource.lower())
+
+    uid = state["UID"]
+    if not udp(port, "0" if uid == "[not set]" else uid):
+        report["critical"].append("relay.udp")
+    if not require_trust:
+        return
+    invocation = "_SYSTEMD_INVOCATION_ID=" + state["InvocationID"]
+    try:
+        _, code, start = next(journal(service, 1, invocation, r"--grep=\[relay\.start\]"))
+        keys = ("host_ca", "host_crl", "host_crl_state")
+        if code != "relay.start" or any(start.get(key) != "true" for key in keys):
+            report["critical"].append("trust.disabled")
+            return
+        _, code, latest = next(journal(service, 1, invocation, "--since=-90min",
+                                       r"--grep=\[relay\.crl_state\]"))
+        if code != "relay.crl_state" or latest.get("status") != "healthy":
+            report["critical"].append("trust.state")
+    except (subprocess.CalledProcessError, StopIteration):
+        report["critical"].append("trust.evidence")
+
+
+def renewal(name, fingerprint, report):
+    timer = unit(name + ".timer", "Triggers")
+    service = name + ".service"
+    if (timer["ActiveState"] != "active" or timer["SubState"] not in ("waiting", "running")
+            or service not in timer["Triggers"].split()):
+        report["critical"].append("renewal.timer")
+    job = unit(service, "LoadState,Result")
+    if (job["LoadState"] != "loaded" or job["Result"] != "success"
+            or job["ActiveState"] not in ("inactive", "activating", "active")):
+        report["critical"].append("renewal.job")
+    confirmed = None
+    for _, code, fields in journal(service, 64, "--since=-2h"):
+        if code == "relay.renewal" and fields.get("role") == "relay":
+            if fields.get("status") == "confirmed":
+                confirmed = fields["fingerprint"]
+            elif fields.get("status") == "failed":
+                confirmed = None
+    if not confirmed:
+        report["critical"].append("renewal.unconfirmed")
+    elif fingerprint and confirmed != fingerprint:
+        report["critical"].append("renewal.mismatch")
+
+
+def traffic(service, report):
+    metrics = report["metrics"]
+    metrics.update(paired=0, ended=0, dropped=0, limited=0, refused=0)
+    events = journal(service, WINDOW + 1, "--since=-10min")
+    for index, (level, code, fields) in enumerate(events):
+        if index == WINDOW:
+            report["warning"].append("journal.truncated")
+        if code == "relay.paired":
+            metrics["paired"] += 1
+        elif code == "relay.ended":
+            metrics["ended"] += 1
+            metrics["dropped"] += int(fields["joiner_dropped"]) + int(fields["host_dropped"])
+        elif code == "relay.limited":
+            metrics["limited"] += 1
+        elif code == "relay.refused":
+            metrics["refused"] += 1 + int(fields.get("unlogged", 0))
+        elif code == "relay.start" and metrics.get("restarts"):
+            report["warning"].append("relay.restart")
+
+        if level == "ERROR" or code in ("relay.crl_rollback", "log.panic"):
+            report["critical"].append("relay.error" if level == "ERROR" else code)
+        elif level == "WARN":
+            expired = code in ("relay.crl", "relay.certificate") and fields.get("status") == "expired"
+            if code == "relay.crl_state" or expired:
+                report["critical"].append(code)
+            elif code in ("relay.crl", "relay.certificate", "relay.trust", "relay.tls",
+                          "relay.datagrams", "relay.accept", "relay.refused", "relay.ipv6"):
+                report["warning"].append(code)
+            else:
+                report["warning"].append("relay.warning")
+    if metrics["limited"] or metrics["dropped"] or metrics["refused"] >= 20:
+        report["warning"].append("relay.limits")
+
+
+def check(args):
+    report = {"code": "relay.health", "critical": [], "warning": [], "metrics": {}}
+
+    def attempt(label, function, *values):
+        try:
+            return function(*values, report)
+        except ssl.SSLCertVerificationError:
+            report["critical"].append("tls.verify")
+        except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError):
+            report["critical"].append(label)
+
+    service = args.relay + ".service"
+    attempt("relay.check", relay, service, args.port, args.require_host_trust)
+    fingerprint = attempt("tls.check", listener, args.name, args.port, args.ca)
+    attempt("renewal.check", renewal, args.renew, fingerprint)
+    attempt("journal.check", traffic, service)
+    for key in ("critical", "warning"):
+        report[key] = sorted(set(report[key]))
+    status = 2 if report["critical"] else 1 if report["warning"] else 0
+    report["status"] = ("ok", "warning", "critical")[status]
+    print(json.dumps(report, sort_keys=True))
+    return status
+
+
+def unit_name(value):
+    if not re.fullmatch(r"[\w][\w.@-]*", value) or value.endswith((".timer", ".service")):
+        raise argparse.ArgumentTypeError("expected a unit name without its suffix")
+    return value
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--name", required=True, help="DNS name on the relay certificate")
+    parser.add_argument("--port", type=int, default=7800)
+    parser.add_argument("--ca", help="independent trust roots (default: system)")
+    parser.add_argument("--relay", type=unit_name, default="gg-relay")
+    parser.add_argument("--renew", type=unit_name, default="gg-renew@relay")
+    parser.add_argument("--require-host-trust", action="store_true")
+    args = parser.parse_args()
+    if not 1 <= args.port <= 65535:
+        parser.error("port must be 1..65535")
+    sys.exit(check(args))

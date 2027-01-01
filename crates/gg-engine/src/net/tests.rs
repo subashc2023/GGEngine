@@ -2903,6 +2903,20 @@ fn relay() -> (gg_relay::Relay, String) {
     (relay, at)
 }
 
+/// Both sockets bind, but even the smallest sealed packet exceeds the relay's burst.
+pub(super) fn relay_without_packets() -> (gg_relay::Relay, String) {
+    let limits = gg_relay::Limits {
+        datagram_bytes: gg_relay::Rate {
+            per_second: 1,
+            burst: 1,
+        },
+        ..gg_relay::Limits::default()
+    };
+    let relay = gg_relay::serve("127.0.0.1:0", limits).expect("a relay");
+    let at = relay.address().to_string();
+    (relay, at)
+}
+
 /// A relay at `ip`, at a random port from 16384 to 32767, where no other socket takes the port.
 ///
 /// No OS picks ports below 32768 for sockets bound to port 0, and relays pick from 49152
@@ -2970,6 +2984,18 @@ fn until_direct(host: &mut Peer, joiner: &mut Peer, logged: &crate::testing::Log
     assert_eq!(direct, 2);
 }
 
+/// Move the driven clock through relay probes before counting either transport's packets.
+fn until_streaming(host: &mut Peer, joiner: &mut Peer, streaming: bool) {
+    let clock = test_clock();
+    until(host, joiner, |host, joiner| {
+        clock.advance(Duration::from_millis(8));
+        [host, joiner].into_iter().all(|peer| {
+            let link = peer.net().link.as_ref().expect("still connected");
+            link.streaming() == streaming && link.traffic.streamed_sent > 0
+        })
+    });
+}
+
 /// Peers meet through a relay by the code's room and play in step, worlds hashing alike.
 ///
 /// The host registers alone at the relay. The joiner is given the relay's address and the code.
@@ -2987,7 +3013,9 @@ fn peers_meet_through_a_relay(rollback: bool, unpunched: bool) {
     });
     join(&mut host, &mut joiner);
     play(&mut host, &mut joiner, 50);
-    if !unpunched {
+    if unpunched {
+        until_streaming(&mut host, &mut joiner, false);
+    } else {
         until_direct(&mut host, &mut joiner, &logged);
         play(&mut host, &mut joiner, 10);
     }
@@ -3033,6 +3061,85 @@ fn rollback_peers_meet_through_a_relay() {
 fn peers_whose_routers_let_no_packet_through_play_through_the_relay() {
     let _real_time = crate::testing::real_time();
     peers_meet_through_a_relay(false, true);
+}
+
+/// A bind answer alone can't show that either end's packets get through. With no working
+/// UDP path, peers exchange their inputs on the stream and apply each command once.
+#[test]
+fn peers_play_on_the_relay_stream_without_udp() {
+    let _real_time = crate::testing::real_time();
+    let _unpunched = Unpunched::new();
+    for rollback in [false, true] {
+        let (relay, at) = relay_without_packets();
+        let (mut host, mut joiner) = relayed(&at, || Game {
+            rollback,
+            ..Game::default()
+        });
+        join(&mut host, &mut joiner);
+        // A full queue sheds datagrams without sacrificing the next control line or the link.
+        let link = host.net().link.as_mut().expect("a link");
+        let limit = mem::replace(&mut link.most_unsent, MAX_PACKET_TEXT);
+        link.send_packet(&[0xff; MAX_PACKET_TEXT]);
+        assert_eq!(link.traffic.streamed_dropped, 1);
+        link.most_unsent = limit;
+        link.send("k\n".to_owned()).expect("control still fits");
+        play(&mut host, &mut joiner, 50);
+        let at = sent(&mut host, &mut joiner) + 1;
+        settle(&mut host, &mut joiner, at);
+        assert_eq!(host.score(), [50, 500]);
+        assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+        for peer in [&mut host, &mut joiner] {
+            let link = peer.net().link.as_ref().expect("a link");
+            assert!(link.traffic.streamed_taken > 0);
+            assert!(link.traffic.streamed_dropped <= 1);
+        }
+        assert_eq!(relay.forwarded(), 0);
+        relay.stop();
+    }
+}
+
+/// A one-way loss after play starts falls back in both directions. The same pair returns to
+/// UDP after the loss stops, even though it can't go direct.
+#[test]
+fn peers_switch_to_the_relay_stream_and_back_after_one_way_loss() {
+    let _real_time = crate::testing::real_time();
+    let _unpunched = Unpunched::new();
+    let (relay, at) = relay();
+    let (mut host, mut joiner) = relayed(&at, Game::default);
+    join(&mut host, &mut joiner);
+    let counts = |host: &mut Peer, joiner: &mut Peer| {
+        [host, joiner].map(|peer| {
+            peer.net()
+                .link
+                .as_ref()
+                .expect("a link")
+                .traffic
+                .streamed_sent
+        })
+    };
+    until_streaming(&mut host, &mut joiner, false);
+    let before = counts(&mut host, &mut joiner);
+    play(&mut host, &mut joiner, 10);
+    assert_eq!(counts(&mut host, &mut joiner), before);
+    host.net().conditions = Some(Conditions {
+        loss: 1.0,
+        latency: Duration::ZERO,
+        jitter: Duration::ZERO,
+    });
+    until_streaming(&mut host, &mut joiner, true);
+    play(&mut host, &mut joiner, 10);
+    let during = counts(&mut host, &mut joiner);
+    assert!(during[0] > before[0] && during[1] > before[1]);
+    host.net().conditions = None;
+    until_streaming(&mut host, &mut joiner, false);
+    let after = counts(&mut host, &mut joiner);
+    play(&mut host, &mut joiner, 10);
+    let at = sent(&mut host, &mut joiner) + 1;
+    settle(&mut host, &mut joiner, at);
+    assert_eq!(counts(&mut host, &mut joiner), after);
+    assert_eq!(host.score(), [30, 300]);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    relay.stop();
 }
 
 /// A socket on the loopback, read without waiting, and its address: a third party's.
@@ -3351,7 +3458,7 @@ fn a_server_restarted_with_its_key_s_file_keeps_its_code_and_its_room() {
     let listen = Listen::through(at.clone());
     let scratch = crate::dirs::tests::Scratch::new("restarted-server");
     let path = scratch.0.join("server.key");
-    let kept_key = || match given(&Net::Serve(listen.clone()), None, Some(&path)) {
+    let kept_key = || match given(&Net::Serve(listen.clone()), None, Some(&path), false) {
         Ok(Given::Key(key)) => key,
         _ => panic!("a server's key"),
     };
@@ -3585,6 +3692,7 @@ fn peers_of_both_families_play_through_a_relay_at_both() {
     let endpoint = Endpoint::Relay(format!("[::1]:{port}"));
     let mut joiner = Peer::new(&Net::Join(endpoint), Context::seeded(2), Game::default());
     join(&mut host, &mut joiner);
+    until_streaming(&mut host, &mut joiner, false);
     play(&mut host, &mut joiner, 50);
     let at = sent(&mut host, &mut joiner) + 1;
     settle(&mut host, &mut joiner, at);

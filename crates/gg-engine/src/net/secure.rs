@@ -19,6 +19,9 @@
 //! text. A packet is [`SEALED`] bytes more than its text. A packet that doesn't open, or whose
 //! nonce came before, is dropped ([`Replays`]). A frame that doesn't open ends its stream.
 
+pub(super) mod invite;
+
+use invite::{Guest, Invite, JoinCode, Offer};
 use std::fmt::{self, Write as _};
 use std::io::{self, BufRead, ErrorKind, Read, Write};
 use std::path::Path;
@@ -155,39 +158,48 @@ impl FromStr for Code {
     type Err = String;
 
     fn from_str(text: &str) -> Result<Self, String> {
-        let (mut bits, mut symbols) = (0u128, 0);
-        for symbol in text.chars() {
-            let value = match symbol.to_ascii_uppercase() {
-                '-' | ' ' => continue,
-                'I' | 'L' => 1,
-                'O' => 0,
-                upper => {
-                    (SYMBOLS.iter().position(|&of| char::from(of) == upper)).ok_or_else(|| {
-                        format!("`{symbol}` isn't one of its symbols, the digits and letters but U")
-                    })?
-                }
-            };
-            symbols += 1;
-            bits = bits << 5 | value as u128;
-        }
-        if symbols != WRITTEN {
-            return Err(format!("it has {symbols} symbols, and a code {WRITTEN}"));
+        let (bits, count) = symbols(text)?;
+        if count != WRITTEN {
+            return Err(format!("it has {count} symbols, and a code {WRITTEN}"));
         }
         Ok(Self(bits))
     }
 }
 
+fn symbols(text: &str) -> Result<(u128, u32), String> {
+    let (mut bits, mut symbols) = (0u128, 0);
+    for symbol in text.chars() {
+        let value = match symbol.to_ascii_uppercase() {
+            '-' | ' ' => continue,
+            'I' | 'L' => 1,
+            'O' => 0,
+            upper => (SYMBOLS.iter().position(|&of| char::from(of) == upper))
+                .ok_or_else(|| "use only digits and letters except U".to_owned())?,
+        };
+        if symbols == WRITTEN {
+            return Err("too many symbols".to_owned());
+        }
+        symbols += 1;
+        bits = bits << 5 | value as u128;
+    }
+    Ok((bits, symbols))
+}
+
 impl fmt::Display for Code {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for at in 0..WRITTEN {
-            if at > 0 && at % 4 == 0 {
-                f.write_char('-')?;
-            }
-            let value = (self.0 >> (BITS - 5 - 5 * at)) & 31;
-            f.write_char(char::from(SYMBOLS[value as usize]))?;
-        }
-        Ok(())
+        write_symbols(f, self.0, WRITTEN)
     }
+}
+
+fn write_symbols(f: &mut fmt::Formatter<'_>, bits: u128, count: u32) -> fmt::Result {
+    for at in 0..count {
+        if at > 0 && at % 4 == 0 {
+            f.write_char('-')?;
+        }
+        let value = (bits >> (5 * (count - 1 - at))) & 31;
+        f.write_char(char::from(SYMBOLS[value as usize]))?;
+    }
+    Ok(())
 }
 
 impl fmt::Debug for Code {
@@ -297,13 +309,25 @@ impl fmt::Debug for Key {
 pub(crate) enum Given {
     Key(Key),
     Code(Code),
+    Offer(Key, Invite),
+    Redeem(Invite),
 }
 
 impl Given {
-    pub(crate) fn code(&self) -> Code {
+    pub(super) fn code(self) -> JoinCode {
         match self {
-            Self::Key(key) => key.code(),
-            Self::Code(code) => *code,
+            Self::Key(key) => JoinCode::Full(key.code()),
+            Self::Code(code) => JoinCode::Full(code),
+            Self::Offer(_, invite) | Self::Redeem(invite) => JoinCode::Short(invite),
+        }
+    }
+}
+
+impl From<JoinCode> for Given {
+    fn from(code: JoinCode) -> Self {
+        match code {
+            JoinCode::Full(code) => Self::Code(code),
+            JoinCode::Short(invite) => Self::Redeem(invite),
         }
     }
 }
@@ -326,6 +350,8 @@ pub(super) enum End<'a> {
     Takes(&'a Key),
     /// The end that made it: a joiner or client, holding the session's code.
     Makes(&'a Code),
+    Offers(&'a Key, &'a Offer),
+    Redeems(&'a Guest),
 }
 
 /// Runs the handshake on `stream` as `end`, and returns the link's keys.
@@ -346,8 +372,10 @@ pub(super) enum End<'a> {
 /// - the stream's errors.
 pub(super) fn handshake<S: Read + Write>(stream: &mut S, end: End<'_>) -> io::Result<Keys> {
     match end {
-        End::Takes(key) => keyed(stream, &key.code(), Some(key)),
-        End::Makes(code) => keyed(stream, code, None),
+        End::Takes(key) => noise(stream, end, &key.code().key()),
+        End::Makes(code) => noise(stream, end, &code.key()),
+        End::Offers(key, offer) => offer.take(stream, key),
+        End::Redeems(guest) => guest.join(stream),
     }
 }
 
@@ -355,16 +383,22 @@ pub(super) fn handshake<S: Read + Write>(stream: &mut S, end: End<'_>) -> io::Re
 /// a run with the code that poses as its host.
 #[cfg(test)]
 pub(super) fn posing<S: Read + Write>(stream: &mut S, code: &Code, key: &Key) -> io::Result<Keys> {
-    keyed(stream, code, Some(key))
+    noise(stream, End::Takes(key), &code.key())
 }
 
-/// [`handshake`], keyed by `code`, as the end that took the connection with `key`, or as the end
-/// that made it.
-fn keyed<S: Read + Write>(stream: &mut S, code: &Code, key: Option<&Key>) -> io::Result<Keys> {
-    let psk = code.key();
+/// First pairing binds Noise to SPAKE2. Every reconnect uses the pinned code.
+fn noise<S: Read + Write>(stream: &mut S, end: End<'_>, psk: &[u8; 32]) -> io::Result<Keys> {
+    let prologue = match end {
+        End::Offers(..) | End::Redeems(_) => invite::PROLOGUE,
+        End::Takes(_) | End::Makes(_) => PROLOGUE,
+    };
+    let key = match end {
+        End::Takes(key) | End::Offers(key, _) => Some(key),
+        End::Makes(_) | End::Redeems(_) => None,
+    };
     let mut builder = Builder::new(PATTERN.parse().expect("a pattern snow knows"))
-        .psk(0, &psk)
-        .and_then(|builder| builder.prologue(PROLOGUE));
+        .psk(0, psk)
+        .and_then(|builder| builder.prologue(prologue));
     if let Some(key) = key {
         builder = builder.and_then(|builder| builder.local_private_key(&key.private));
     }
@@ -386,6 +420,9 @@ fn keyed<S: Read + Write>(stream: &mut S, code: &Code, key: Option<&Key>) -> io:
             .map_err(|_| {
                 io::Error::new(ErrorKind::InvalidData, "it doesn't hold the session's code")
             })?;
+        if let End::Offers(_, offer) = end {
+            offer.claim()?;
+        }
         let size = state
             .write_message(&[], &mut message)
             .map_err(io::Error::other)?;
@@ -404,12 +441,20 @@ fn keyed<S: Read + Write>(stream: &mut S, code: &Code, key: Option<&Key>) -> io:
         state
             .read_message(&message[..size], &mut payload)
             .map_err(|_| io::Error::new(ErrorKind::InvalidData, "its answer doesn't open"))?;
-        // Its answer opened, so it holds the key it sent. X25519's few weak keys need no private
-        // half, but no code names one.
-        if state.get_remote_static().map(Code::of) != Some(*code) {
-            let why = "its key isn't the one the session's code names: it's a run given the code \
-                       that poses as the host";
-            return Err(io::Error::new(ErrorKind::PermissionDenied, why));
+        // Noise has authenticated the answer under the PSK. Only a first pairing
+        // learns the host here. A regular join and every reconnect already know it.
+        let remote = state
+            .get_remote_static()
+            .map(Code::of)
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "missing host key"))?;
+        match end {
+            End::Makes(code) if *code == remote => {}
+            End::Redeems(guest) if guest.pinned.set(remote).is_ok() => {}
+            _ => {
+                let why = "its key isn't the one the session's code names: it's a run given the code \
+                           that poses as the host";
+                return Err(io::Error::new(ErrorKind::PermissionDenied, why));
+            }
         }
     }
     state
@@ -675,6 +720,14 @@ pub(super) fn linked_through(
     making: &Code,
     taking: impl FnOnce(&mut std::net::TcpStream) -> io::Result<Keys>,
 ) -> [io::Result<(std::net::TcpStream, Keys)>; 2] {
+    linked_ends(End::Makes(making), taking)
+}
+
+#[cfg(test)]
+fn linked_ends(
+    making: End<'_>,
+    taking: impl FnOnce(&mut std::net::TcpStream) -> io::Result<Keys>,
+) -> [io::Result<(std::net::TcpStream, Keys)>; 2] {
     use std::net::{TcpListener, TcpStream};
 
     let listener = TcpListener::bind("127.0.0.1:0").expect("listening");
@@ -682,7 +735,7 @@ pub(super) fn linked_through(
     std::thread::scope(|scope| {
         let made = scope.spawn(|| {
             let mut stream = TcpStream::connect(at)?;
-            handshake(&mut stream, End::Makes(making)).map(|keys| (stream, keys))
+            handshake(&mut stream, making).map(|keys| (stream, keys))
         });
         let (mut stream, _) = listener.accept().expect("accepted");
         // At a refusal, this end drops before the other end is awaited. The other end then reads

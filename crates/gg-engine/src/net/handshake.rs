@@ -19,7 +19,8 @@ use tracing::{info, warn};
 use super::HELLO;
 #[cfg(doc)]
 use super::SessionPhase;
-use super::secure::{self, Code, End, Key, Keys};
+use super::secure::invite::{Destination, Invite, Offer};
+use super::secure::{self, End, Key, Keys};
 use crate::args::{Endpoint, Listen};
 use crate::codes;
 use crate::package::Files;
@@ -232,6 +233,15 @@ pub(super) fn listen(
     what: &'static str,
     key: Key,
 ) -> Result<(Accepted, Option<SocketAddr>)> {
+    listen_with_invite(at, what, key, None)
+}
+
+pub(super) fn listen_with_invite(
+    at: &Listen,
+    what: &'static str,
+    key: Key,
+    invite: Option<Invite>,
+) -> Result<(Accepted, Option<SocketAddr>)> {
     // Check the initial files before opening even a direct listener. HostIdentity watches
     // them while registered and checks them again on reconnect.
     let identity = at
@@ -251,6 +261,7 @@ pub(super) fn listen(
     let taker = Taker {
         what,
         key,
+        offer: invite.map(Offer::new).map(Arc::new),
         within,
         shakes: Arc::clone(&shakes),
         shaken,
@@ -295,6 +306,7 @@ struct Taker {
     /// What the run takes, for its logs.
     what: &'static str,
     key: Key,
+    offer: Option<Arc<Offer>>,
     /// How long a connection's handshake and first frame may take together: [`HELLO`] but in
     /// tests.
     within: Duration,
@@ -416,10 +428,23 @@ fn register(
     kept: &Weak<()>,
     heard: &Heard,
 ) {
-    let (what, room) = (taker.what, taker.key.code().room());
+    let what = taker.what;
+    let room = taker
+        .offer
+        .as_deref()
+        .map_or_else(|| taker.key.code().room(), Offer::room);
     let mut warned = false;
     let mut lease = None;
-    while kept.strong_count() > 0 {
+    let finished = || {
+        if taker.offer.as_ref().is_some_and(|offer| offer.expired()) {
+            let why = "Invitation expired. Host a new game to invite a player.";
+            heard.set(Answer::Expired(why.into()));
+            warn!(code = codes::NET_REFUSED.as_str(), "{why}");
+            return true;
+        }
+        kept.strong_count() == 0
+    };
+    while !finished() {
         let lost = match gg_relay::Endpoint::new(relay).and_then(|endpoint| match identity {
             Some(identity) => endpoint.host_with_identity(room, lease.as_ref(), identity),
             None => endpoint.host(room, lease.as_ref()),
@@ -430,7 +455,7 @@ fn register(
                 heard.set(Answer::Hosted);
                 warned = false;
                 loop {
-                    if kept.strong_count() == 0 {
+                    if finished() {
                         return;
                     }
                     match hosting.joiner() {
@@ -438,6 +463,7 @@ fn register(
                         Ok(Some(ticket)) => match admit(&taker.shakes, None) {
                             Ok(slot) => {
                                 let (key, within) = (taker.key, taker.within);
+                                let offer = taker.offer.clone();
                                 let pickup = hosting.pickup();
                                 taker.shake_on_its_own(slot, move || {
                                     let paired = pickup.take(&ticket)?;
@@ -445,7 +471,10 @@ fn register(
                                         relay: paired.relay,
                                         token: paired.token,
                                     };
-                                    let end = End::Takes(&key);
+                                    let end = match offer.as_deref() {
+                                        Some(offer) => End::Offers(&key, offer),
+                                        None => End::Takes(&key),
+                                    };
                                     shake(paired.stream, end, Some(relayed), within)
                                 });
                             }
@@ -515,6 +544,8 @@ pub(crate) enum Answer {
     Hosted,
     /// The joiner's room, which no host holds yet.
     Unhosted,
+    /// The unclaimed invitation is spent. This registration has ended.
+    Expired(Arc<str>),
     /// The relay can't be reached, or refused or lost the room, saying why.
     Unreachable(Arc<str>),
 }
@@ -844,7 +875,7 @@ fn shake(
     };
     let keys = secure::handshake(&mut timed, end)
         .map_err(|error| late("its part of the handshake", error))?;
-    let first = if matches!(end, End::Takes(_)) {
+    let first = if matches!(end, End::Takes(_) | End::Offers(..)) {
         secure::first_frame(&mut timed, &keys).map_err(|error| late("its first frame", error))?
     } else {
         Vec::new()
@@ -913,9 +944,10 @@ pub(super) fn connect(
     endpoint: Endpoint,
     what: &'static str,
     after: Duration,
-    code: Code,
+    code: impl Into<Destination>,
     looking: &Looking,
 ) -> Receiver<Handshaken> {
+    let code = code.into();
     let (made, connection) = mpsc::channel();
     let (kept, heard) = (Arc::downgrade(&looking.session), looking.heard.clone());
     let within = allowed();
@@ -930,13 +962,17 @@ pub(super) fn connect(
             }
             let mut warned = false;
             loop {
+                if code.exhausted() {
+                    let why = "the invitation expired or was already tried";
+                    drop(made.send(Err(io::Error::new(ErrorKind::InvalidData, why))));
+                    return;
+                }
                 let (shaken, wait) = match &endpoint {
                     Endpoint::Address(address) => {
                         let stream = address.to_socket_addrs().ok().and_then(|mut addresses| {
                             addresses.find_map(|at| TcpStream::connect(at).ok())
                         });
-                        let shaken =
-                            stream.map(|stream| shake(stream, End::Makes(&code), None, within));
+                        let shaken = stream.map(|stream| shake(stream, code.end(), None, within));
                         if shaken.is_none() && !mem::replace(&mut warned, true) {
                             info!(address = %address, "Waiting for {what}");
                         }
@@ -952,7 +988,7 @@ pub(super) fn connect(
                                     relay: paired.relay,
                                     token: paired.token,
                                 };
-                                let end = End::Makes(&code);
+                                let end = code.end();
                                 Some(shake(paired.stream, end, Some(relayed), within))
                             }
                             Ok(Joined::Unhosted) => {

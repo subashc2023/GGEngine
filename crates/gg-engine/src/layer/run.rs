@@ -29,7 +29,7 @@ use crate::front_end::Opens;
 use crate::light::Light;
 use crate::loader::Loader;
 use crate::navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D};
-use crate::net::{Code, Given, Key, Session, SessionStatus};
+use crate::net::{Given, Invite, JoinCode, Key, Session, SessionStatus};
 use crate::package::Files;
 use crate::physics::{
     BoxCollider3D, CapsuleCollider3D, CharacterController2D, CharacterController3D,
@@ -437,6 +437,25 @@ impl Context {
         self.start_session(&net, Given::Key(key))
     }
 
+    /// Hosts a session with a single-use invitation through a TLS relay.
+    ///
+    /// Like [`host`](Self::host), with a 12-symbol invitation in [`session`](Self::session).
+    /// Give it to one player. It expires after five minutes or five attempts.
+    /// The same joining run can reconnect without using it again.
+    pub fn invite(&mut self) -> Result<()> {
+        let relay = self.startable()?;
+        if !crate::args::invitation_relay(&relay) {
+            return Err(Error::new(codes::NET_START, "invitations need a TLS relay"));
+        }
+        let failed =
+            |error| Error::new(codes::NET_START, "can't make an invitation").with_source(error);
+        let given = Given::Offer(
+            Key::make().map_err(failed)?,
+            Invite::make().map_err(failed)?,
+        );
+        self.start_session(&Net::Host(Listen::through(relay)), given)
+    }
+
     /// Joins the lockstep session `code` names through the run's relay, as player 1, from the
     /// next frame.
     ///
@@ -446,17 +465,21 @@ impl Context {
     /// answered for the host without its key. `code` is read as a player types it: any case,
     /// hyphens and spaces skipped, `I` and `L` as `1`, `O` as `0`.
     ///
+    /// Also accepts an [invitation](Self::invite) through a TLS relay.
     /// Fails like [`host`](Self::host), and if `code` isn't a session's (`net.code`). The error
     /// omits the code, because the code is a session's key.
     pub fn join(&mut self, code: &str) -> Result<()> {
         let relay = self.startable()?;
-        let code: Code = code.parse().map_err(|why: String| {
+        let code: JoinCode = code.parse().map_err(|why: String| {
             Error::new(
                 codes::NET_CODE,
                 format!("that isn't a session's code: {why}"),
             )
         })?;
-        self.start_session(&Net::Join(Endpoint::Relay(relay)), Given::Code(code))
+        if matches!(code, JoinCode::Short(_)) && !crate::args::invitation_relay(&relay) {
+            return Err(Error::new(codes::NET_START, "invitations need a TLS relay"));
+        }
+        self.start_session(&Net::Join(Endpoint::Relay(relay)), code.into())
     }
 
     /// The relay for [`host`](Self::host) and [`join`](Self::join), if the run can start a session.

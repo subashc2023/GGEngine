@@ -15,7 +15,7 @@
 //! A client's stream is lines like [a lockstep session's](super), except for these:
 //!
 //! ```text
-//! hello\tgg-server 11\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
+//! hello\tgg-server 12\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
 //!                                                    the client: its app, engine, build, layers,
 //!                                                      mods' data (its digest, `-` for none)
 //!                                                      and the port its packets come from
@@ -111,7 +111,7 @@ use crate::recording::text;
 /// The hello's first part: the protocol and its version.
 ///
 /// A client's must match it. A change to the lines or the packets takes it to the next version.
-pub(super) const PROTOCOL: &str = "gg-server 11";
+pub(super) const PROTOCOL: &str = "gg-server 12";
 
 /// The most bytes of a client's inputs a server holds for ticks it hasn't applied: 1 MiB.
 ///
@@ -1217,7 +1217,7 @@ mod tests {
     use super::super::secure::{self, End::Makes};
     use super::super::tests::{
         Command, Game, MOST_PROBES, PATIENCE, Rewinding, SLOW, Score, UNPUNCHED, Unpunched,
-        bystander, came_to, until_refused_and_after,
+        bystander, came_to, relay_without_packets, until_refused_and_after,
     };
     use super::super::{BUILD, Build, Client, Session, TESTED};
     use super::*;
@@ -2462,6 +2462,37 @@ mod tests {
                 && (clients.iter_mut())
                     .all(|client| client.client().link.as_ref().is_some_and(hears))
         });
+        relay.stop();
+    }
+
+    /// A client sends commands and corrects to its server's binary states without UDP.
+    #[test]
+    fn a_client_takes_states_on_the_relay_stream_without_udp() {
+        let _real_time = crate::testing::real_time();
+        let _unpunched = Unpunched::new();
+        let (relay, at) = relay_without_packets();
+        let node = |net, seed| {
+            Node::of(
+                &net,
+                Context::seeded(seed),
+                Game::default(),
+                Clock::default(),
+            )
+        };
+        let mut server = node(Net::Serve(Listen::through(at.clone())), 1);
+        let mut clients = [node(Net::Connect(crate::args::Endpoint::Relay(at)), 2)];
+        until(&mut server, &mut clients, |_, clients| clients[0].joined());
+        clients[0].queue(Command::Add {
+            player: 0,
+            points: 7,
+        });
+        until(&mut server, &mut clients, |server, clients| {
+            server.score() == [7, 0]
+                && clients[0].client().corrected[3] >= 3
+                && clients[0].cx.world().hash() == server.cx.world().hash()
+        });
+        assert!(server.server().clients[0].link.traffic.streamed_taken > 0);
+        assert_eq!(relay.forwarded(), 0);
         relay.stop();
     }
 
@@ -4247,10 +4278,10 @@ mod tests {
         }
     }
 
-    /// A client speaking the previous protocol (`gg-server 10`) is refused by a `gg-server 11`
+    /// A client speaking the previous protocol (`gg-server 11`) is refused by a `gg-server 12`
     /// server.
     #[test]
-    fn a_client_on_gg_server_10_is_refused() {
+    fn a_client_on_gg_server_11_is_refused() {
         use std::io::BufReader;
         use std::net::TcpStream;
 
@@ -4266,7 +4297,7 @@ mod tests {
             Arc::new(secure::handshake(&mut stream, Makes(&TESTED.code())).expect("a handshake"));
         let mut sealer = Sealer::new(Arc::clone(&keys));
         stream.set_read_timeout(Some(PATIENCE)).expect("a timeout");
-        let old = super::super::hello("gg-server 10", "Tested", BUILD, "", "-", 1);
+        let old = super::super::hello("gg-server 11", "Tested", BUILD, "", "-", 1);
         sealer
             .write(&mut stream, old.as_bytes())
             .expect("said hello");
@@ -4298,9 +4329,9 @@ mod tests {
         }
         assert!(
             last.starts_with("refused ")
-                && last.contains("gg-server 10")
+                && last.contains("gg-server 11")
                 && last.contains(PROTOCOL),
-            "expected protocol refusal mentioning gg-server 10 and {PROTOCOL}, got {last:?}"
+            "expected protocol refusal mentioning gg-server 11 and {PROTOCOL}, got {last:?}"
         );
     }
 

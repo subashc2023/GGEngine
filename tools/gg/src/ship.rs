@@ -4,8 +4,8 @@
 //! the notices of what it's made from.
 //! - On Windows and Linux, the GPU drivers install the Vulkan loader. The folder holds the
 //!   executable and package side by side. On Windows it also holds the Visual C++ runtime.
-//! - On macOS, the folder holds an app bundle, signed ad hoc. The bundle holds the Vulkan SDK's
-//!   loader, KosmicKrisp (its Vulkan driver over Metal) and the icon.
+//! - On macOS, the folder holds an app bundle signed ad hoc or with a Developer ID.
+//!   The bundle holds the Vulkan SDK's loader, KosmicKrisp (its Vulkan driver over Metal) and the icon.
 //!
 //! The symbols go under `ship-symbols`. They turn a panic's logged frames into lines
 //! (ARCHITECTURE.md's Diagnostics).
@@ -22,10 +22,14 @@ use serde_json::{Value, json};
 use crate::codes;
 use crate::{Scope, build, run};
 
+mod macos;
+pub(crate) use macos::Signing;
+
 /// What `gg ship` ships: a package, a project's game, and the project gg works in, if any.
 pub(crate) struct Ship {
     pub(crate) package: String,
     pub(crate) project: Option<Scope>,
+    pub(crate) signing: Signing,
 }
 
 /// Cargo's flags for a build as it ships. The `shipping` profile is in `.cargo/config.toml`.
@@ -225,7 +229,7 @@ fn folders(target: &Path, package: &str) -> (PathBuf, PathBuf) {
 ///   build without `dev` finds the package there.
 /// - Lays both out in `ship/<package>` of the target directory ([`files`]) with the [`notices`].
 ///   On Windows it adds the [`runtime`]. On macOS it adds the SDK's loader and KosmicKrisp (from
-///   `VULKAN_SDK`) and the icon, [`sign`]ed.
+///   `VULKAN_SDK`) and the icon, then signs the bundle ([`Signing`]).
 /// - Lays the symbols out in `ship-symbols/<package>-symbols` ([`symbols`]).
 /// - Prints a line of JSON naming each folder and each file in it, with its size.
 ///
@@ -245,8 +249,10 @@ fn folders(target: &Path, package: &str) -> (PathBuf, PathBuf) {
 /// - `gg.cargo`: cargo can't say what the workspace holds, as with a `Cargo.lock` that needs
 ///   updating.
 /// - `gg.notices`: the credits can't be read; `gg.symbols` ([`pdb`], [`strip`], [`dsym`]);
-///   `gg.ship`: a folder can't be laid out; see `sign`.
+///   `gg.ship`: a folder can't be laid out.
+/// - `gg.sign`: the requested signing or notarization fails.
 pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
+    ship.signing.check()?;
     let dir = ship.project.as_ref().map(Scope::dir);
     run::check_game(&ship.package, ship.project.as_ref())?;
     let package = build::package_locked(&ship.package, dir)?;
@@ -376,20 +382,24 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
                 signing.sign(&at(&out, path))?;
             }
         }
-        if bundled {
-            let libraries: Vec<PathBuf> = (files.iter())
-                .filter(|(path, _)| path.ends_with(".dylib"))
-                .map(|(path, _)| at(&out, path))
-                .collect();
-            sign(&out.join(format!("{name}.app")), &libraries)?;
-        }
         let mut symbols = lay_out(&symbols_out, &symbol_files)?;
         if let Kept::Dsym = kept {
             let at = format!("{name}.dSYM");
             dsym(&built.exe, &symbols_out.join(&at))?;
             symbols.push(json!({"path": at}));
         }
-        Ok((laid, symbols))
+        // Only submit a build whose symbols we can keep.
+        let submission = if bundled {
+            let libraries: Vec<PathBuf> = (files.iter())
+                .filter(|(path, _)| path.ends_with(".dylib"))
+                .map(|(path, _)| at(&out, path))
+                .collect();
+            ship.signing
+                .sign(&out.join(format!("{name}.app")), &libraries)?
+        } else {
+            None
+        };
+        Ok((laid, symbols, submission))
     });
     if shipped.is_err() {
         #[expect(
@@ -403,7 +413,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
         )]
         let _ = fs::remove_dir_all(&symbols_out);
     }
-    let (laid, symbols) = shipped?;
+    let (laid, symbols, submission) = shipped?;
     if cfg!(windows) && signing.is_none() {
         let message = format!(
             "the executable isn't signed, so Windows' SmartScreen warns each player who downloads \
@@ -413,10 +423,12 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
         crate::warn(codes::GG_UNSIGNED, &message, &out);
     }
     let symbols = json!({"dir": symbols_out, "files": symbols});
-    crate::print(
-        &json!({"shipped": ship.package, "dir": out, "files": laid, "symbols": symbols})
-            .to_string(),
-    );
+    let mut result =
+        json!({"shipped": ship.package, "dir": out, "files": laid, "symbols": symbols});
+    if let Some(id) = submission {
+        result["notarized"] = json!(id);
+    }
+    crate::print(&result.to_string());
     Ok(())
 }
 
@@ -1145,45 +1157,11 @@ impl Authenticode {
     }
 }
 
-/// Signs the app bundle `app` ad hoc, then verifies it strictly, like Gatekeeper does.
-///
-/// It signs inside out, because `--deep` is deprecated for signing: each of its `libraries`, then
-/// the bundle. It uses no hardened runtime, because with one the app would load no library a team
-/// of its own didn't sign.
-///
-/// # Errors
-///
-/// - `gg.sign`: codesign can't run or fails.
-fn sign(app: &Path, libraries: &[PathBuf]) -> Result<(), Failure> {
-    for path in libraries.iter().map(PathBuf::as_path).chain([app]) {
-        codesign(&["--force", "--sign", "-"], path)?;
-    }
-    codesign(&["--verify", "--deep", "--strict", "--verbose=2"], app)
-}
-
-/// Runs codesign with `args` on `path`, its stdout on stderr, keeping stdout for gg's line.
-///
-/// # Errors
-///
-/// - `gg.sign`: it can't run or fails.
-fn codesign(args: &[&str], path: &Path) -> Result<(), Failure> {
-    let shown = format!("codesign {} {}", args.join(" "), path.display());
-    let failed = |what: String| Failure::new(codes::GG_SIGN, what);
-    let status = (Command::new("codesign").args(args).arg(path))
-        .stdout(io::stderr())
-        .status()
-        .map_err(|error| failed(format!("can't run `{shown}`: {error}")))?;
-    if !status.success() {
-        return Err(failed(format!("`{shown}` failed, as it said above")));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
+    pub(super) fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("gg-ship-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("a directory");

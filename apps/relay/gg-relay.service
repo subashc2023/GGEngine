@@ -46,6 +46,7 @@
 # It checks the key, certificate dates, server usage and supplied chain. Verify the intended
 # hostname and trust roots from a client. Keep the last working bundle until that check passes.
 # To automate renewal with an existing issuer, see gg-renew@.service and gg-renew@.timer.
+# For local health checks of a TLS relay and its renewal job, see monitor/README.md.
 #
 # For startup-only copies, keep the originals in root-only files and use this drop-in instead.
 # LoadCredential requires a restart after renewal. Restarting ends all sessions.

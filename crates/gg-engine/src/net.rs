@@ -14,11 +14,11 @@
 //! and another writes, so a slow link never holds the main thread:
 //!
 //! ```text
-//! hello\tgg-lockstep 15\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
+//! hello\tgg-lockstep 16\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
 //!                                                    the joiner, as it connects: its app, engine,
 //!                                                      build, layers, mods' data (its digest,
 //!                                                      `-` for none) and the port its packets
-//!                                                      come from; `gg-rollback 15` if rollback
+//!                                                      come from; `gg-rollback 16` if rollback
 //! refused <why>                                      the host, refusing it, before it closes
 //! k                                                  either, after a second with nothing else to
 //!                                                      write, while its frames count on or are
@@ -28,6 +28,8 @@
 //!                                                      bound; the other probes ([`path`])
 //! heard 9c41e07d3b2f8a65                             either: the challenge of the other's probe
 //!                                                      that came direct, once
+//! packet YSAxM...                                    either, on a relay link without working
+//!                                                      UDP: a packet's payload in base64
 //! world 1234 1238 2 50124 159034                     the host's world at tick 1234, the first
 //! KLUv/WBGbB0...                                       tick it needs the joiner's inputs for, its
 //! ...                                                  code 2 patches on, its packets' port, and
@@ -56,12 +58,11 @@
 //!
 //! - On the stream, if they hold an edit or a patch, name a texture the host has just named, or
 //!   are too big for a packet.
-//! - Otherwise in packets: UDP, each sealed, sent each tick and again a tick's time after the last.
+//! - Otherwise in packets sent each tick and again a tick's time after the last.
 //!
 //! A packet carries this peer's inputs for each tick from the first one the other hasn't said it
 //! has. It carries as many as fit [`MAX_PACKET_TEXT`], so a lost packet loses no inputs. It holds
-//! the ticks' lines as text ([`read_batches`]). Before them comes a byte, 1 or 0, saying whether
-//! the peer has lately had a packet direct from the other, on a relay link ([`path`]):
+//! the ticks' lines as text ([`read_batches`]):
 //!
 //! ```text
 //! a 1234 1236 1235 3 51234 50987 4                   the tick of the host's world that last made
@@ -78,10 +79,15 @@
 //! t 1239
 //! ```
 //!
-//! A link's probes are packets too ([`path`]). A probe's byte also has 4 set, and its challenge's
-//! 8 bytes, big-endian, follow in place of lines. A link sends its other packets only to an
-//! address whose probe the other end answered: without a relay, the port the other's hello or
-//! `world` names.
+//! A UDP packet starts with a byte sealed with its payload. Bit 0 says this end hears the
+//! other direct. Bit 1 says it hears the other through the relay's socket.
+//! A direct probe ([`path`]) sets bit 2 and carries an 8-byte challenge, big-endian.
+//! Other direct packets go only to an address whose probe the other end answered. Without a
+//! relay, that's the port the other's hello or `world` names.
+//!
+//! A relayed link uses the sealed stream until UDP works both ways, and again when UDP stops.
+//! The stream carries only the payload, without the UDP header. The link still sends direct
+//! probes and empty relay datagrams with bit 3 set, so UDP can take over again.
 //!
 //! Inputs for a tick that come again (from the world, or from packets sent before) are the same.
 //! The first whole copy is kept. The other end is lost on:
@@ -130,6 +136,7 @@ pub(crate) use lockstep::DueRestart;
 pub(crate) use lockstep::Lockstep;
 #[cfg(test)]
 pub(crate) use secure::TESTED;
+pub(crate) use secure::invite::{Invite, JoinCode};
 #[cfg(feature = "dev")]
 pub(crate) use secure::random;
 pub(crate) use secure::{Code, Given, Key};
@@ -250,8 +257,8 @@ const MOST_PACE: f64 = 0.1;
 /// The most bytes a packet may have.
 ///
 /// A path of the internet's least MTU carries this whole, and QUIC keeps its packets to it. The
-/// packet's sealed text ([`secure`]) may have this less one byte. That byte says whether the link
-/// hears the other end direct, and whether the packet is a probe ([`Link::send_packet`]). A tick's
+/// packet's sealed text ([`secure`]) may have this less one byte. That byte says how the link
+/// hears the other end and whether the packet is a probe ([`Link::send_packet`]). A tick's
 /// inputs that don't fit go on the stream.
 const MAX_PACKET: usize = 1200;
 const MAX_PACKET_TEXT: usize = MAX_PACKET - secure::SEALED - 1;
@@ -643,11 +650,10 @@ pub struct SessionStatus {
 }
 
 impl SessionStatus {
-    /// The session's code in fours, as `7KQ2-9XMB-4TZD-P0WH-3RNA`.
+    /// The session's 20-symbol code or its single-use 12-symbol invitation, in fours.
     ///
-    /// The host's UI shows it, for the player to give the joiner. It keys the session's links and
-    /// names the host's key, so the engine logs it nowhere and doesn't write it in this type's
-    /// `Debug`.
+    /// The host's UI shows it for the player to give the joiner. Keep it private.
+    /// The engine omits it from logs and this type's `Debug`.
     pub fn code(&self) -> &str {
         &self.code
     }
@@ -683,7 +689,10 @@ pub enum SessionPhase {
     Joining,
     /// Both runs play.
     Playing,
-    /// The joiner's, refused by its host, saying why. It retries in 5 s.
+    /// The connection was refused or the invitation is no longer usable.
+    ///
+    /// A regular joiner retries in 5 s. A failed pairing needs a new attempt by the player.
+    /// On an expired invitation the host must start a new session.
     ///
     /// A run of another build is refused like this. So is a joiner that refused a run posing as
     /// its host, one with the code but not the host's key.
@@ -764,14 +773,19 @@ pub(crate) enum NetRole {
 /// Fails with `net.key`, naming the file but not the key, if the key's file can't be read, holds
 /// no key or can't be written. Fails with `net.start` if a host or server can't make or print its
 /// code, or if a joiner or client is given neither code nor key.
-pub(crate) fn given(net: &Net, code: Option<Code>, key: Option<&Path>) -> Result<Given> {
+pub(crate) fn given(
+    net: &Net,
+    code: Option<JoinCode>,
+    key: Option<&Path>,
+    invite: bool,
+) -> Result<Given> {
     let unkept = |error: io::Error, path: &Path| {
         let why = format!("can't keep the run's key in {}", path.display());
         Error::new(codes::NET_KEY, why).with_source(error)
     };
     if matches!(net, Net::Join(_) | Net::Connect(_)) {
         return match (code, key) {
-            (Some(code), _) => Ok(Given::Code(code)),
+            (Some(code), _) => Ok(code.into()),
             (None, Some(path)) => (Key::read(path).map(|key| Given::Code(key.code())))
                 .map_err(|error| unkept(error, path)),
             (None, None) => {
@@ -791,7 +805,12 @@ pub(crate) fn given(net: &Net, code: Option<Code>, key: Option<&Path>) -> Result
         }
         None => (Key::make().map_err(|error| failed("make", error))?, None),
     };
-    writeln!(io::stdout(), "code {}", key.code()).map_err(|error| failed("print", error))?;
+    let given = if invite {
+        Given::Offer(key, Invite::make().map_err(|error| failed("make", error))?)
+    } else {
+        Given::Key(key)
+    };
+    writeln!(io::stdout(), "code {}", given.code()).map_err(|error| failed("print", error))?;
     match kept {
         Some((path, made)) => {
             let how = if made { "Made" } else { "Read" };
@@ -802,13 +821,17 @@ pub(crate) fn given(net: &Net, code: Option<Code>, key: Option<&Path>) -> Result
                 path.display()
             );
         }
+        None if invite => info!(
+            code = codes::NET_CODE.as_str(),
+            "Printed a one-use invitation to stdout. It expires in five minutes."
+        ),
         None => info!(
             code = codes::NET_CODE.as_str(),
             "Made a key for this session, and printed the session's code it names to stdout, for \
              the runs that join it"
         ),
     }
-    Ok(Given::Key(key))
+    Ok(given)
 }
 
 impl Session {
@@ -841,13 +864,17 @@ impl Session {
                 };
                 Self::Server(Box::new(Server::start(at, key, app, &build, layers)?))
             }
-            Net::Connect(endpoint) => Self::Client(Box::new(Client::start(
-                endpoint,
-                given.code(),
-                app,
-                &build,
-                layers,
-            )?)),
+            Net::Connect(endpoint) => {
+                let JoinCode::Full(code) = given.code() else {
+                    return Err(Error::new(
+                        codes::NET_START,
+                        "a client needs a full session code",
+                    ));
+                };
+                Self::Client(Box::new(Client::start(
+                    endpoint, code, app, &build, layers,
+                )?))
+            }
         })
     }
 

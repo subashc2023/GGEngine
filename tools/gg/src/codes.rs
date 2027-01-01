@@ -105,7 +105,7 @@ gg_diag::codes! {
     GG_NO_REDIST = "gg.no_redist";
     /// A shipped game's notices can't be written.
     GG_NOTICES = "gg.notices";
-    /// Signing a shipped game's executable can't run or fails.
+    /// A shipped game can't be signed, notarized or verified.
     GG_SIGN = "gg.sign";
     /// A game shipped for Windows isn't signed, so SmartScreen warns its players: a warning.
     GG_UNSIGNED = "gg.unsigned";

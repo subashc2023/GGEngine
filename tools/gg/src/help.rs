@@ -272,7 +272,7 @@ Compare `requested_frames` with `frames` in `perf` if the game ended early.
             },
             Help {
                 name: "ship",
-                usage: "ship [PACKAGE]",
+                usage: "ship [PACKAGE] [--developer-id SHA1 [--notarize PROFILE]]",
                 summary: "Build the game as it ships, with its cooked package, in `ship/PACKAGE`",
                 details: "\
 Builds PACKAGE (the project's game by default) without `dev`, in the shipping profile, and cooks its
@@ -286,9 +286,15 @@ the build. That file's `accepted` must name each license, the game's own too (`g
   timestamped by `GG_SIGN_TIMESTAMP`'s server (DigiCert's by default). Unsigned, it warns
   `gg.unsigned`: SmartScreen warns each player who downloads it.
 - Linux: side by side; GPUs' drivers install the Vulkan loader.
-- macOS: an app bundle (`Shards.app`) with the project's icon, signed ad hoc (`gg.sign`), with the
-  loader and KosmicKrisp of the Vulkan SDK 1.4.370.0 or later, whose `macOS` folder `VULKAN_SDK`
-  names (`gg.no_sdk`, `gg.sdk_version`).
+- macOS: an app bundle (`Shards.app`) with the project's icon, loader and KosmicKrisp. Set
+  `VULKAN_SDK` to the `macOS` folder of Vulkan SDK 1.4.370.0 or later (`gg.no_sdk`, `gg.sdk_version`).
+  The default ad hoc signature is for local testing. For distribution, use both options below.
+  - `--developer-id SHA1` signs the libraries and app with hardened runtime and secure timestamps.
+    Use the 40-digit fingerprint for Developer ID Application in `security find-identity -v -p codesigning`.
+  - `--notarize PROFILE` uploads the signed app to Apple. Store credentials once with
+    `xcrun notarytool store-credentials PROFILE`. Pass only the Keychain profile name to gg.
+    gg waits for acceptance, staples the ticket to the app and checks it for distribution (`gg.sign`).
+    `notarized` gives the submission ID for `xcrun notarytool log ID --keychain-profile PROFILE`.
 Symbols go in `ship-symbols/PACKAGE-symbols`, with build.txt naming the build (`gg.symbols`): the PDB on
 Windows, the unstripped executable (objcopy) on Linux, a dSYM (rustc's, packed as it links) on
 macOS. Prints a line naming the folders and each file in them, with sizes.

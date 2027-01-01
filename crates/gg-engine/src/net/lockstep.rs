@@ -19,17 +19,18 @@ use tracing::{debug, error, info, trace, warn};
 #[cfg(doc)]
 use super::handshake::Heard;
 use super::handshake::{
-    Accepted, Answer, Handshaken, Hangup, Looking, Warnings, connect, engine, hello, listen,
-    port_of,
+    Accepted, Answer, Handshaken, Hangup, Looking, Warnings, connect, engine, hello,
+    listen_with_invite, port_of,
 };
 #[cfg(doc)]
 use super::link::Trip;
 use super::link::{Link, Reads};
+use super::secure::invite::Destination;
 use super::{
-    AHEAD, Clock, Code, DELAY, FALLS, Given, Inputs, LEAST_DELAY, MAX_HELD, MAX_PACKET_TEXT,
-    MAX_WORLD, MOST_DELAY, MOST_PACE, MOST_PREDICTED, Merged, Outside, PACE, PREDICTED, Played,
-    Queued, REFUSED, ROLLBACK_DELAY, SessionPhase, Stalls, Ticket, Turn, input_bytes, optional,
-    pack_world, read_batches, tick_of, unpack_world, write_inputs,
+    AHEAD, Clock, DELAY, FALLS, Given, Inputs, LEAST_DELAY, MAX_HELD, MAX_PACKET_TEXT, MAX_WORLD,
+    MOST_DELAY, MOST_PACE, MOST_PREDICTED, Merged, Outside, PACE, PREDICTED, Played, Queued,
+    REFUSED, ROLLBACK_DELAY, SessionPhase, Stalls, Ticket, Turn, input_bytes, optional, pack_world,
+    read_batches, tick_of, unpack_world, write_inputs,
 };
 #[cfg(doc)]
 use super::{Build, SessionStatus};
@@ -49,8 +50,8 @@ use crate::{Context, Rewind, Tick, World};
 /// The hello's first part: protocol and version, for a lockstep or rollback session.
 ///
 /// Both peers' must match. A change to the lines or packets bumps it.
-pub(super) const LOCKSTEP: &str = "gg-lockstep 15";
-const ROLLBACK: &str = "gg-rollback 15";
+pub(super) const LOCKSTEP: &str = "gg-lockstep 16";
+const ROLLBACK: &str = "gg-rollback 16";
 
 /// Why both peers refuse a joiner's edit of a script or a scene file's text, its renewal, and its
 /// scene file's save (`net.bad_command`).
@@ -275,7 +276,7 @@ pub(super) enum Find {
     Host(Accepted),
     Join {
         endpoint: Endpoint,
-        code: Code,
+        code: Destination,
         connecting: Option<Receiver<Handshaken>>,
         looking: Looking,
     },
@@ -291,7 +292,13 @@ impl Find {
         } = self
         {
             let host = "the lockstep host";
-            *connecting = Some(connect(endpoint.clone(), host, REFUSED, *code, looking));
+            *connecting = Some(connect(
+                endpoint.clone(),
+                host,
+                REFUSED,
+                code.clone(),
+                looking,
+            ));
         }
     }
 
@@ -308,7 +315,7 @@ pub(crate) struct Lockstep {
     /// Where the host listens, for tests.
     #[cfg(test)]
     pub(super) listening: Option<SocketAddr>,
-    /// The session's code as [`Code`]'s `Display` writes it, for [`SessionStatus`].
+    /// The session code or invitation shown in [`SessionStatus`].
     ///
     /// It's the session's key, so it's logged nowhere.
     pub(super) code: Arc<str>,
@@ -531,10 +538,12 @@ impl Lockstep {
         let code = given.code();
         let find = match net {
             Net::Host(at) => {
-                let Given::Key(key) = given else {
-                    return Err(Error::new(codes::NET_START, super::KEYLESS));
+                let (key, invite) = match given {
+                    Given::Key(key) => (key, None),
+                    Given::Offer(key, invite) => (key, Some(invite)),
+                    _ => return Err(Error::new(codes::NET_START, super::KEYLESS)),
                 };
-                let (find, at) = listen(at, "a lockstep peer", key)?;
+                let (find, at) = listen_with_invite(at, "a lockstep peer", key, invite)?;
                 #[cfg(test)]
                 {
                     listening = at;
@@ -547,7 +556,7 @@ impl Lockstep {
             }
             Net::Join(endpoint) => Find::Join {
                 endpoint: endpoint.clone(),
-                code,
+                code: code.into(),
                 connecting: None,
                 looking: Looking::default(),
             },
@@ -712,6 +721,7 @@ impl Lockstep {
         if self.hosts() {
             return match (&self.link, heard) {
                 (Some(_), _) => SessionPhase::Playing,
+                (None, Answer::Expired(why)) => SessionPhase::Refused { why },
                 (None, Answer::Unreachable(why)) => SessionPhase::Unreachable { why },
                 (None, _) => SessionPhase::Waiting,
             };
@@ -730,6 +740,7 @@ impl Lockstep {
         }
         match heard {
             Answer::Unhosted => SessionPhase::Unhosted,
+            Answer::Expired(why) => SessionPhase::Refused { why },
             Answer::Unreachable(why) => SessionPhase::Unreachable { why },
             Answer::Nothing | Answer::Hosted => SessionPhase::Joining,
         }
@@ -891,9 +902,18 @@ impl Lockstep {
                 connecting,
                 looking,
             } => {
+                if connecting.is_none() && self.refused.is_some() && code.exhausted() {
+                    return;
+                }
                 let made = connecting.get_or_insert_with(|| {
                     let host = "the lockstep host";
-                    connect(endpoint.clone(), host, Duration::ZERO, *code, looking)
+                    connect(
+                        endpoint.clone(),
+                        host,
+                        Duration::ZERO,
+                        code.clone(),
+                        looking,
+                    )
                 });
                 let Ok(handshaken) = made.try_recv() else {
                     return;
@@ -902,6 +922,13 @@ impl Lockstep {
                 match handshaken {
                     Ok(shaken) => (shaken, endpoint.clone()),
                     Err(why) => {
+                        if code.exhausted() {
+                            let why =
+                                "Invitation expired or refused. Ask the host for a new invitation.";
+                            error!(code = codes::NET_REFUSED.as_str(), "{why}");
+                            self.refused = Some(why.into());
+                            return;
+                        }
                         let again = REFUSED.as_secs();
                         if why.kind() == ErrorKind::PermissionDenied {
                             error!(
@@ -1843,7 +1870,12 @@ impl Lockstep {
                 .iter()
                 .map(|(_, command)| command.len() + 32);
             let size = 64 + lines.sum::<usize>();
-            inputs.streamed = inputs.authored || !text.is_empty() || size > MAX_PACKET_TEXT;
+            // Repeating every unacknowledged input on a reliable stream can build up
+            // a second of latency on a long round trip. Send each new tick there once.
+            inputs.streamed = inputs.authored
+                || !text.is_empty()
+                || size > MAX_PACKET_TEXT
+                || self.link.as_ref().is_some_and(Link::streaming);
             if inputs.streamed {
                 write_inputs(&mut text, ahead, &inputs);
                 self.send(text);

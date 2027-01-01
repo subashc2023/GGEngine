@@ -9,7 +9,7 @@ use gg_core::{Error, Result};
 use gg_renderer::{MAX_TEXTURE_SIZE, MIN_RENDER_SCALE};
 
 use crate::codes;
-use crate::net::Code;
+use crate::net::JoinCode;
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Args {
@@ -65,7 +65,8 @@ pub(crate) struct Args {
     /// The session the run hosts, joins, serves or connects to.
     pub(crate) net: Option<Net>,
     /// A joiner's or client's code. A host's or server's code names its key.
-    pub(crate) code: Option<Code>,
+    pub(crate) code: Option<JoinCode>,
+    pub(crate) invite: bool,
     /// The file of a host's or server's key, or of a joiner's or client's host's (`--key`). A host
     /// or server not given one makes a key for its session.
     pub(crate) key: Option<KeyFile>,
@@ -339,10 +340,12 @@ diverge log `net.desync`, the joiner `net.desync_field`, naming the field and va
                       Unencrypted PEM private key for --relay-host-cert. Give both files together.
                       Keep the key private and outside game assets. It is separate from --key.
                       The host reloads both files together. Use one PEM path for an atomic update
-  --code <CODE>       The session's code, 20 digits and letters as `7KQ2-9XMB-4TZD-P0WH-3RNA`, which
-                      its host or server prints on stdout (`code <CODE>`): only runs given it take
-                      part, only what they send reaches them, and only the run that holds the key it
-                      names hosts. --join and --connect need it, GG_CODE or --key
+  --invite            Print a one-use 12-symbol invitation for --host through a TLS relay without
+                      --key or a direct address. Expires in five minutes or after five attempts.
+                      Join with --join and GG_CODE or --code on the same TLS relay
+  --code <CODE>       The code the host or server prints to stdout. Keep it private. --join takes
+                      a 12-symbol invitation or a 20-symbol code. --connect takes a 20-symbol code.
+                      Both also take GG_CODE or --key instead of --code
   --key [FILE]        A host's or server's key, which its code names, kept in FILE so that the code
                       stays across runs, and made there if missing; without FILE, `session.key`
                       beside the game's settings in its per-user folder. Keep it out of repositories
@@ -429,6 +432,7 @@ fn parse_with(
         paused: false,
         net: None,
         code: None,
+        invite: false,
         key: None,
         relay: None,
         rollback: false,
@@ -587,8 +591,7 @@ fn parse_with(
         })?;
         parsed.code = Some(code.map_err(|why| {
             bad(format!(
-                "`{CODE_VAR}` takes the session's code, 20 digits and letters such as \
-                 `7KQ2-9XMB-4TZD-P0WH-3RNA`: {why}"
+                "`{CODE_VAR}` takes a session code or invitation: {why}"
             ))
         })?);
     }
@@ -612,7 +615,7 @@ pub(crate) fn again(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
             None => (text, false),
         };
         match flag {
-            "--rollback" | "--restarted" => {}
+            "--invite" | "--rollback" | "--restarted" => {}
             // The address is left out where the next argument is another flag, as `parse` reads it.
             "--host" | "--join" | "--serve" | "--connect" | "--key" => {
                 let address = |next: &OsString| !next.to_string_lossy().starts_with('-');
@@ -638,6 +641,7 @@ fn option(
     value_of: &mut impl FnMut(&str) -> Result<String>,
 ) -> Result<bool> {
     match flag {
+        "--invite" => parsed.invite = true,
         "--headless" => parsed.headless = true,
         "--embedded" => parsed.embedded = true,
         "--supervised" => parsed.supervised = true,
@@ -840,8 +844,7 @@ fn networking(
         "--code" => {
             parsed.code = Some(value_of(flag)?.parse().map_err(|why| {
                 bad(format!(
-                    "`--code` takes the session's code, 20 digits and letters such as \
-                     `7KQ2-9XMB-4TZD-P0WH-3RNA`: {why}"
+                    "`--code` takes a session code or invitation: {why}"
                 ))
             })?);
         }
@@ -1002,6 +1005,24 @@ fn check(parsed: &Args) -> Result<()> {
              `--frames {frames}`"
         )));
     }
+    if parsed.invite
+        && (parsed.key.is_some()
+            || !matches!(&parsed.net,
+        Some(Net::Host(Listen { address: None, relay: Some(relay), .. })) if invitation_relay(relay)))
+    {
+        return Err(bad(
+            "`--invite` needs `--host --relay tls://host:port` without `--key` or a direct address"
+                .into(),
+        ));
+    }
+    if matches!(parsed.code, Some(JoinCode::Short(_)))
+        && !matches!(&parsed.net,
+        Some(Net::Join(Endpoint::Relay(relay))) if invitation_relay(relay))
+    {
+        return Err(bad(
+            "a 12-symbol invitation needs `--join --relay tls://host:port`".into(),
+        ));
+    }
     for (given, flag) in [
         (parsed.code.is_some(), "--code"),
         (parsed.key.is_some(), "--key"),
@@ -1040,6 +1061,10 @@ fn check(parsed: &Args) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+pub(crate) fn invitation_relay(address: &str) -> bool {
+    address.starts_with("tls://") && crate::package::is_relay(address)
 }
 
 fn bad(message: String) -> Error {
@@ -1156,6 +1181,36 @@ mod tests {
         assert!(parse_strs(&["--replay", "a", "--restarted"]).is_err());
         assert!(parse_strs(&["--launched"]).unwrap().unwrap().launched);
         assert!(parse_strs(&["--replay", "a", "--launched"]).is_err());
+    }
+
+    #[test]
+    fn invitations_need_a_fresh_tls_host_and_only_a_joiner_redeems_them() {
+        let relay = "--relay=tls://relay.example.com:7801";
+        let invite = "1234-ABCD-EFGH";
+        let host = parse_strs(&["--host", "--invite", relay, "--rollback"])
+            .unwrap()
+            .unwrap();
+        assert!(host.invite);
+        let args = ["--join", relay];
+        let joiner = parse_with(args.map(OsString::from), Some(invite.into()), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(joiner.code, Some(invite.parse().unwrap()));
+        assert!(!format!("{joiner:?}").contains(invite));
+        for bad in [
+            &["--host", "--invite", relay, "--key"][..],
+            &["--host", "--invite", "127.0.0.1:7800", relay],
+            &["--host", "--invite", "--relay=relay.example.com:7800"],
+            &["--serve", "--invite", relay],
+            &["--join", "--code", invite, "127.0.0.1:7800"],
+            &["--join", "--code", invite, "--relay=relay.example.com:7800"],
+            &["--connect", "--code", invite, relay],
+        ] {
+            let why = parse_strs(bad).unwrap_err();
+            assert!(!why.to_string().contains(invite));
+        }
+        let restarted = again(["--host", "--invite", relay].map(OsString::from));
+        assert_eq!(restarted, [relay, "--restarted"]);
     }
 
     #[test]
@@ -1278,7 +1333,7 @@ mod tests {
         // A host makes a key, and so a code, unless `--key` keeps one; a joiner's code is read as
         // written.
         assert_eq!((host.code, host.key), (None, None));
-        let code = "7KQ2-9XMB-4TZD-P0WH-3RNA".parse::<Code>().unwrap();
+        let code = "7KQ2-9XMB-4TZD-P0WH-3RNA".parse::<JoinCode>().unwrap();
         let join = ["--join=127.0.0.1:7700", "--restore", "a.snapshot", "--code"];
         for given in ["7KQ2-9XMB-4TZD-P0WH-3RNA", "7kq2 9xmb 4tzd p0wh 3rna"] {
             let join = parse_strs(&[&join[..], &[given]].concat())

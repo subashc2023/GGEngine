@@ -1735,7 +1735,7 @@ fn begin_session(app: &mut App, args: &Args) -> Result<()> {
         let key = (args.key.as_ref())
             .map(|key| key.path(settings()))
             .transpose()?;
-        let given = net::given(net, args.code, key.as_deref())?;
+        let given = net::given(net, args.code, key.as_deref(), args.invite)?;
         let (names, rollback) = (app.stack.names(), args.rollback);
         let build = &app.own_sessions.build;
         let session = net::Session::begin(net, given, app.name, build, names, rollback, args.link)?;

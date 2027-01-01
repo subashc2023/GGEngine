@@ -450,6 +450,8 @@ gg_diag::codes! {
     NET_START = "net.start";
     /// A client's state is past its most bytes.
     NET_STATE_TOO_LARGE = "net.state_too_large";
+    /// A link switched its packets between the relay stream and UDP.
+    NET_STREAM = "net.stream";
     /// A link's traffic: its bytes sent and taken.
     NET_TRAFFIC = "net.traffic";
 

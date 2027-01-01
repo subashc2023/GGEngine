@@ -38,6 +38,8 @@ scoped-tls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 skrifa.workspace = true
+rand_chacha.workspace = true
+spake2.workspace = true
 snow.workspace = true
 subsecond = { workspace = true, optional = true }
 symphonia.workspace = true

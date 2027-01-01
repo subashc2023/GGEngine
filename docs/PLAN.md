@@ -29,8 +29,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Phase 19, world streaming**: cells round streaming sources, f64 positions, a world to cross
   (2026-11-13)
 - **Phase 20, play across the internet**: codes, a relay, states by change, slow links (2026-11-13)
-- **Phase 21, a game shipped to players**: sessions from a game's menu and across OSes, a relay
-  for players, a shipped folder's notices and symbols (2026-11-14); its match is under Open
+- **Phase 21, a game shipped to players**: cross-platform sessions, menus, relay, notices and symbols
+  (2026-11-14). Invitations, stream fallback, relay checks and optional macOS notarization (2027-01-01).
 - **Phase 22, games of their own, and a sweep**: the engine reads no game's folder, `gg new`
   outside the workspace, Foxball deleted, the docs checked against the code (2026-11-15)
 - **A polish sweep**: a README, leaner docs and comments, crates untangled, a prelude, faster
@@ -510,7 +510,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| macOS notarizing; Windows signing in ship.yml, with an EV certificate or an Azure Trusted Signing account (`gg ship` signs with `GG_SIGN_CERT`); a bundle's identifier from `App::identifier`, and a name other than its package's | A game ships to players on macOS or Windows, or under another name |
+| Windows signing in ship.yml, with an EV certificate or an Azure Trusted Signing account (`gg ship` signs with `GG_SIGN_CERT`); a bundle's identifier from `App::identifier`, and a name other than its package's | A game ships to players on macOS or Windows, or under another name |
 | A Linux desktop entry, without which Wayland shows no window icon; minidumps of native crashes, which log nothing | A game ships with an installer, or crashes outside Rust's panics |
 | `gg ship` of a game without code, as the reference player under its name | A game has no code of its own |
 | Faster development builds: the engine as a dylib, every dependency optimized (.cargo/config.toml names those that are) | Rebuilds or debug physics get slow |
@@ -745,7 +745,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | Lockstep and rollback past two peers, spectators, and smoothed corrections | More players, or corrections jar |
 | A server under `gg run` with the API's edits, file watching and patches; a client's `net.desync` naming the field | Agents build a served game |
-| Short codes stretched by a PAKE; TURN beside the engine's relay | Players read codes out, or a game is hosted where TURN runs |
+| TURN beside the engine's relay | A game is hosted where TURN runs |
 | Sessions measured over Docker's NATs with `--link`, packets kept on the relay: so far on loopback and one LAN, packets direct | Phase 21's sessions on other networks keep their packets on the relay |
 | `--link` holding the handshake; states compressed by zstd's patch-from (2.7 times quicker, 10% larger) | A test needs it, or the states thread falls behind |
 | Worlds: proxies for far cells (HLOD), kept states spilled to disk, terrain and heightfields | A world's horizon, memory or ground needs it |

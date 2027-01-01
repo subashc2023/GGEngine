@@ -287,6 +287,10 @@ skrifa = { version = "0.44.0", default-features = false, features = ["autohint_s
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "raw_value"] }
 # Unused, as either is.
 smallvec = { version = "1.16.3", features = ["const_generics", "const_new", "union"] }
+# One-use invitations pair two players before Noise. Seed the exchange's RNG from the OS
+# through the same fallible source as the session keys.
+spake2 = { version = "0.4.0", default-features = false }
+rand_chacha = { version = "0.3.1", default-features = false }
 # The Noise Protocol Framework, whose handshake keys a session's links by its code, and whose
 # ciphers seal what they carry. Without its defaults, whose `std` turns on ring, C and assembly:
 # RustCrypto's X25519, ChaCha20-Poly1305 and BLAKE2s alone, and the OS's randomness through

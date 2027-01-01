@@ -1,0 +1,31 @@
+[Unit]
+Description=Check relay %i and its TLS renewal job
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/gg-health/%i.conf
+ExecStart=/usr/local/bin/gg-health $OPTIONS
+TimeoutStartSec=45s
+MemoryMax=96M
+# The system bus can deny systemctl to a dynamic UID.
+User=gg-health
+SupplementaryGroups=systemd-journal
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1/32
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+UMask=0077

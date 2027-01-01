@@ -788,8 +788,8 @@ impl Client {
     /// Empties the queues into the client's inputs for tick `tick`, as the tick starts.
     ///
     /// The queues are each layer's, by index. The inputs are written against `world`. Sends them
-    /// with the inputs the server hasn't said it applied. They go on the stream if too large for a
-    /// packet.
+    /// with prior unacknowledged inputs over UDP. On the relay stream send each new tick once,
+    /// like one too large for a packet.
     pub(crate) fn start_tick<'q>(
         &mut self,
         tick: u64,
@@ -815,7 +815,8 @@ impl Client {
             .commands
             .iter()
             .map(|(_, command)| command.len() + 32);
-        inputs.streamed = 64 + lines.sum::<usize>() > MAX_PACKET_TEXT;
+        inputs.streamed = 64 + lines.sum::<usize>() > MAX_PACKET_TEXT
+            || self.link.as_ref().is_some_and(Link::streaming);
         if inputs.streamed
             && let Some(link) = &mut self.link
         {

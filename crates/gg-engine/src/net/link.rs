@@ -11,16 +11,17 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
+use gg_core::base64;
 use tracing::{info, warn};
 
+#[cfg(doc)]
+use super::Lockstep;
 use super::handshake::{Hangup, RefusalBucket, Relayed, Slot};
 use super::path::{self, Change, Path};
 use super::secure::{self, Keys, Opened, Replays, Sealer};
 #[cfg(test)]
 use super::tests;
-use super::{Clock, HELLO, LOST, MAX_HELD, MAX_LINE, MAX_PACKET, MAX_WORLD};
-#[cfg(doc)]
-use super::{Lockstep, MAX_PACKET_TEXT};
+use super::{Clock, HELLO, LOST, MAX_HELD, MAX_LINE, MAX_PACKET, MAX_PACKET_TEXT, MAX_WORLD};
 use crate::args::Conditions;
 use crate::codes;
 use crate::{Tick, api};
@@ -33,13 +34,54 @@ use crate::{Tick, api};
 const BIND: Duration = Duration::from_millis(250);
 const BOUND: Duration = Duration::from_secs(1);
 
+/// A relay's UDP path has to work both ways. Each end says whether it heard the other's
+/// datagrams through the relay within this time. Neither end trusts bind answers for delivery.
+const RELAY_QUIET: Duration = Duration::from_millis(500);
+
 /// The bits of the byte that starts each packet's text, sealed.
 ///
 /// - `HEARS`: whether this end hears the other direct ([`Path::hears_direct`]).
+/// - `VIA_RELAY`: whether it hears the other through the relay's socket.
 /// - `PROBE`: whether the packet is a probe ([`path`]). A probe's text is its challenge, 8 bytes
 ///   big-endian, and nothing else.
+/// - `PULSE`: a relay datagram without a payload, sent while the stream carries packets.
 const HEARS: u8 = 1;
+const VIA_RELAY: u8 = 1 << 1;
 const PROBE: u8 = 1 << 2;
+const PULSE: u8 = 1 << 3;
+
+/// While the relay's socket isn't proven both ways, send payloads on the sealed stream alone.
+/// Keep probing over UDP every [`path::REPROBE`] so a returning path takes over.
+#[derive(Default)]
+struct RelayPath {
+    heard: Option<Instant>,
+    confirmed: Option<Instant>,
+    pulse: Option<Instant>,
+    streaming: bool,
+}
+
+impl RelayPath {
+    fn hears(&self, now: Instant) -> bool {
+        self.heard
+            .is_some_and(|at| now.saturating_duration_since(at) < RELAY_QUIET)
+    }
+
+    fn datagrams(&self, now: Instant) -> bool {
+        self.confirmed
+            .is_some_and(|at| now.saturating_duration_since(at) < RELAY_QUIET)
+    }
+
+    fn probe(&mut self, now: Instant) -> bool {
+        if self
+            .pulse
+            .is_some_and(|at| now.saturating_duration_since(at) < path::REPROBE)
+        {
+            return false;
+        }
+        self.pulse = Some(now);
+        true
+    }
+}
 
 /// A probe's bytes, sealed: 33. Tests tell probes by it.
 #[cfg(test)]
@@ -56,7 +98,7 @@ pub(super) const KEEP: Duration = Duration::from_secs(1);
 ///
 /// - `line`: the most bytes a line may have, not counting its line break. The reader drops the
 ///   connection past it.
-/// - `waiting`: the most bytes of lines waiting for the main thread ([`line_bytes`]). Past it, the
+/// - `waiting`: the most bytes waiting for the main thread ([`Received::held`]). Past it, the
 ///   reader reads no more until the main thread takes them, so TCP holds the other end back. A
 ///   reader that waits so for [`LOST`] stops, and the link is lost.
 #[derive(Clone, Copy)]
@@ -89,6 +131,11 @@ const MOST_UNSENT: usize = MAX_WORLD + MAX_HELD;
 ///
 /// So a flood of packets holds a take to a few megabytes, however fast it comes.
 const MOST_PACKETS: usize = 4096;
+
+/// A second of the relay's default stream rate. Past this, drop packets as UDP would, so
+/// repeating the same unacknowledged inputs can't crowd a world or an edit out of the queue.
+const STREAM_BACKLOG: usize = 128 << 10;
+const PACKET: &str = "packet ";
 
 /// How long a link's reading thread waits at a time while its lines wait past
 /// [`Reads::waiting`]. The main thread wakes it as it takes them.
@@ -137,7 +184,7 @@ impl Sent {
 
 /// What a link's reading thread and the main thread share of the lines read and not yet taken.
 ///
-/// - `bytes`: what they hold ([`line_bytes`]).
+/// - `bytes`: what they hold ([`Received::held`]).
 /// - `stalled`: set once the reading thread waited [`LOST`] for the main thread to take them, and
 ///   stopped.
 #[derive(Default)]
@@ -146,11 +193,55 @@ struct Waiting {
     stalled: AtomicBool,
 }
 
-/// The bytes a line of `line` holds while it waits: its text and its entry.
-///
-/// An entry counts too, so a flood of empty lines counts against [`Reads::waiting`].
-fn line_bytes(line: &str) -> usize {
-    line.len() + size_of::<(Instant, String)>()
+/// A sealed stream line, decoded on the reading thread. A packet carries game data only.
+/// It never proves a route or elicits an answer to a probe.
+enum Received {
+    Line(String),
+    Packet(Vec<u8>),
+}
+
+impl Received {
+    fn read(reader: &mut impl BufRead, most: usize, relayed: bool) -> io::Result<Option<Self>> {
+        let Some(line) = read_line(reader, most)? else {
+            return Ok(None);
+        };
+        if relayed && let Some(text) = line.strip_prefix(PACKET) {
+            let packet = base64::decoded_len(text)
+                .filter(|size| (1..=MAX_PACKET_TEXT).contains(size))
+                .and_then(|_| base64::decode(text))
+                .ok_or_else(|| io::Error::new(ErrorKind::InvalidData, "invalid stream packet"))?;
+            return Ok(Some(Self::Packet(packet)));
+        }
+        Ok(Some(Self::Line(line)))
+    }
+
+    /// Count entries too, so a flood of empty lines counts against [`Reads::waiting`].
+    fn held(&self) -> usize {
+        let bytes = match self {
+            Self::Line(line) => line.len(),
+            Self::Packet(packet) => packet.len(),
+        };
+        bytes + size_of::<(Instant, Self)>()
+    }
+}
+
+/// A stream packet can hold a full binary payload. No larger, empty or malformed payload
+/// reaches the game, and a direct-only link never takes a packet off its stream.
+#[test]
+fn relay_stream_packets_are_bounded() {
+    let wire = |packet: &[u8]| format!("{PACKET}{}\n", base64::encode(packet));
+    let read = |line: &str, relay| Received::read(&mut line.as_bytes(), MAX_LINE, relay);
+    let payload = [0xff; MAX_PACKET_TEXT];
+    let line = wire(&payload);
+    assert!(matches!(read(&line, true), Ok(Some(Received::Packet(bytes))) if bytes == payload));
+    assert!(matches!(read(&line, false), Ok(Some(Received::Line(_)))));
+    for invalid in [
+        wire(&[]),
+        wire(&[1; MAX_PACKET_TEXT + 1]),
+        "packet Z!==\n".to_owned(),
+    ] {
+        assert!(matches!(read(&invalid, true), Err(e) if e.kind() == ErrorKind::InvalidData));
+    }
 }
 
 /// Shared outbox queue and condvar between the main thread and `gg-net-write`.
@@ -176,7 +267,7 @@ pub(super) struct Link {
     /// `reader_refused` silences the reading thread during refusal teardown, and `hello_came`
     /// switches its `net.bad_line` warning out of the pre-hello refusal rate bucket once the
     /// hello succeeds.
-    from: Receiver<String>,
+    from: Receiver<Received>,
     waiting: Arc<Waiting>,
     reads: Reads,
     reader: Thread,
@@ -219,6 +310,7 @@ pub(super) struct Link {
     ///   until the relay answers that it's bound ([`gg_relay::proof`]).
     /// - `bind`: the bind's buffer.
     pub(super) relayed: Option<Relayed>,
+    relay_path: RelayPath,
     pub(super) reflexive: Option<SocketAddr>,
     said: Option<SocketAddr>,
     bind_sent: Option<Instant>,
@@ -249,7 +341,7 @@ pub(super) struct Link {
     pub(super) sealed: Vec<u8>,
     forged: bool,
     /// What came, each held until due (`--link`), and recycled packet buffers.
-    lines: VecDeque<(Instant, String)>,
+    lines: VecDeque<(Instant, Received)>,
     packets: Vec<(Instant, Vec<u8>)>,
     spare_packets: Vec<Vec<u8>>,
     /// When this peer last sent its packets.
@@ -378,12 +470,12 @@ impl Link {
                     if refused_flag.load(Ordering::Acquire) {
                         break;
                     }
-                    match read_line(&mut reader, reads.line) {
+                    match Received::read(&mut reader, reads.line, relayed.is_some()) {
                         Ok(Some(line)) => {
                             if refused_flag.load(Ordering::Acquire) {
                                 break;
                             }
-                            shared.bytes.fetch_add(line_bytes(&line), Ordering::AcqRel);
+                            shared.bytes.fetch_add(line.held(), Ordering::AcqRel);
                             if lines.send(line).is_err() || !room(&shared, reads.waiting, lost) {
                                 break;
                             }
@@ -443,6 +535,7 @@ impl Link {
             udp,
             other: relayed.map(|relayed| relayed.relay),
             relayed,
+            relay_path: RelayPath::default(),
             reflexive: None,
             said: None,
             bind_sent: None,
@@ -574,10 +667,15 @@ impl Link {
         outbox.unwrap_or_else(PoisonError::into_inner).spares.len()
     }
 
-    /// The bytes of the lines read that the main thread hasn't taken yet ([`line_bytes`]).
+    /// The bytes of the lines read that the main thread hasn't taken yet ([`Received::held`]).
     #[cfg(test)]
     pub(super) fn waiting(&self) -> usize {
         self.waiting.bytes.load(Ordering::Acquire)
+    }
+
+    /// New inputs can go once as lines while the relay stream is reliable.
+    pub(super) fn streaming(&self) -> bool {
+        self.relay_path.streaming
     }
 
     /// Takes the other peer's packets from `port` at the connection's address.
@@ -855,8 +953,14 @@ impl Link {
                 Ok(line) => {
                     self.heard = now;
                     #[cfg(test)]
-                    if line != "k" {
-                        self.texts[1] += line.len() as u64 + 1;
+                    {
+                        self.texts[1] += match &line {
+                            Received::Line(text) if text == "k" => 0,
+                            Received::Line(text) => text.len() + 1,
+                            Received::Packet(bytes) => {
+                                PACKET.len() + bytes.len().div_ceil(3) * 4 + 1
+                            }
+                        } as u64;
                     }
                     self.lines.push_back((now + latency, line));
                 }
@@ -867,18 +971,28 @@ impl Link {
                 }
             }
         }
-        let had_lines = lines.len();
-        while let Some((_, line)) = self.lines.pop_front_if(|(due, _)| *due <= now) {
-            self.waiting
-                .bytes
-                .fetch_sub(line_bytes(&line), Ordering::AcqRel);
-            lines.push(line);
+        let mut took = false;
+        let mut budget = MOST_PACKETS;
+        // Leave room to hear UDP again even with a full stream. Both share the turn's budget.
+        while budget > MOST_PACKETS / 2
+            && let Some((_, line)) = self.lines.pop_front_if(|(due, _)| *due <= now)
+        {
+            self.waiting.bytes.fetch_sub(line.held(), Ordering::AcqRel);
+            took = true;
+            match line {
+                Received::Line(text) => lines.push(text),
+                Received::Packet(packet) => {
+                    budget -= 1;
+                    self.traffic.streamed_taken += 1;
+                    packets.push(packet);
+                }
+            }
         }
-        if lines.len() > had_lines {
+        if took {
             self.reader.unpark();
         }
         self.bind(now);
-        self.receive(buffer, conditions, random, now);
+        self.receive(buffer, conditions, random, now, budget);
         self.traffic.count(self.clock(now) / 1000);
         self.say_where();
         if !self.packets.is_sorted_by_key(|(due, _)| *due) {
@@ -944,18 +1058,19 @@ impl Link {
     /// A probe that came direct goes to no reader. The link answers its challenge on the stream
     /// (`heard`), as [`Path::answer`] allows. A probe that came another way is dropped unsaid.
     ///
-    /// It takes at most [`MOST_PACKETS`], leaving the rest in the OS's buffer.
+    /// It takes at most `budget` of [`MOST_PACKETS`], leaving the rest in the OS's buffer.
     fn receive(
         &mut self,
         buffer: &mut [u8],
         conditions: Option<Conditions>,
         random: &mut u64,
         now: Instant,
+        budget: usize,
     ) {
         if self.joined || !self.accepted {
             self.path.look(now);
         }
-        for _ in 0..MOST_PACKETS {
+        for _ in 0..budget {
             match self.udp.recv_from(buffer) {
                 Ok((size, from)) => {
                     let relayed = self.relayed.is_some();
@@ -1016,6 +1131,12 @@ impl Link {
                         }
                         due += conditions.latency + conditions.jitter.mul_f64(unit(random));
                     }
+                    if byte & PULSE != 0
+                        && !(relayed && usual && text.is_empty() && byte & PROBE == 0)
+                    {
+                        self.recycle_packet(text);
+                        continue;
+                    }
                     if !relayed {
                         self.path.called();
                     }
@@ -1048,11 +1169,21 @@ impl Link {
                     if relayed {
                         let direct = (!usual).then_some(from);
                         self.path.came(direct, hears_direct, now);
+                        if usual {
+                            self.relay_path.heard = Some(now);
+                            if byte & VIA_RELAY != 0 {
+                                self.relay_path.confirmed = Some(now);
+                            }
+                        }
                     }
                     let way = if relayed && usual { RELAYED } else { DIRECT };
                     self.traffic.taken[way].add(size);
                     self.heard = now;
-                    self.packets.push((due, text));
+                    if byte & PULSE != 0 {
+                        self.recycle_packet(text);
+                    } else {
+                        self.packets.push((due, text));
+                    }
                 }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 // Windows' answer to a packet sent to a port nothing listens at.
@@ -1084,19 +1215,41 @@ impl Link {
         let Some(other) = self.other else { return };
         let now = self.clock.now();
         let hears = if self.path.hears_direct() { HEARS } else { 0 };
-        self.plain.clear();
-        self.plain.push(hears);
-        self.plain.extend_from_slice(packet);
         let undrawn = &mut self.undrawn;
         let (ways, change) = self.path.step(now, || draw(undrawn));
         if let Some(change) = change {
             self.log_way(&change);
         }
-        match ways.direct {
-            Some(to) => self.send_sealed(to, DIRECT, true),
-            None if self.relayed.is_some() => self.send_sealed(other, RELAYED, true),
-            // No relay, and the other end hasn't proven its address yet.
-            None => {}
+        let streaming =
+            self.relayed.is_some() && ways.direct.is_none() && !self.relay_path.datagrams(now);
+        if mem::replace(&mut self.relay_path.streaming, streaming) != streaming {
+            info!(
+                code = codes::NET_STREAM.as_str(),
+                streaming,
+                "Sending packets over {}",
+                if streaming { "the relay stream" } else { "UDP" }
+            );
+        }
+        self.plain.clear();
+        let via = if self.relay_path.hears(now) {
+            VIA_RELAY
+        } else {
+            0
+        };
+        if streaming {
+            self.stream_packet(packet);
+            if self.reflexive.is_some() && self.relay_path.probe(now) {
+                self.plain.push(PULSE | hears | via);
+                self.send_sealed(other, RELAYED, false);
+            }
+        } else if let Some(to) = ways.direct {
+            self.plain.push(hears);
+            self.plain.extend_from_slice(packet);
+            self.send_sealed(to, DIRECT, true);
+        } else if self.relayed.is_some() {
+            self.plain.push(hears | via);
+            self.plain.extend_from_slice(packet);
+            self.send_sealed(other, RELAYED, true);
         }
         for probe in ways.probes.into_iter().flatten() {
             self.plain.clear();
@@ -1104,6 +1257,24 @@ impl Link {
             self.plain.extend_from_slice(&probe.challenge.to_be_bytes());
             // A probe that doesn't reach the other goes unsaid.
             self.send_sealed(probe.to, DIRECT, false);
+        }
+    }
+
+    /// Each packet goes by exactly one transport. The stream's frames already authenticate
+    /// their contents and order. Carry only the payload, with base64 for binary state parts.
+    fn stream_packet(&mut self, packet: &[u8]) {
+        let bytes = PACKET.len() + packet.len().div_ceil(3) * 4 + 1;
+        if self.unsent().saturating_add(bytes) > STREAM_BACKLOG.min(self.most_unsent) {
+            self.traffic.streamed_dropped += 1;
+            return;
+        }
+        let sent = self.send_with(|text| {
+            text.push_str(PACKET);
+            base64::encode_into(text, packet);
+            text.push('\n');
+        });
+        if sent.is_ok() {
+            self.traffic.streamed_sent += 1;
         }
     }
 
@@ -1177,6 +1348,9 @@ impl Link {
             packets_taken,
             relayed_sent,
             relayed_taken,
+            streamed_sent = traffic.streamed_sent,
+            streamed_taken = traffic.streamed_taken,
+            streamed_dropped = traffic.streamed_dropped,
             trip_ms,
             trip_deviation_ms,
             unlogged,
@@ -1418,6 +1592,10 @@ pub(super) struct Traffic {
     /// By [`RELAYED`] and [`DIRECT`].
     pub(super) sent: [Count; 2],
     pub(super) taken: [Count; 2],
+    /// Packets queued, received and shed on the relay stream. Only the stream counts their bytes.
+    pub(super) streamed_sent: u64,
+    pub(super) streamed_taken: u64,
+    pub(super) streamed_dropped: u64,
     /// Packets `--link` lost as they came, which `taken` leaves out.
     pub(super) lost: u64,
     /// The second counted toward, the bytes each way when it started, and the most bytes in one

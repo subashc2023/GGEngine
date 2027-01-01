@@ -1691,7 +1691,8 @@ A game can also host and join sessions from its own UI, so its players need no f
 
 - `Context::host` starts a lockstep session through the run's relay: `--relay`'s, or else its
   project's. The host plays on from its world as player 0.
-- `Context::join` joins by the code a player types or pastes. The host's world takes the run's
+- `Context::invite` hosts a pair through a TLS relay with a one-use invitation.
+- `Context::join` joins by the code or invitation a player types or pastes. The host's world takes the run's
   place.
 - `Context::leave` ends either.
 - `Context::session` says where the session stands, with its code, for the UI to show. `networked`
@@ -1846,6 +1847,20 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Why not QUIC: it would rewrite every link for congestion control and migration, which the
     engine doesn't need yet.
   - Why not a MAC only: it would leave a server's states readable on the path.
+- **A one-use invitation pairs two players without typing the full code.**
+  - Use `--host --invite --relay tls://relay.example.com:7800` for a fresh session.
+    Give the invitation to one player. They use `--join` on the same relay with `GG_CODE` or `--code`.
+    Both players need the same game build. Servers and saved keys use full codes.
+  - The first five of twelve random symbols select the relay room. The remaining seven stay
+    private. [SPAKE2](crates/gg-engine/src/net/secure/invite.rs) supplies the first Noise handshake's
+    pre-shared key. Anyone given the invitation can take either role before pairing.
+  - The host accepts at most five pairing attempts in five minutes. A joining run tries once.
+    The first authenticated exchange spends the invitation before the games compare builds.
+    A failed pairing can require a fresh invitation.
+  - The joiner keeps the full code of the authenticated host in memory for reconnects.
+    Reconnects to the same room use the ordinary handshake, even after the invitation expires.
+  - A relay that requires host certificates needs a host started with the explicit credential
+    flags. A game's menu never reads these files.
 - **A listening run holds each connection to one deadline, and caps the handshakes under way.**
   - A connection's handshake and first frame must end within 5 s together, whatever it sends.
   - The caps are by address and through the relay, and a handshake keeps its place until the main
@@ -1866,9 +1881,9 @@ A game can also host and join sessions from its own UI, so its players need no f
     link is lost. So an end that reads at a trickle holds at most about a world of the other's
     memory, such as a peer that says it joined and desyncs again and again.
 - **Runs behind routers meet through a relay** (`gg-relay`). Each run connects out to it.
-  - The host's room on the relay is an HMAC of the code, and so comes from the host's key.
+  - A regular session's room on the relay is an HMAC of the code, and so comes from the host's key.
   - The relay sees the room. It can't find the code, nor read or forge what it carries.
-  - A run given another code asks for a room no host holds. A run with the room but not the code
+  - A run given another full code asks for a room no host holds. A run with the room but not the code
     fails the handshake. A run with the code but not the key that takes the room fails every
     joiner's and client's handshake. Only the runs check the key that owns the session.
   - Use `tls://relay.example.com:7800` in the manifest or `--relay` for an internet relay.
@@ -1883,6 +1898,8 @@ A game can also host and join sessions from its own UI, so its players need no f
     host bundle. Only this job runs the operator's issuer. It checks the key, usage, chain
     and relay name against independent trust before replacing the file. A separate check
     can confirm the active fingerprint before the operator retires the old certificate.
+  - A [local monitor](apps/relay/monitor/README.md) checks the listener, renewal, resources and
+    recent errors every five minutes under systemd. It opens no game room.
   - The game loads trusted roots once. [rustls-native-certs](https://docs.rs/rustls-native-certs/latest/rustls_native_certs/fn.load_native_certs.html)
     reads the system's roots unless `SSL_CERT_FILE` or `SSL_CERT_DIR` names a replacement.
   - TLS protects the room, lease and tickets on the way to the relay. The host's registration
@@ -1953,10 +1970,13 @@ A game can also host and join sessions from its own UI, so its players need no f
   - The field may be at any depth: the command's own, or a struct's, variant's, list's or option's
     within it. An integer in an option or a one-field tuple struct counts too.
   - A server's own commands may steer any player, and aren't checked.
-- **TCP carries what must come whole and in order. UDP carries the rest**: a tick's other inputs
-  and the server's states.
-  - Each packet of inputs repeats the inputs the other end hasn't said it has. So a lost packet
-    loses no inputs.
+- **TCP carries what must come whole and in order. UDP normally carries the other inputs and states.**
+  - Relayed links carry packets on the sealed stream until authenticated datagrams confirm both
+    directions. They return to the stream when confirmation stops. UDP probes continue during fallback.
+  - `net.stream` reports switches. `net.traffic` counts packets carried on the stream and those
+    dropped at its backlog limit. Each packet uses one path.
+  - The stream sends each new tick's inputs once. Each UDP packet repeats the inputs the other
+    end hasn't acknowledged. A lost packet loses no inputs.
   - Packets go direct only to an address the other end has proven it receives at. An end first
     probes the address, at most ten times a second, with a 33-byte packet carrying a random
     challenge. The other end echoes the challenge on the stream.
@@ -5106,7 +5126,8 @@ A watchdog's thread, `gg-hang`, ends a run whose main thread hangs with a strang
     their own dispatch wrote do so by volatile loads and stores.
   - macOS has no Vulkan loader. So a shipped game is a bundle holding the SDK's loader and
     KosmicKrisp ([Builds](#builds)).
-  - The bundle is signed ad hoc, because Apple Silicon runs nothing unsigned.
+  - `gg ship` signs the libraries and app ad hoc by default. `--developer-id` selects a distribution
+    identity. Only `--notarize` submits the signed app to Apple and staples the returned ticket.
   - A run ends only once the driver's queues are gone ([`metal.rs`](crates/gg-gpu/src/metal.rs)).
     Metal lets them go on a thread of its own, and a process that ends meanwhile can crash the
     kernel of macOS 26.
