@@ -54,6 +54,8 @@ jobs:
         run: |
           pkgs="ca-certificates curl g++ gcc git libasound2-dev libc6-dev libudev-dev pkgconf"
           pkgs="$pkgs libvulkan1 mesa-vulkan-drivers vulkan-validationlayers"
+          # The relay's offline ACME test runs the hook's credential checks.
+          if [ "${{ inputs.part }}" = tests ]; then pkgs="$pkgs python3"; fi
           if [ "${{ inputs.part }}" = runs ]; then pkgs="$pkgs jq"; fi
           apt-get -o Acquire::Retries=3 update
           apt-get -o Acquire::Retries=3 install -y --no-install-recommends $pkgs
