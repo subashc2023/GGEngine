@@ -69,6 +69,19 @@ pub(super) fn validate(
     };
     let intermediates = &key.cert[1..];
     let provider = rustls::crypto::aws_lc_rs::default_provider();
+    // With both roots trusted, webpki may stop before a cross-signed CA. Ask it
+    // to keep searching for a verified path that uses every supplied link in order.
+    let supplied = |path: &webpki::VerifiedPath<'_>| {
+        if path
+            .intermediate_certificates()
+            .map(|cert| cert.der())
+            .eq(intermediates.iter().cloned())
+        {
+            Ok(())
+        } else {
+            Err(webpki::Error::UnknownIssuer)
+        }
+    };
     let path = leaf
         .verify_for_usage(
             provider.signature_verification_algorithms.all,
@@ -77,18 +90,17 @@ pub(super) fn validate(
             now,
             usage,
             None,
-            None,
+            Some(&supplied),
         )
         .map_err(invalid)?;
-    // webpki can ignore extra certificates and build paths out of order.
-    if !path
-        .intermediate_certificates()
-        .map(|cert| cert.der())
-        .eq(intermediates.iter().cloned())
+    // The root itself can verify as the final link under its own key.
+    if let Some(last) = intermediates.last()
+        && webpki::anchor_from_trusted_cert(last)
+            .map_err(invalid)?
+            .subject_public_key_info
+            == path.anchor().subject_public_key_info
     {
-        return Err(invalid(
-            "expected the leaf and its intermediates in order, without the root",
-        ));
+        return Err(invalid("omit the root from the certificate chain"));
     }
     summary(&key)
 }
@@ -141,6 +153,42 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn renewal_verifies_the_supplied_cross_signature_when_both_roots_are_trusted() {
+        let key = || KeyPair::generate().unwrap();
+        let ca = |name| {
+            let mut params = CertificateParams::default();
+            params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+            params.distinguished_name.push(DnType::CommonName, name);
+            params
+        };
+        let old = CertifiedIssuer::self_signed(ca("old"), key()).unwrap();
+        let new = key();
+        let root = ca("new").self_signed(&new).unwrap();
+        let cross = CertifiedIssuer::signed_by(ca("new"), new, &old).unwrap();
+        let signing = CertifiedIssuer::signed_by(ca("signing"), key(), &cross).unwrap();
+        let mut both = RootCertStore::empty();
+        both.add(root.der().clone()).unwrap();
+        both.add(old.der().clone()).unwrap();
+
+        let role = Role::Relay("relay.test".try_into().unwrap());
+        let secret = key();
+        let leaf = CertificateParams::new(vec!["relay.test".to_owned()])
+            .unwrap()
+            .signed_by(&secret, &signing)
+            .unwrap();
+        let check = |chain: String| {
+            let pem = leaf.pem() + &chain + &secret.serialize_pem();
+            validate(pem.as_bytes(), &role, &both, UnixTime::now())
+        };
+        assert!(check(signing.pem()).is_ok());
+        assert!(check(signing.pem() + &cross.pem()).is_ok());
+        assert!(check(cross.pem() + &signing.pem()).is_err());
+        for extra in [root.pem(), signing.pem(), old.pem()] {
+            assert!(check(signing.pem() + &extra).is_err());
+        }
+    }
 
     #[test]
     fn renewal_checks_the_configured_name_usage_and_every_supplied_link() {

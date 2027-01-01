@@ -1,0 +1,22 @@
+#!/bin/sh
+# Reauthenticate to a private step-ca with the installed host identity.
+set -eu
+umask 077
+test "$GG_RENEW_ROLE" = host
+test "$#" -eq 0
+test ! -t 1
+export STEPPATH="${STATE_DIRECTORY:?}"
+case "${GG_STEP_CA_URL:?}" in
+    https://*) ;;
+    *) exit 1 ;;
+esac
+
+# step needs a single PEM block for the key. Keep both keys in the job's
+# private temporary directory and leave publication to gg-relay.
+dir=$(mktemp -d /tmp/gg-rekey.XXXXXXXX)
+trap 'rm -rf "$dir"' EXIT
+openssl pkey -in "$GG_RENEW_BUNDLE" -out "$dir/current.key"
+step ca rekey --ca-url "$GG_STEP_CA_URL" --root "$GG_RENEW_CA" \
+    --out-cert "$dir/chain.pem" --out-key "$dir/new.key" \
+    "$GG_RENEW_BUNDLE" "$dir/current.key" >&2
+cat "$dir/chain.pem" "$dir/new.key"

@@ -2,7 +2,8 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::process::ExitCode;
 
 use rustls::pki_types::{ServerName, UnixTime};
@@ -38,6 +39,8 @@ Use absolute paths. The relay or game reads the same file for the chain and key.
                       30 seconds. The only argument is the expected leaf SHA-256
                       fingerprint in lowercase hex. Exit 0 on a match.
 
+Both programs get GG_RENEW_ROLE (relay or host), GG_RENEW_BUNDLE, GG_RENEW_CA
+and GG_RENEW_BEFORE (seconds). Only relay jobs set GG_RENEW_RELAY_NAME.
 Programs run directly without a shell. Their diagnostics are discarded.
 Watch relay.renewal. Publication alone does not confirm a live rotation.
 Exits 2 on bad arguments, 1 on failure and 0 on success. A failed confirmation
@@ -119,6 +122,21 @@ impl Job {
         }
     }
 
+    // Bind both programs to the same identity the job validates. A host must
+    // never inherit a relay name from the scheduler.
+    fn command(&self, program: &Path) -> Command {
+        let mut cmd = Command::new(program);
+        cmd.env("GG_RENEW_ROLE", self.role())
+            .env("GG_RENEW_BEFORE", self.before.to_string())
+            .env("GG_RENEW_BUNDLE", &self.bundle)
+            .env("GG_RENEW_CA", &self.ca);
+        match &self.role {
+            Role::Host => cmd.env_remove("GG_RENEW_RELAY_NAME"),
+            Role::Relay(name) => cmd.env("GG_RENEW_RELAY_NAME", name.to_str().as_ref()),
+        };
+        cmd
+    }
+
     fn check(&self) -> io::Result<()> {
         let file = bundle::Bundle::open(&self.bundle)?;
         let roots = validate::roots(&self.ca)?;
@@ -134,7 +152,7 @@ impl Job {
         } else {
             info!(code, role, status = "due", fingerprint = %Hex(&current), expiry,
                 "Requesting a replacement certificate");
-            let pem = hook::issue(&self.issuer)?;
+            let pem = hook::issue(self.command(&self.issuer))?;
             // Issuance can take minutes. Check validity and the next deadline at publication.
             let now = UnixTime::now();
             let (next, renewed) = validate::validate(&pem, &self.role, &roots, now)?;
@@ -147,7 +165,7 @@ impl Job {
             next
         };
         if let Some(program) = &self.confirm {
-            hook::confirm(program, &Hex(&fingerprint).to_string())?;
+            hook::confirm(self.command(program), &Hex(&fingerprint).to_string())?;
             info!(code, role, status = "confirmed", fingerprint = %Hex(&fingerprint),
                 "The activation check confirmed the live certificate");
         }

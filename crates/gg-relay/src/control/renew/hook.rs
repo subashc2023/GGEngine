@@ -3,27 +3,29 @@
 use std::io::{self, Read};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::super::pem::LIMIT;
 
-pub(super) fn issue(program: &Path) -> io::Result<Vec<u8>> {
-    invoke(program, None, Duration::from_secs(300))
+pub(super) fn issue(command: Command) -> io::Result<Vec<u8>> {
+    invoke(command, None, Duration::from_secs(300))
         .map_err(|e| io::Error::other(format!("requesting certificate: {e}")))
 }
 
-pub(super) fn confirm(program: &Path, fingerprint: &str) -> io::Result<()> {
-    invoke(program, Some(fingerprint), Duration::from_secs(30))
+pub(super) fn confirm(command: Command, fingerprint: &str) -> io::Result<()> {
+    invoke(command, Some(fingerprint), Duration::from_secs(30))
         .map(|_| ())
         .map_err(|e| io::Error::other(format!("confirming active certificate: {e}")))
 }
 
-fn invoke(program: &Path, fingerprint: Option<&str>, timeout: Duration) -> io::Result<Vec<u8>> {
+fn invoke(
+    mut command: Command,
+    fingerprint: Option<&str>,
+    timeout: Duration,
+) -> io::Result<Vec<u8>> {
     let deadline = Instant::now() + timeout;
-    let mut command = Command::new(program);
     // A socket gives reads a deadline even if a descendant inherits stdout.
     let output = if let Some(fingerprint) = fingerprint {
         command.arg(fingerprint).stdout(Stdio::null());
@@ -90,10 +92,11 @@ mod tests {
 
     #[test]
     fn renewal_bounds_issuer_output_and_kills_a_stalled_program() {
-        let error = invoke(Path::new("/usr/bin/yes"), None, Duration::from_secs(10)).unwrap_err();
+        let error =
+            invoke(Command::new("/usr/bin/yes"), None, Duration::from_secs(10)).unwrap_err();
         assert!(error.to_string().contains("exceeds"));
         let error = invoke(
-            Path::new("/bin/sleep"),
+            Command::new("/bin/sleep"),
             Some("10"),
             Duration::from_millis(50),
         )

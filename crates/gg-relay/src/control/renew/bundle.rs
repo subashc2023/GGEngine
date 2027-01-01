@@ -9,9 +9,19 @@ use gg_core::files::{create_beside, read_file};
 
 use super::super::{invalid, pem::LIMIT};
 
+struct LockedDirectory(File);
+
+impl Drop for LockedDirectory {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the open file description alive until exec.
+        // Release the lock now so the next job can start immediately.
+        drop(self.0.unlock());
+    }
+}
+
 pub(super) struct Bundle {
     // Lock the directory because a successful renewal replaces the file's inode.
-    directory: File,
+    directory: LockedDirectory,
     path: PathBuf,
     original: Metadata,
     bytes: Vec<u8>,
@@ -23,6 +33,7 @@ impl Bundle {
         directory
             .try_lock()
             .map_err(|error| invalid(format!("locking the bundle directory: {error}")))?;
+        let directory = LockedDirectory(directory);
         let original = fs::symlink_metadata(path)?;
         if !original.is_file() || original.nlink() != 1 {
             return Err(invalid("expected a regular bundle without links"));
@@ -30,7 +41,7 @@ impl Bundle {
         if !matches!(original.mode() & 0o7777, 0o600 | 0o640) {
             return Err(invalid("the private bundle needs mode 0600 or 0640"));
         }
-        if original.uid() != directory.metadata()?.uid() {
+        if original.uid() != directory.0.metadata()?.uid() {
             return Err(invalid("the directory and bundle need the same owner"));
         }
         check_directory(&directory, path)?;
@@ -99,7 +110,7 @@ impl Bundle {
             })?;
             return Err(error);
         }
-        self.directory.sync_all().map_err(|error| {
+        self.directory.0.sync_all().map_err(|error| {
             io::Error::other(format!(
                 "bundle published but directory sync failed: {error}"
             ))
@@ -107,8 +118,8 @@ impl Bundle {
     }
 }
 
-fn check_directory(directory: &File, path: &Path) -> io::Result<()> {
-    let locked = directory.metadata()?;
+fn check_directory(directory: &LockedDirectory, path: &Path) -> io::Result<()> {
+    let locked = directory.0.metadata()?;
     let live = fs::metadata(path.with_file_name("."))?;
     if live.dev() != locked.dev() || live.ino() != locked.ino() {
         return Err(invalid("bundle directory changed during renewal"));
@@ -145,6 +156,8 @@ mod tests {
         assert!(Bundle::open(&path).is_err());
         bundle.publish(b"renewed").unwrap();
         assert!(Bundle::open(&path).is_err());
+        // Model a concurrent spawn between fork and exec.
+        let _inherited = bundle.directory.0.try_clone().unwrap();
         drop(bundle);
         let mut old = Vec::new();
         reader.read_to_end(&mut old).unwrap();

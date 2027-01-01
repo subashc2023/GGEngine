@@ -1,0 +1,36 @@
+#!/bin/sh
+# Certbot manages one staging account and lineage in the relay job's private state.
+set -eu
+umask 077
+test "$GG_RENEW_ROLE" = relay
+test "$#" -eq 0
+test ! -t 1
+cd "${STATE_DIRECTORY:?}"
+
+# Never rely on Certbot's default directory. A private ACME server needs its
+# own HTTPS trust anchor, independent of the roots used to check the result.
+case "${GG_ACME_DIRECTORY:?}" in
+    https://acme-staging-v02.api.letsencrypt.org/directory) ;;
+    https://*) export REQUESTS_CA_BUNDLE="${GG_ACME_ROOT:?}" ;;
+    *) exit 1 ;;
+esac
+
+# Certbot can consider a short-lived leaf due again immediately. Retry a pending
+# bundle before ordering again. gg-relay still checks the entire chain and key.
+live=config/live/gg-relay
+if test -s "$live/fullchain.pem" && test -s "$live/privkey.pem" &&
+    openssl x509 -in "$live/fullchain.pem" -noout -checkend "$GG_RENEW_BEFORE" >&2 &&
+    ! cat "$live/fullchain.pem" "$live/privkey.pem" | cmp -s - "$GG_RENEW_BUNDLE"
+then
+    exec cat "$live/fullchain.pem" "$live/privkey.pem"
+fi
+
+# The operator registers the account separately and chooses the terms to accept.
+certbot certonly --non-interactive --config /dev/null --no-directory-hooks \
+    --config-dir "$PWD/config" --work-dir "$PWD/work" --logs-dir "$PWD/logs" \
+    --server "$GG_ACME_DIRECTORY" --account "${GG_ACME_ACCOUNT:?}" \
+    --webroot --webroot-path "${GG_ACME_WEBROOT:?}" \
+    --cert-name gg-relay --domain "${GG_RENEW_RELAY_NAME:?}" \
+    --key-type ecdsa --new-key --keep-until-expiring >&2
+
+exec cat "$live/fullchain.pem" "$live/privkey.pem"

@@ -29,6 +29,7 @@
 # Supply an executable issuer for each identity. Run the site's CA client in the
 # foreground when called. Store its state in $STATE_DIRECTORY. Keep signing keys
 # off these machines. Never put secrets in OPTIONS. See gg-relay renew --help.
+# For Certbot and Smallstep staging examples, see renew/README.md beside this unit.
 # Write only the new PEM chain and key to stdout on success. For a client that
 # already renews into a private directory, the issuer can simply return its files:
 #

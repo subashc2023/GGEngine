@@ -42,7 +42,7 @@ fn only_a_valid_renewal_replaces_the_file_and_confirmation_retries_without_issui
     let dir = std::env::temp_dir().join(format!("gg-renew-job-{id}"));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let confirm = dir.join("confirm");
-    let job = Job {
+    let mut job = Job {
         role: Role::Host,
         bundle: dir.join("live.pem"),
         ca: dir.join("roots.pem"),
@@ -55,7 +55,7 @@ fn only_a_valid_renewal_replaces_the_file_and_confirmation_retries_without_issui
     let root = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
     let leaf = |year| {
         let key = KeyPair::generate().unwrap();
-        let mut params = CertificateParams::default();
+        let mut params = CertificateParams::new(vec!["relay.test".to_owned()]).unwrap();
         params.not_after = date_time_ymd(year, 1, 1);
         let cert = params.signed_by(&key, &root).unwrap();
         (cert.pem() + &key.serialize_pem(), digest(cert.der()))
@@ -72,7 +72,15 @@ fn only_a_valid_renewal_replaces_the_file_and_confirmation_retries_without_issui
     script(&job.issuer, "cat candidate\necho PRIVATE >&2\nexit 3");
     assert!(!job.check().unwrap_err().to_string().contains("PRIVATE"));
     assert_eq!(fs::read_to_string(&job.bundle).unwrap(), expired);
-    script(&job.issuer, "cat candidate");
+    script(
+        &job.issuer,
+        r#"test "$GG_RENEW_ROLE" = host
+test "$GG_RENEW_BEFORE" = 3600
+test -z "${GG_RENEW_RELAY_NAME+x}"
+test "$GG_RENEW_BUNDLE" -ef live.pem
+test "$GG_RENEW_CA" -ef roots.pem
+cat candidate"#,
+    );
     script(&confirm, "exit 1");
     assert!(job.check().unwrap_err().to_string().contains("confirming"));
     assert_eq!(fs::read_to_string(&job.bundle).unwrap(), replacement);
@@ -85,5 +93,14 @@ fn only_a_valid_renewal_replaces_the_file_and_confirmation_retries_without_issui
     job.check().unwrap();
     assert!(dir.join("confirmed").exists());
     assert_eq!(inode, fs::metadata(&job.bundle).unwrap().ino());
+    job.role = Role::Relay("relay.test".try_into().unwrap());
+    script(
+        &confirm,
+        r#"test "$GG_RENEW_ROLE" = relay
+test "$GG_RENEW_RELAY_NAME" = relay.test
+test "$GG_RENEW_BUNDLE" -ef live.pem
+test "$GG_RENEW_CA" -ef roots.pem"#,
+    );
+    job.check().unwrap();
     fs::remove_dir_all(dir).unwrap();
 }

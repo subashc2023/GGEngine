@@ -1,0 +1,41 @@
+#!/usr/bin/python3 -I
+"""Confirm the new leaf on the local relay before retiring the previous one."""
+
+import hashlib
+import os
+import socket
+import ssl
+import sys
+import time
+
+
+def active(name, fingerprint):
+    # Trust only the job's roots. A fresh context can't resume an earlier session.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.load_verify_locations(cafile=os.environ["GG_RENEW_CA"])
+    context.hostname_checks_common_name = False
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.set_alpn_protocols(["gg-relay/2"])
+    address = ("127.0.0.1", int(os.environ.get("GG_RELAY_PORT", "7800")))
+    with socket.create_connection(address, timeout=2) as tcp:
+        with context.wrap_socket(tcp, server_hostname=name) as tls:
+            leaf = tls.getpeercert(binary_form=True)
+            return (
+                tls.selected_alpn_protocol() == "gg-relay/2"
+                and hashlib.sha256(leaf).hexdigest() == fingerprint
+            )
+
+
+if os.environ["GG_RENEW_ROLE"] != "relay" or len(sys.argv) != 2:
+    sys.exit(1)
+
+# Allow for the relay's reload interval and the job's 30 second deadline.
+deadline = time.monotonic() + 24
+while time.monotonic() < deadline:
+    try:
+        if active(os.environ["GG_RENEW_RELAY_NAME"], sys.argv[1]):
+            sys.exit(0)
+    except OSError:
+        pass
+    time.sleep(1)
+sys.exit(1)
