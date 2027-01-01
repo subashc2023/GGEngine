@@ -5,17 +5,20 @@
 
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, TcpStream};
-use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
-use rustls::sign::{CertifiedKey, SingleCertAndKey};
+use rustls::sign::CertifiedKey;
 use rustls::{
     ClientConfig, ClientConnection, Connection, RootCertStore, ServerConfig, ServerConnection,
 };
 
+mod host;
+mod pem;
 mod trust;
+pub(crate) use host::Binding;
+pub use host::HostIdentity;
 pub(crate) use trust::{HostChain, Monitor, Server, server};
 
 use super::ANSWER;
@@ -48,27 +51,6 @@ fn certified(
 ) -> io::Result<CertifiedKey> {
     let provider = rustls::crypto::aws_lc_rs::default_provider();
     CertifiedKey::from_der(chain, key, &provider).map_err(invalid)
-}
-
-/// The certificate chain and private key a relay operator authorized to host rooms.
-#[derive(Clone)]
-pub struct HostIdentity(Arc<SingleCertAndKey>);
-
-impl std::fmt::Debug for HostIdentity {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("HostIdentity(..)")
-    }
-}
-
-impl HostIdentity {
-    /// Reads a leaf-first PEM client chain and its unencrypted PEM private key.
-    pub fn from_pem(cert: &Path, key: &Path) -> io::Result<Self> {
-        let identity = credentials(
-            std::fs::File::open(cert).map_err(invalid)?,
-            std::fs::File::open(key).map_err(invalid)?,
-        )?;
-        Ok(Self(Arc::new(identity.into())))
-    }
 }
 
 /// The trust store and the original name, even when a ticket goes to an already resolved IP.
@@ -106,10 +88,10 @@ fn native() -> io::Result<Arc<ClientConfig>> {
 }
 
 impl Client {
-    pub(crate) fn for_host(&self, identity: &HostIdentity) -> Self {
+    fn for_host(&self, identity: &host::Credentials) -> Self {
         // Keep credentials out of the shared trust configuration and the ticket pickup.
         let mut config = (*self.config).clone();
-        config.client_auth_cert_resolver = identity.0.clone();
+        config.client_auth_cert_resolver = identity.resolver();
         config.resumption = rustls::client::Resumption::disabled();
         config.alpn_protocols = vec![HOST_ALPN.to_vec()];
         Self {
@@ -367,7 +349,7 @@ mod tests {
         KeyPair, KeyUsagePurpose,
     };
 
-    use crate::{Endpoint, Hosting, Joined, Limits, Room, relay};
+    use crate::{Endpoint, Hosting, Joined, Limits, Room, answer, relay};
 
     const ROOM: Room = Room([42; 16]);
 
@@ -411,18 +393,20 @@ mod tests {
         Ca::self_signed(params, KeyPair::generate().unwrap()).unwrap()
     }
 
-    fn issue(ca: &Ca, serial: u64) -> HostIdentity {
+    fn host_leaf(ca: &Ca, serial: u64) -> (rcgen::Certificate, KeyPair) {
         let mut params = CertificateParams::default();
         params.serial_number = Some(serial.into());
         params
             .extended_key_usages
             .push(ExtendedKeyUsagePurpose::ClientAuth);
         let key = KeyPair::generate().unwrap();
-        let cert = params.signed_by(&key, ca).unwrap();
+        (params.signed_by(&key, ca).unwrap(), key)
+    }
+
+    fn issue(ca: &Ca, serial: u64) -> HostIdentity {
+        let (cert, key) = host_leaf(ca, serial);
         let der = PrivateKeyDer::Pkcs8(key.serialize_der().into());
-        HostIdentity(Arc::new(
-            certified(vec![cert.der().clone()], der).unwrap().into(),
-        ))
+        HostIdentity::new(None, certified(vec![cert.der().clone()], der).unwrap())
     }
 
     fn host_identity() -> (CertificateDer<'static>, HostIdentity) {
@@ -532,6 +516,57 @@ mod tests {
             .unwrap();
         assert_eq!(reclaimed.lease(), lease);
         pair(&endpoint, reclaimed);
+        relay.stop();
+    }
+
+    #[test]
+    fn renewing_requires_both_the_live_registration_and_a_fresh_authenticated_connection() {
+        let issuer = ca();
+        let (old, next) = (issue(&issuer, 1), issue(&issuer, 2));
+        let (server, client) = relay_identity(Some(vec![issuer.der().clone()]));
+        let relay = start(server);
+        let at = relay.address().to_string();
+        let endpoint = Endpoint {
+            address: &at,
+            tls: Some(client.clone()),
+        };
+        let first = endpoint.host_with_identity(ROOM, None, &old).unwrap();
+        let previous = first.stream.binding().unwrap();
+        let lease = first.lease();
+        drop(first);
+        wait_for_disconnect(&relay);
+        let host = endpoint
+            .host_with_identity(ROOM, Some(&lease), &old)
+            .unwrap();
+        assert_eq!(lease, host.lease());
+        let active = host.stream.binding().unwrap();
+
+        let connect = |tls: &Client| {
+            Control::connect(TcpStream::connect(relay.address()).unwrap(), Some(tls)).unwrap()
+        };
+        let renew = |stream: Control, proof: crate::RenewalProof| {
+            stream
+                .write_line(&format!("{} renew {ROOM} {proof}", crate::VERSION))
+                .unwrap();
+            answer(&stream, ANSWER).unwrap()
+        };
+        let tls = client.for_host(&next.current());
+        let stale = connect(&tls);
+        let proof = stale.renewal_proof(&previous).unwrap();
+        assert!(renew(stale, proof).starts_with("refused "));
+
+        // The listener also allows joiners with no certificate, even with the host ALPN.
+        let mut anonymous = client;
+        Arc::make_mut(&mut anonymous.config).alpn_protocols = vec![HOST_ALPN.to_vec()];
+        let guest = connect(&anonymous);
+        let proof = guest.renewal_proof(&active).unwrap();
+        assert!(renew(guest, proof).starts_with("refused "));
+
+        let fresh = connect(&tls);
+        let proof = fresh.renewal_proof(&active).unwrap();
+        assert!(renew(connect(&tls), proof).starts_with("refused "));
+        assert_eq!(renew(fresh, proof), "renewed");
+        pair(&endpoint, host);
         relay.stop();
     }
 

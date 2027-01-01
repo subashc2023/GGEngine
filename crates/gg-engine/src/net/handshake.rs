@@ -232,7 +232,8 @@ pub(super) fn listen(
     what: &'static str,
     key: Key,
 ) -> Result<(Accepted, Option<SocketAddr>)> {
-    // Load once, before opening even a direct listener. Every retry uses the same credentials.
+    // Check the initial files before opening even a direct listener. HostIdentity watches
+    // them while registered and checks them again on reconnect.
     let identity = at
         .identity
         .as_ref()

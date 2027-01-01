@@ -16,7 +16,8 @@
 //! TLS negotiates ALPN `gg-relay/2` except for [`Endpoint::host_with_identity`], which requires
 //! `gg-relay/2-host`. Only a relay with `--host-ca` accepts that protocol. It requires both that
 //! protocol and a client certificate from a listed authority for every `host`, even with a lease.
-//! A `join` or `take` needs no client certificate. The lines and datagrams stay the same.
+//! A `join` or `take` needs no client certificate. A `renew` uses a fresh `gg-relay/2-host`
+//! connection to the registration's address with the replacement client certificate.
 //!
 //! The relay reloads `--host-ca` and `--host-crl` automatically and rechecks registered hosts.
 //! With `--host-crl`, supply one current, signed and numbered certificate revocation list per
@@ -33,6 +34,9 @@
 //!                               the relay gave it for the room, if any; answered `hosting <lease>`
 //!                               (64 hex digits), or `refused <why>`, as for a room held or kept,
 //!                               or a relay full
+//! gg-relay 2 renew <room> <proof>
+//!                             update a live registration's client chain, answered `renewed`
+//!                               or `refused <why>` on the new connection
 //! come <ticket>               relay to host: a joiner came for its room (64 hex digits)
 //! k                           host and relay, each second: still there
 //! gg-relay 2 take <ticket>    a host's new connection, for the ticket's joiner
@@ -41,6 +45,11 @@
 //! paired <token>              relay to each end once the host takes the pair: the other end's
 //!                               bytes follow; the token (64 hex digits) binds this end's socket
 //! ```
+//!
+//! Renewal uses two 32-byte TLS 1.3 exports (RFC 8446 §7.5). On the registration, export
+//! `EXPORTER-gg-relay-registration` with empty context. Use those bytes as the context for
+//! `EXPORTER-gg-relay-renewal` on the new connection. Only the second result goes on the wire,
+//! as 64 hex digits. Both chains must still be trusted. The lease and tickets stay in place.
 //!
 //! Over TLS, the host's registration stays in TLS for its lifetime. A joiner or a host taking a
 //! ticket sends TLS `close_notify` after its request. The relay reads it before pairing, then
@@ -120,7 +129,7 @@ pub use relay::{Relay, key, serve, serve_keeping};
 /// What logs call a pair's ends, by side.
 const ENDS: [&str; 2] = ["joiner", "host"];
 
-/// The version each connection's first line names. Any change to the lines or datagrams bumps it.
+/// The version each connection's first line names. Incompatible lines or datagrams bump it.
 const VERSION: &str = "gg-relay 2";
 
 /// What a relay's datagrams start with, and their three kinds.
@@ -193,7 +202,8 @@ pub struct Limits {
     /// The most connections at once from one address. The relay refuses more.
     ///
     /// An IPv6 /64 counts as one address. A session takes three: its host's room and the pair's
-    /// two ends. A server takes one, plus two for each client.
+    /// two ends. A server takes one, plus two for each client. Renewing a host certificate
+    /// needs one more connection during the exchange.
     pub per_address: usize,
     /// New connections across all listeners, including those that send no first line.
     pub starts: Rate,
@@ -361,6 +371,11 @@ secret!(Ticket);
 secret!(Lease);
 secret!(Proof);
 
+/// Proof on the renewal connection of control over the live registration.
+#[derive(Clone, Copy, Eq)]
+struct RenewalProof([u8; 32]);
+secret!(RenewalProof);
+
 /// Writes `bytes` as lowercase hex.
 fn write_hex(bytes: &[u8], f: &mut impl fmt::Write) -> fmt::Result {
     bytes.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
@@ -402,14 +417,15 @@ impl<'a> Endpoint<'a> {
 
     /// Registers or reclaims a room with a client certificate, only at a relay requiring one.
     ///
-    /// The identity stays on this TLS connection. Joins and ticket pickups never use it.
+    /// The registration watches the identity files and renews over a second TLS connection.
+    /// Joins and ticket pickups never use the identity.
     pub fn host_with_identity(
         &self,
         room: Room,
         lease: Option<&Lease>,
         identity: &HostIdentity,
     ) -> io::Result<Hosting> {
-        Hosting::register(self.address, self.tls.as_ref(), Some(identity), room, lease)
+        identity.register(self, room, lease)
     }
 
     /// Like [`join`], using this endpoint's transport.
@@ -440,6 +456,8 @@ impl Pickup {
 /// A host's or server's hold on its room at a relay.
 pub struct Hosting {
     stream: Control,
+    /// Dropping the sender stops the file watcher without waiting on disk or a TLS handshake.
+    renewal: Option<std::sync::mpsc::Sender<()>>,
     pickup: Pickup,
     lease: Lease,
     /// A line partly read, because a read's timeout may cut a line off.
@@ -469,22 +487,12 @@ impl Hosting {
     fn register(
         relay: impl ToSocketAddrs,
         tls: Option<&Client>,
-        identity: Option<&HostIdentity>,
+        registration: Option<&Client>,
         room: Room,
         lease: Option<&Lease>,
     ) -> io::Result<Self> {
-        let registration = match (tls, identity) {
-            (None, Some(_)) => {
-                return Err(io::Error::new(
-                    ErrorKind::InvalidInput,
-                    "a host identity requires a tls:// relay",
-                ));
-            }
-            (Some(client), Some(identity)) => Some(client.for_host(identity)),
-            (_, None) => None,
-        };
         let (socket, address) = open(relay)?;
-        let stream = Control::connect(socket, registration.as_ref().or(tls))?;
+        let stream = Control::connect(socket, registration.or(tls))?;
         let line = match lease {
             Some(lease) => format!("{VERSION} host {room} {lease}"),
             None => format!("{VERSION} host {room}"),
@@ -498,6 +506,7 @@ impl Hosting {
         let now = Instant::now();
         Ok(Self {
             stream,
+            renewal: None,
             pickup: Pickup {
                 address,
                 tls: tls.cloned(),
@@ -806,7 +815,7 @@ Options:
                        to rotate the pair in one rename. A bad update keeps the active pair.
                        Without them the relay accepts only plain text registration.
   --host-ca <FILE>     Require a client certificate from this dedicated PEM CA bundle to
-                       register or reclaim rooms. Requires TLS. Joiners need no certificate.
+                       register, renew or reclaim rooms. Requires TLS. Joiners need no certificate.
                        Hosts use --relay-host-cert and --relay-host-key. If --host-ip is
                        also set, hosts must pass both checks.
   --host-crl <FILE>    Check host certificates against a PEM bundle of revocation lists.
@@ -816,12 +825,12 @@ Options:
                        Remember the latest lists across restarts in this private directory.
                        Requires --host-crl. For intermediate CAs, include their certificates
                        in a separate --host-crl bundle. Keep only roots in --host-ca.
-  --host-ip <IP>       Only this source IP may register or reclaim rooms. Repeat for more.
+  --host-ip <IP>       Only this source IP may register, renew or reclaim rooms. Repeat for more.
                        Default: any address. Joiners can always come from any address.
                        A shared router or proxy grants every host behind it the same access.
   --most <N>           Hold at most N connections at once, rather than {MOST}, refusing those past
                        it: a host holds one, and each joiner or client one, and one more of its
-                       host's while it's paired
+                       host's while it's paired. Renewal takes one extra connection briefly
   --per-address <N>    Hold at most N of them from one address, rather than {PER_ADDRESS}, an IPv6
                        address's /64 counting as one
   --starts <N>         Start N connections a second in all (default {total}), in bursts of 2N

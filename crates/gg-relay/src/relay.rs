@@ -28,9 +28,9 @@ use tracing::{debug, info, warn};
 
 use super::{
     ANSWER, BIND, BOUND, Control, DATAGRAM, ENDS, IDLE, KEEP, KEPT, Lease, Limits, MAX_DATAGRAM,
-    MOST_KEPT, PROOF, PROVE, Proof, Rate, Room, SILENT, TAKE, Ticket, Token, VERSION, answer,
-    codes,
-    control::{HostChain, Monitor, Server},
+    MOST_KEPT, PROOF, PROVE, Proof, Rate, RenewalProof, Room, SILENT, TAKE, Ticket, Token, VERSION,
+    answer, codes,
+    control::{Binding, HostChain, Monitor, Server},
     random, read_line,
 };
 
@@ -504,12 +504,17 @@ struct Hosted {
     host: Host,
 }
 
+struct Authorization {
+    binding: Binding,
+    chain: HostChain,
+}
+
 enum Host {
     /// The host's connection. `come` takes joiners' tickets to its writing thread.
     Here {
         connection: u64,
         address: IpAddr,
-        chain: Option<HostChain>,
+        auth: Option<Arc<Authorization>>,
         come: Sender<Ticket>,
     },
     /// When the host's connection ended and its source address by [`key`]. Until [`Times::kept`]
@@ -1357,6 +1362,17 @@ fn serve_connection(stream: TcpStream, open: Open) {
                 (Ok(room), lease) => host(stream, &open, room, lease.flatten()),
             }
         }
+        Some(("renew", rest)) => {
+            if renew(&stream, &open, rest, deadline) {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a lost reply makes the host retry"
+                )]
+                let _ = stream.write_line("renewed").and_then(|()| stream.close());
+            } else {
+                refuse(&stream, &open.shared, "host certificate renewal refused");
+            }
+        }
         Some(("join", room)) => match room.parse() {
             Ok(room) => join(stream, open, room),
             Err(why) => refuse(&stream, &open.shared, &why),
@@ -1399,6 +1415,65 @@ fn log_refusal(shared: &Shared, why: &str) {
     }
 }
 
+/// Only the live host may renew. A lease can outlast several registrations.
+/// The auxiliary connection proves possession of the new key without moving tickets.
+fn renew(stream: &Control, open: &Open, rest: &str, deadline: Instant) -> bool {
+    let Some((room, proof)) = rest.split_once(' ') else {
+        return false;
+    };
+    let (Ok(room), Some(proof)) = (room.parse::<Room>(), RenewalProof::parse(proof)) else {
+        return false;
+    };
+    if !open.may_host {
+        return false;
+    }
+    let Some(chain) = stream.host_chain() else {
+        return false;
+    };
+    let shared = &open.shared;
+    let Some(server) = shared.server() else {
+        return false;
+    };
+    let previous = {
+        let state = shared.lock();
+        let Some(Hosted {
+            host: Host::Here {
+                auth: Some(auth), ..
+            },
+            ..
+        }) = state.rooms.get(&room)
+        else {
+            return false;
+        };
+        Arc::clone(auth)
+    };
+    // Check both chains under the current trust guard, outside the rooms lock. A
+    // handshake may predate the latest trust reload. An expired host must reclaim.
+    if stream.renewal_proof(&previous.binding).ok() != Some(proof)
+        || !server.permits(Some(&previous.chain))
+        || !server.permits(Some(&chain))
+    {
+        return false;
+    }
+    let mut state = shared.lock();
+    if let Some(Hosted {
+        host: Host::Here {
+            auth: Some(auth), ..
+        },
+        ..
+    }) = state.rooms.get_mut(&room)
+        && Arc::ptr_eq(auth, &previous)
+        && Instant::now() < deadline
+    {
+        *auth = Arc::new(Authorization {
+            binding: previous.binding,
+            chain,
+        });
+        return true;
+    }
+    false
+}
+
 /// Serves a host of `room`, given `lease`, and holds the room only for the first host.
 ///
 /// - A room no one holds goes to the host, with a new lease.
@@ -1430,6 +1505,15 @@ fn host(stream: Control, open: &Open, room: Room, lease: Option<Lease>) {
             "hosting requires a trusted client certificate",
         );
     }
+    let auth = if let Some(chain) = chain {
+        let Ok(binding) = stream.binding() else {
+            drop(server);
+            return refuse(&stream, shared, "can't bind the host to its registration");
+        };
+        Some(Arc::new(Authorization { binding, chain }))
+    } else {
+        None
+    };
     // Drawn before locking the rooms, and used only for a room no one holds.
     let new = match random() {
         Ok(bytes) => Lease(bytes),
@@ -1446,7 +1530,7 @@ fn host(stream: Control, open: &Open, room: Room, lease: Option<Lease>) {
     let here = Host::Here {
         connection: open.number,
         address: open.address,
-        chain,
+        auth,
         come,
     };
     let now = Instant::now();
@@ -1520,14 +1604,14 @@ fn host(stream: Control, open: &Open, room: Room, lease: Option<Lease>) {
     let mut state = shared.lock();
     if let Some(Hosted {
         host: Host::Here {
-            connection, chain, ..
+            connection, auth, ..
         },
         ..
     }) = state.rooms.get(&room)
         && *connection == open.number
     {
         // An authenticated host that leaves must not retain tickets past a later revocation.
-        if chain.is_some() {
+        if auth.is_some() {
             state
                 .waiting
                 .retain(|_, waiting| waiting.registration != open.number);
@@ -1862,19 +1946,19 @@ fn withdraw(shared: &Shared, server: &Server) -> (usize, Vec<HostChain>) {
             Host::Here {
                 connection,
                 address,
-                chain,
+                auth,
                 ..
-            } => Some((room, *connection, *address, chain.clone())),
+            } => Some((room, *connection, *address, auth.clone())),
             Host::Left { .. } => None,
         })
         .collect();
     // Report even an expiring host that this check withdraws. Keep the chains until
     // after publication so logging and parsing cannot delay authorization changes.
     let mut chains = Vec::with_capacity(hosts.len());
-    hosts.retain_mut(|(_, _, _, chain)| {
-        let permitted = server.permits(chain.as_ref());
-        chains.extend(chain.take());
-        !permitted
+    hosts.retain(|(_, _, _, auth)| {
+        let chain = auth.as_ref().map(|auth| &auth.chain);
+        chains.extend(chain.cloned());
+        !server.permits(chain)
     });
     if hosts.is_empty() {
         return (0, chains);
@@ -1886,12 +1970,21 @@ fn withdraw(shared: &Shared, server: &Server) -> (usize, Vec<HostChain>) {
     let now = Instant::now();
     let mut sockets = Vec::new();
     let mut withdrawn = HashSet::new();
-    for (room, id, address, ..) in hosts {
+    for (room, id, address, checked) in hosts {
+        // An expiry sweep shares the trust read lock with renewals. Never withdraw
+        // a chain installed after the snapshot, even on the very same connection.
         if let Some(Hosted {
-            host: Host::Here { connection, .. },
+            host: Host::Here {
+                connection, auth, ..
+            },
             ..
         }) = state.rooms.get(&room)
             && *connection == id
+            && match (&checked, auth) {
+                (Some(old), Some(current)) => Arc::ptr_eq(old, current),
+                (None, None) => true,
+                _ => false,
+            }
         {
             withdrawn.insert(id);
             if let Some(socket) = state.open.get(&id) {
@@ -2357,7 +2450,7 @@ mod tests {
                     host: Host::Here {
                         connection,
                         address: ip_a,
-                        chain: None,
+                        auth: None,
                         come,
                     },
                 },

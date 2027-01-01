@@ -1888,8 +1888,14 @@ A game can also host and join sessions from its own UI, so its players need no f
     against a dedicated set of issuers on each registration and lease reclaim. This authorizes
     hosting on the relay. It grants no particular room or session key.
     - Only an explicit `--host` or `--serve` with one `--relay tls://host:port` takes
-      `--relay-host-cert` and `--relay-host-key`. The host reads both files once before listening.
+      `--relay-host-cert` and `--relay-host-key`. The host loads both files before listening.
       Never put these credentials in a game package. See [deployment](apps/relay/gg-relay.service).
+    - The host watches both files and checks them again on reconnect. A second TLS connection
+      proves the replacement key while the registration keeps taking joiners. TLS exporters
+      bind the renewal to both connections. The lease alone cannot renew a live registration.
+    - The relay checks both chains against current trust before replacing the registration's
+      chain. The room, lease and pending tickets stay with the original connection. A failed
+      renewal leaves its authorization and expiry in effect.
     - `--host-crl` requires one full numbered revocation list per issuer in the chain.
       The host's chain needs current lists signed by its issuers.
     - Each issuer name keeps its highest published CRL number and issue time across reloads,
@@ -1904,7 +1910,7 @@ A game can also host and join sessions from its own UI, so its players need no f
       enforces certificate validity and CRL freshness on each host's chain.
     - Losing authorization ends the registration and cancels its pending tickets. The usual
       lease still applies. Established pairs keep their streams and datagrams.
-    - `--host-ip` also limits registrations and reclaims by source IP. Everyone sharing an IP
+    - `--host-ip` also limits registrations, renewals and reclaims by source IP. Everyone sharing an IP
       passes the same address check. Neither check applies to joins or ticket pickups.
   - Packets go direct by UDP hole punching where the routers let them. They go direct only while
     both ends hear each other directly, so a path that works in only one direction is never taken.

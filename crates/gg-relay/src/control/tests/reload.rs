@@ -399,6 +399,114 @@ fn wait_for_removal(host: &mut Hosting) {
     }
 }
 
+fn host_pem(issuer: &Ca, serial: u64) -> (rcgen::Certificate, String) {
+    let (cert, key) = host_leaf(issuer, serial);
+    (cert, key.serialize_pem())
+}
+
+#[test]
+fn host_rotation_preserves_tickets_and_pairs_and_moves_revocation_to_the_new_leaf() {
+    let files = Files::new();
+    let issuer = ca();
+    let (relay, client) = files.listen(&issuer, Some(crl(&issuer, 1, &[])));
+    let at = relay.address().to_string();
+    let endpoint = Endpoint {
+        address: &at,
+        tls: Some(client),
+    };
+    let (first, key) = host_pem(&issuer, 1);
+    let path = files.put("host", &(first.pem() + &key));
+    let identity = HostIdentity::from_pem(&path, &path).unwrap();
+    let mut host = endpoint.host_with_identity(ROOM, None, &identity).unwrap();
+    let lease = host.lease();
+    let (mut taken, mut joined) = connected(&endpoint, ROOM, &mut host);
+
+    thread::scope(|scope| {
+        let joining = scope.spawn(|| endpoint.join(ROOM).unwrap());
+        let ticket = loop {
+            assert!(!joining.is_finished());
+            if let Some(ticket) = host.joiner().unwrap() {
+                break ticket;
+            }
+        };
+        let (next, key) = host_pem(&issuer, 2);
+        files.put("host", &(next.pem() + &key));
+        let expected = gg_sha256::digest(next.der());
+        while identity.current().fingerprint != expected {
+            assert!(!joining.is_finished(), "ticket expired before renewal");
+            assert!(host.joiner().unwrap().is_none());
+        }
+        let _pair = host.pickup().take(&ticket).unwrap();
+        assert!(matches!(joining.join().unwrap(), Joined::Paired(_)));
+    });
+
+    // The second host's withdrawal proves the relay has applied the new list.
+    let mut witness = endpoint
+        .host_with_identity(Room([43; 16]), None, &issue(&issuer, 4))
+        .unwrap();
+    files.put("crl", &crl(&issuer, 2, &[1, 4]));
+    wait_for_removal(&mut witness);
+    drop(connected(&endpoint, ROOM, &mut host));
+    files.put("crl", &crl(&issuer, 3, &[1, 2, 4]));
+    wait_for_removal(&mut host);
+    drop(host);
+    taken.write_all(b"play").unwrap();
+    let mut data = [0; 4];
+    joined.read_exact(&mut data).unwrap();
+    assert_eq!(&data, b"play");
+
+    // The next retry must read a certificate installed while disconnected.
+    files.put("host", "invalid host PEM");
+    let error = endpoint
+        .host_with_identity(ROOM, Some(&lease), &identity)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("PEM certificate"), "{error}");
+    let (next, key) = host_pem(&issuer, 3);
+    files.put("host", &(next.pem() + &key));
+    let reclaimed = endpoint
+        .host_with_identity(ROOM, Some(&lease), &identity)
+        .unwrap();
+    assert_eq!(reclaimed.lease(), lease);
+    pair(&endpoint, reclaimed);
+    relay.stop();
+}
+
+#[test]
+fn a_split_or_untrusted_host_update_keeps_the_last_accepted_identity_for_reconnect() {
+    let files = Files::new();
+    let issuer = ca();
+    let (relay, client) = files.listen(&issuer, None);
+    let at = relay.address().to_string();
+    let endpoint = Endpoint {
+        address: &at,
+        tls: Some(client),
+    };
+    let (first, key) = host_pem(&issuer, 1);
+    let identity =
+        HostIdentity::from_pem(&files.put("host", &first.pem()), &files.put("secret", &key))
+            .unwrap();
+    let mut host = endpoint.host_with_identity(ROOM, None, &identity).unwrap();
+    let lease = host.lease();
+    let (untrusted, key) = host_pem(&ca(), 2);
+    for (path, pem) in [("host", untrusted.pem()), ("secret", key)] {
+        files.put(path, &pem);
+        drop(connected(&endpoint, ROOM, &mut host));
+        drop(host);
+        wait_for_disconnect(&relay);
+        host = endpoint
+            .host_with_identity(ROOM, Some(&lease), &identity)
+            .unwrap();
+        assert_eq!(host.lease(), lease);
+        assert_eq!(
+            identity.current().fingerprint,
+            gg_sha256::digest(first.der())
+        );
+    }
+    pair(&endpoint, host);
+    relay.stop();
+}
+
 #[test]
 fn revoking_one_host_cancels_its_tickets_and_keeps_its_sibling_online() {
     const OTHER: Room = Room([43; 16]);
@@ -424,8 +532,19 @@ fn revoking_one_host_cancels_its_tickets_and_keeps_its_sibling_online() {
                 break ticket;
             }
         };
+        // A renewal can finish its handshake before a revocation and arrive after it.
+        let client = endpoint.tls.as_ref().unwrap().for_host(&first.current());
+        let stale =
+            Control::connect(TcpStream::connect(relay.address()).unwrap(), Some(&client)).unwrap();
+        let proof = stale
+            .renewal_proof(&unaffected.stream.binding().unwrap())
+            .unwrap();
         files.put("crl", &crl(&ca, 2, &[1]));
         wait_for_removal(&mut host);
+        stale
+            .write_line(&format!("{} renew {ROOM} {proof}", crate::VERSION))
+            .unwrap();
+        assert!(answer(&stale, ANSWER).unwrap().starts_with("refused "));
         assert_eq!(relay.holds()[3], 0);
         assert!(host.pickup().take(&ticket).is_err());
         assert!(!matches!(joining.join().unwrap(), Ok(Joined::Paired(_))));
@@ -470,7 +589,7 @@ fn replacing_the_host_ca_without_a_crl_rechecks_registrations() {
     let mut host = endpoint.host_with_identity(ROOM, None, &former).unwrap();
     let lease = host.lease();
     // The handshake finishes with the old issuer. The claim comes after its removal.
-    let old_client = endpoint.tls.as_ref().unwrap().for_host(&former);
+    let old_client = endpoint.tls.as_ref().unwrap().for_host(&former.current());
     let stale = Control::connect(
         TcpStream::connect(relay.address()).unwrap(),
         Some(&old_client),

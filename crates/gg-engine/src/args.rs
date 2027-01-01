@@ -337,7 +337,8 @@ diverge log `net.desync`, the joiner `net.desync_field`, naming the field and va
                       relay with --host-ca. Requires --host or --serve and --relay tls://HOST:PORT
   --relay-host-key <FILE>
                       Unencrypted PEM private key for --relay-host-cert. Give both files together.
-                      Keep the key private and outside game assets. It is separate from --key
+                      Keep the key private and outside game assets. It is separate from --key.
+                      The host reloads both files together. Use one PEM path for an atomic update
   --code <CODE>       The session's code, 20 digits and letters as `7KQ2-9XMB-4TZD-P0WH-3RNA`, which
                       its host or server prints on stdout (`code <CODE>`): only runs given it take
                       part, only what they send reaches them, and only the run that holds the key it

@@ -13,7 +13,7 @@ const DAY: i64 = 86_400;
 const REMINDER: Duration = Duration::from_hours(24);
 const STATE_REPORT: Duration = Duration::from_hours(1);
 
-struct Hex<'a>(&'a [u8]);
+pub(in crate::control) struct Hex<'a>(pub(in crate::control) &'a [u8]);
 
 impl fmt::Display for Hex<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -210,7 +210,10 @@ impl Monitor {
     }
 }
 
-fn report(previous: &mut Option<(String, Instant)>, error: &io::Error) -> bool {
+pub(in crate::control) fn report(
+    previous: &mut Option<(String, Instant)>,
+    error: &io::Error,
+) -> bool {
     let message = error.to_string();
     if previous
         .as_ref()

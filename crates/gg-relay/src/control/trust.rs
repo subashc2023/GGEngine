@@ -23,6 +23,7 @@ use super::{ALPN, HOST_ALPN, invalid};
 pub(super) use identity::Identity;
 pub(crate) use monitor::Monitor;
 use monitor::{Certificate, Fault};
+pub(super) use monitor::{Hex, report};
 use store::Store;
 
 mod identity;

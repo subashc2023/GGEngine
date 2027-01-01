@@ -134,8 +134,19 @@
 #     gg-shards --serve --relay tls://relay.example.com:7800 \
 #         --relay-host-cert /etc/shards/host.pem --relay-host-key /etc/shards/host.key
 #
-# Restart the host to load renewed files. Removing an issuer or revoking a host ends
-# affected registrations on reload. Existing pairs keep playing.
+# Upgrade the relay before enabling live host renewal. Allow one spare connection to
+# the relay, also in the per-address limit. Older relays refuse renewal and keep the
+# original registration. Give the host direct access to regular files up to 1 MiB each.
+# For atomic updates, pass the same path to both host flags. Replace the private PEM
+# bundle by rename, with the leaf first, then intermediates and the unencrypted key.
+#
+# Renew before expiry. The game checks once a second and retries failed updates.
+# Watch relay.host_tls in the game's log. Confirm rotated with the replacement leaf's
+# SHA-256 fingerprint before revoking the previous certificate or removing its issuer.
+# A rejected update leaves the connection open. Check permissions, key, dates and trust.
+# restored means the files match the registered identity again. If watching is unavailable,
+# check thread limits. The game checks both files again on the next registration.
+# Revocation ends affected registrations on reload. Existing pairs keep playing.
 # For fixed game servers, append --host-ip IP to ExecStart for each trusted source IP. Everyone
 # sharing an IP passes its address check. With both options a host must pass both checks.
 # Joiners need neither a client certificate nor a listed address.
