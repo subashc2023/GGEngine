@@ -1,0 +1,87 @@
+# Schedule one private TLS bundle per instance. See gg-relay.service for the initial
+# install and direct access to a single PEM file. Test with staging credentials first.
+#
+# For gg-renew@relay, keep gg-relay-tls as the relay's read-only group. As root:
+#
+#     useradd --system --gid gg-relay-tls --no-create-home --shell /usr/sbin/nologin gg-relay-renew
+#     chown gg-relay-renew:gg-relay-tls /etc/gg-relay-tls /etc/gg-relay-tls/server.pem
+#     chmod 0750 /etc/gg-relay-tls
+#     chmod 0640 /etc/gg-relay-tls/server.pem
+#     install -d -m 0755 /etc/gg-renew
+#     install -m 0644 gg-renew@.service gg-renew@.timer /etc/systemd/system/
+#
+# Give the job a private directory with no other writers, links or extra ACLs.
+# Each run locks the directory until it finishes. Stop the timer and wait for the
+# job to finish before editing the bundle manually. Keep a private backup.
+#
+# Install independent trusted roots in /etc/gg-renew/relay-ca.pem. Keep the roots,
+# configuration and programs owned by root and readable by the renewal account.
+# In /etc/gg-renew/relay.conf, put the options on one line. For a 90-day leaf:
+#
+#     OPTIONS="--relay-name relay.example.com --before 2592000 --bundle /etc/gg-relay-tls/server.pem --ca /etc/gg-renew/relay-ca.pem --issuer /etc/gg-renew/issue-relay --confirm /etc/gg-renew/check-relay"
+#
+# For a game server, use another instance, account, group and directory. For example,
+# gg-renew@shards reads /etc/gg-renew/shards.conf and writes /etc/gg-shards-tls.
+# Give the game group read access as above. For a 24-hour host leaf:
+#
+#     OPTIONS="--host --before 28800 --bundle /etc/gg-shards-tls/host.pem --ca /etc/gg-renew/host-ca.pem --issuer /etc/gg-renew/issue-shards --confirm /etc/gg-renew/check-shards"
+#
+# Supply an executable issuer for each identity. Run the site's CA client in the
+# foreground when called. Store its state in $STATE_DIRECTORY. Keep signing keys
+# off these machines. Never put secrets in OPTIONS. See gg-relay renew --help.
+# Write only the new PEM chain and key to stdout on success. For a client that
+# already renews into a private directory, the issuer can simply return its files:
+#
+#     #!/bin/sh
+#     set -eu
+#     cd "$STATE_DIRECTORY"
+#     exec cat fullchain.pem privkey.pem
+#
+# Omit the root. Every certificate must remain valid beyond --before seconds.
+# Allow time for retries. Adjust the hourly timer for short lifetimes.
+#
+# The optional --confirm program gets the expected leaf fingerprint as its only
+# argument. Poll for up to 30 seconds and exit 0 only on a live match. For the relay,
+# check a fresh TLS 1.3 connection with ALPN gg-relay/2, verifying name and trust.
+# For a game, check the latest relay.host_tls registered or rotated event for the
+# current registration. The relay applies its own host trust and revocation checks.
+#
+#     systemctl daemon-reload
+#     systemctl start gg-renew@relay.service
+#     journalctl -u gg-renew@relay.service
+#     systemctl enable --now gg-renew@relay.timer
+#
+# Alert on failed service runs. In relay.renewal, published means the file changed.
+# Only confirmed means the check saw the active leaf. A failed confirmation leaves
+# the new file in place. The next run checks again without reissuing a current chain.
+# Never revoke the old certificate until activation is confirmed.
+
+[Unit]
+Description=Renew the TLS certificate for %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=gg-%i-renew
+Group=gg-%i-tls
+EnvironmentFile=/etc/gg-renew/%i.conf
+ExecStart=/usr/local/bin/gg-relay renew $OPTIONS
+TimeoutStartSec=6min
+StateDirectory=gg-%i-renew
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/etc/gg-%i-tls
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes

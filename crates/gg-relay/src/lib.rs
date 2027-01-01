@@ -786,6 +786,11 @@ fn unknown(line: &str) -> io::Error {
 
 /// The help text, for the program called `program`.
 fn usage(program: &str) -> String {
+    let renewal = if cfg!(unix) {
+        "\n       gg-relay renew --help   Check and renew a private PEM bundle, then exit"
+    } else {
+        ""
+    };
     let Limits {
         starts,
         starts_per_address,
@@ -799,7 +804,7 @@ fn usage(program: &str) -> String {
     let (datagram_rate, datagram_burst) = (datagrams.per_second, datagrams.burst);
     let (total, each) = (starts.per_second, starts_per_address.per_second);
     format!(
-        "Usage: {program} [options]
+        "Usage: {program} [options]{renewal}
 
 Pairs a session's runs that can't connect to each other, a host or a server with each joiner or
 client that comes for its room, by its code, and copies what each pair sends the other, sealed
@@ -880,8 +885,17 @@ struct Options {
 /// Runs a relay like the `gg-relay` executable does, by `args`.
 ///
 /// `args` are the arguments after the executable's name. It logs to the console, and to a JSON log
-/// unless `--journal`, and relays until the process ends.
+/// unless `--journal`, and relays until the process ends. On Unix, `renew` runs one
+/// certificate renewal check with console logging and exits without starting a relay.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
+    #[cfg(unix)]
+    let args = {
+        let mut args = args.into_iter().peekable();
+        if args.peek().is_some_and(|arg| arg == "renew") {
+            return control::renew::run(args.skip(1));
+        }
+        args
+    };
     let program = std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.file_stem()?.to_string_lossy().into_owned()))

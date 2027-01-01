@@ -16,6 +16,8 @@ use rustls::{
 
 mod host;
 mod pem;
+#[cfg(unix)]
+pub(crate) mod renew;
 mod trust;
 pub(crate) use host::Binding;
 pub use host::HostIdentity;

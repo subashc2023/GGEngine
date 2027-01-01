@@ -1879,6 +1879,10 @@ A game can also host and join sessions from its own UI, so its players need no f
     PEM path for both gives one atomic replacement. A bad update leaves the active key and
     chain in service. A good one starts a fresh TLS session cache for new connections.
     Existing connections keep their configuration, registrations and pairs.
+  - On Unix, a separate [scheduled job](apps/relay/gg-renew@.service) can renew a relay or
+    host bundle. Only this job runs the operator's issuer. It checks the key, usage, chain
+    and relay name against independent trust before replacing the file. A separate check
+    can confirm the active fingerprint before the operator retires the old certificate.
   - The game loads trusted roots once. [rustls-native-certs](https://docs.rs/rustls-native-certs/latest/rustls_native_certs/fn.load_native_certs.html)
     reads the system's roots unless `SSL_CERT_FILE` or `SSL_CERT_DIR` names a replacement.
   - TLS protects the room, lease and tickets on the way to the relay. The host's registration

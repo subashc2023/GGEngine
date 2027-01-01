@@ -8,6 +8,8 @@ use rustls::sign::CertifiedKey;
 
 use super::{credentials, invalid};
 
+pub(super) const LIMIT: u64 = 1024 * 1024;
+
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Source {
     cert: PathBuf,
@@ -60,7 +62,6 @@ impl Pem {
     fn read(cert: &Path, key: &Path, (cert_flag, key_flag): (&str, &str)) -> io::Result<Self> {
         let read = |path: &Path| {
             // Bound the work of polling both paths every second on long-running connections.
-            const LIMIT: u64 = 1024 * 1024;
             if !std::fs::metadata(path)?.is_file() {
                 return Err(invalid("expected a regular TLS file"));
             }

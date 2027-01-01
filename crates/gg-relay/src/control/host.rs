@@ -129,14 +129,23 @@ impl HostIdentity {
             next.map(|next| register(&next).map(|host| (host, next)))
                 .transpose()
         });
+        let register_current = || {
+            register(&active).inspect(|registered| {
+                info!(
+                    code = codes::RELAY_HOST_TLS.as_str(), status = "registered",
+                    relay = %registered.relay(), fingerprint = %Hex(&active.fingerprint),
+                    "The relay accepted the host certificate"
+                );
+            })
+        };
         let mut hosting = match replacement {
             Ok(Some((registered, next))) => {
                 active = next;
                 self.accepted(&active, registered.relay());
                 registered
             }
-            Ok(None) => register(&active)?,
-            Err(error) => register(&active).map_err(|fallback| {
+            Ok(None) => register_current()?,
+            Err(error) => register_current().map_err(|fallback| {
                 io::Error::new(fallback.kind(), format!(
                     "replacement host credentials failed ({error}), previous credentials failed ({fallback})"
                 ))

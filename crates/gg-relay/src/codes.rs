@@ -5,6 +5,8 @@ gg_diag::codes! {
     RELAY_TLS = "relay.tls";
     /// A game host rotated its registration certificate or kept the last working one.
     RELAY_HOST_TLS = "relay.host_tls";
+    /// The scheduled job checked, published or confirmed a relay or game host certificate.
+    RELAY_RENEWAL = "relay.renewal";
     /// The relay reloaded host trust, kept the previous files or withdrew registrations.
     RELAY_TRUST = "relay.trust";
     /// A relay or host certificate needs attention.
