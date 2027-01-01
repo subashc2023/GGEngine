@@ -11,7 +11,11 @@ cd "${STATE_DIRECTORY:?}"
 # own HTTPS trust anchor, independent of the roots used to check the result.
 case "${GG_ACME_DIRECTORY:?}" in
     https://acme-staging-v02.api.letsencrypt.org/directory) ;;
-    https://*) export REQUESTS_CA_BUNDLE="${GG_ACME_ROOT:?}" ;;
+    https://*)
+        # Keep Cloudflare credentials out of jobs that trust a private CA.
+        test -z "${GG_ACME_CLOUDFLARE_CREDENTIALS+x}"
+        export REQUESTS_CA_BUNDLE="${GG_ACME_ROOT:?}"
+        ;;
     *) exit 1 ;;
 esac
 
@@ -26,11 +30,49 @@ then
 fi
 
 # The operator registers the account separately and chooses the terms to accept.
-certbot certonly --non-interactive --config /dev/null --no-directory-hooks \
+set -- certbot certonly --non-interactive --config /dev/null --no-directory-hooks \
     --config-dir "$PWD/config" --work-dir "$PWD/work" --logs-dir "$PWD/logs" \
-    --server "$GG_ACME_DIRECTORY" --account "${GG_ACME_ACCOUNT:?}" \
-    --webroot --webroot-path "${GG_ACME_WEBROOT:?}" \
-    --cert-name gg-relay --domain "${GG_RENEW_RELAY_NAME:?}" \
+    --server "$GG_ACME_DIRECTORY" --account "${GG_ACME_ACCOUNT:?}"
+
+if test -n "${GG_ACME_CLOUDFLARE_CREDENTIALS+x}"; then
+    test -z "${GG_ACME_WEBROOT+x}"
+    credentials=${GG_ACME_CLOUDFLARE_CREDENTIALS:?}
+    delay=${GG_ACME_DNS_PROPAGATION_SECONDS-60}
+    # Certbot only warns on unsafe permissions and also accepts global keys.
+    # Check the token file before placing an order. Never copy it to state.
+    /usr/bin/python3 -I - "$credentials" "$delay" <<'PY'
+import os
+import re
+import stat
+import sys
+
+path, delay = sys.argv[1:]
+if not os.path.isabs(path) or not path.isprintable():
+    sys.exit(1)
+# Leave at least two minutes of the issuer's five for the API and ACME.
+if not re.fullmatch(r"[1-9][0-9]{0,2}", delay) or int(delay) > 180:
+    sys.exit(1)
+info = os.lstat(path)
+if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+    sys.exit(1)
+with open(path, "rb") as file:
+    lines = (line.strip() for line in file)
+    entries = [line for line in lines if line and not line.startswith(b"#")]
+if len(entries) != 1 or not re.fullmatch(rb"dns_cloudflare_api_token\s*=\s*[\w-]+", entries[0]):
+    sys.exit(1)
+PY
+    # Cloudflare SDKs can override the API endpoint via the environment or
+    # a local configuration file. Never send the token to an override.
+    test ! -e .cloudflare.cfg
+    set -- /usr/bin/env -i PATH="$PATH" HOME=/nonexistent LC_ALL=C "$@" \
+        --dns-cloudflare --preferred-challenges dns-01 \
+        --dns-cloudflare-credentials "$credentials" --dns-cloudflare-propagation-seconds "$delay"
+else
+    test -z "${GG_ACME_DNS_PROPAGATION_SECONDS+x}"
+    set -- "$@" --webroot --webroot-path "${GG_ACME_WEBROOT:?}"
+fi
+
+"$@" --cert-name gg-relay --domain "${GG_RENEW_RELAY_NAME:?}" \
     --key-type ecdsa --new-key --keep-until-expiring >&2
 
 exec cat "$live/fullchain.pem" "$live/privkey.pem"

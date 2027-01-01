@@ -14,27 +14,15 @@ OpenSSL and Python 3. The relay must accept connections on IPv4 loopback.
    Put the issuing hierarchy's **roots only** in `/etc/gg-renew/relay-ca.pem`.
    Give test games these roots through `SSL_CERT_FILE` at startup.
    Never add staging roots to system trust, production clients or `--host-ca`.
-2. Install the hooks as root from this directory. Keep the account and its keys outside
-   the challenge directory. Use fresh private state for each CA and relay name.
+2. Install the hooks as root from this directory. Use fresh private state for each CA and relay name.
 
    ```sh
    install -m 0755 issue-acme /etc/gg-renew/issue-relay
    install -m 0755 check-relay /etc/gg-renew/check-relay
    install -d -m 0700 -o gg-relay-renew -g gg-relay-tls /var/lib/gg-relay-renew
-   install -d -m 0755 -o gg-relay-renew -g gg-relay-tls /var/lib/gg-relay-challenge
    ```
 
-3. Serve only `/.well-known/acme-challenge/` under that webroot as static files on
-   [TCP port 80](https://letsencrypt.org/docs/challenge-types/#http-01-challenge).
-   Disable symlinks and directory indexes. Keep the web server separate from the relay.
-   Add a drop-in with `systemctl edit gg-renew@relay.service`.
-
-   ```ini
-   [Service]
-   ReadWritePaths=/var/lib/gg-relay-challenge
-   ```
-
-4. Register the staging account once as `gg-relay-renew`. Review the CA's terms
+3. Register the staging account once as `gg-relay-renew`. Review the CA's terms
    interactively. For a private directory, substitute its URL and set
    `REQUESTS_CA_BUNDLE` to its HTTPS root for registration.
 
@@ -47,7 +35,7 @@ OpenSSL and Python 3. The relay must accept connections on IPv4 loopback.
    find config/accounts -name regr.json -printf '%h\n'
    ```
 
-5. Add these settings to `/etc/gg-renew/relay.conf`. Use the last directory name
+4. Add these settings to `/etc/gg-renew/relay.conf`. Use the last directory name
    from the matching account path as the ID. The hook gets the DNS name from
    `--relay-name`. For private ACME, set `GG_ACME_DIRECTORY` to its HTTPS URL
    and `GG_ACME_ROOT` to the absolute path of its HTTPS root.
@@ -55,15 +43,60 @@ OpenSSL and Python 3. The relay must accept connections on IPv4 loopback.
    ```ini
    GG_ACME_DIRECTORY=https://acme-staging-v02.api.letsencrypt.org/directory
    GG_ACME_ACCOUNT=replace-with-certbot-account-id
-   GG_ACME_WEBROOT=/var/lib/gg-relay-challenge
    GG_RELAY_PORT=7800
    ```
+
+5. Choose [Cloudflare DNS](#cloudflare-dns) or [a webroot](#webroot) for this relay.
+   Install only that method's drop-in with `systemctl edit gg-renew@relay.service`.
 
 Choose `--before` within [Certbot's renewal window](https://eff-certbot.readthedocs.io/en/stable/using.html#renewing-certificates).
 For a 90-day certificate, 21 days is 1814400 seconds. Run only the GG timer on this
 state directory. The hook retries an unpublished candidate before placing another order.
 If validation keeps failing, inspect the chain and roots and the private Certbot logs under
 `/var/lib/gg-relay-renew/logs`. A fresh TLS connection checks the active leaf on every run.
+
+### Cloudflare DNS
+
+Use Let's Encrypt staging and install [certbot-dns-cloudflare](https://certbot-dns-cloudflare.readthedocs.io/en/stable/)
+in Certbot's environment. The plugin creates and removes a TXT record. No inbound web port is needed.
+
+Grant only **Zone → DNS → Edit** on the single test zone. This permits changes to every record
+in that zone. [Restrict the token](https://developers.cloudflare.com/fundamentals/api/how-to/restrict-tokens/)
+to the renewal machine's outgoing addresses and set an expiry. Replace the token before it expires.
+Keep the global API key off the machine.
+
+Store one line, `dns_cloudflare_api_token = TOKEN`, in a root-owned file
+`/etc/gg-renew/cloudflare.ini` with mode 0600. Keep the value out of environment variables and command lines.
+The drop-in gives only this job a private copy. The copy has mode 0400 even on systems where
+systemd grants access to credentials through an ACL.
+
+```ini
+[Service]
+LoadCredential=cloudflare.ini:/etc/gg-renew/cloudflare.ini
+RuntimeDirectory=gg-relay-renew
+RuntimeDirectoryMode=0700
+ExecStartPre=/usr/bin/install -m 0400 %d/cloudflare.ini %t/gg-relay-renew/cloudflare.ini
+Environment=GG_ACME_CLOUDFLARE_CREDENTIALS=%t/gg-relay-renew/cloudflare.ini
+```
+
+Leave `GG_ACME_WEBROOT` unset. The plugin waits 60 seconds for DNS by default.
+Set `GG_ACME_DNS_PROPAGATION_SECONDS` in `relay.conf` to 1–180 seconds to adjust it.
+After the test, check that the challenge value is gone from the authoritative nameservers.
+If cleanup failed, remove only the test value.
+
+### Webroot
+
+Create `/var/lib/gg-relay-challenge` as root with owner `gg-relay-renew`, group `gg-relay-tls`
+and mode 0755. Set `GG_ACME_WEBROOT=/var/lib/gg-relay-challenge` in `relay.conf`.
+Serve only `/.well-known/acme-challenge/` under that webroot as static files on
+[TCP port 80](https://letsencrypt.org/docs/challenge-types/#http-01-challenge).
+Disable symlinks and directory indexes. Keep the web server separate from the relay.
+Give the job write access with this drop-in.
+
+```ini
+[Service]
+ReadWritePaths=/var/lib/gg-relay-challenge
+```
 
 ## Game host with Smallstep
 
