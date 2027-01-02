@@ -1,4 +1,4 @@
-//! The local launcher's multiplayer screens, outside the arena and its command stream.
+//! Shards' invitation screens, outside the arena and its command stream.
 
 use gg_engine::{Context, Error, Event, Key, LocalRelay, SessionPhase};
 
@@ -27,10 +27,24 @@ enum Page {
 
 #[derive(Default)]
 pub(super) struct Multiplayer {
-    pub relay: Option<LocalRelay>,
+    pub relay: Option<Relay>,
     page: Page,
     input: String,
     note: String,
+}
+
+pub(super) enum Relay {
+    Local(LocalRelay),
+    Online,
+}
+
+impl Relay {
+    pub fn can_host(&self) -> bool {
+        match self {
+            Self::Local(local) => local.can_host(),
+            Self::Online => true,
+        }
+    }
 }
 
 const MAIN: Items = &[
@@ -48,8 +62,20 @@ const JOIN: Items = &[(Item::Join, "Join game"), (Item::Back, "Back")];
 const WAIT: Items = &[(Item::Leave, "Cancel")];
 const SHARE: Items = &[(Item::Copy, "Copy code"), (Item::Leave, "Cancel")];
 const PLAY: Items = &[(Item::Resume, "Resume"), (Item::Leave, "Leave game")];
+const CHECK_INVITE: &str = "Check the 12-symbol invitation.";
 
 impl Multiplayer {
+    pub fn configure(&mut self, cx: &Context) {
+        self.relay = if cx.networked() {
+            None
+        } else if std::env::var_os("GG_RELAY_MENU").is_some() {
+            // Even a broken launcher must keep its guests off the package's online relay.
+            LocalRelay::from_launcher().map(Relay::Local)
+        } else {
+            cx.can_invite().then_some(Relay::Online)
+        };
+    }
+
     pub fn panel<'a>(&'a self, session: Option<&'a gg_engine::SessionStatus>) -> Panel<'a> {
         let invitation = session.and_then(|s| s.invitation());
         let (title, help, code, items) = match self.page {
@@ -61,7 +87,11 @@ impl Multiplayer {
             ),
             Page::Choose => (
                 "Multiplayer",
-                "Play with someone on this computer.",
+                if matches!(self.relay, Some(Relay::Online)) {
+                    "Play online on an approved network."
+                } else {
+                    "Play with someone on this computer."
+                },
                 None,
                 BOTH,
             ),
@@ -123,7 +153,7 @@ impl Multiplayer {
     }
 
     pub fn reset(&mut self) {
-        if let Some(relay) = &mut self.relay {
+        if let Some(Relay::Local(relay)) = &mut self.relay {
             relay.cancel();
         }
         self.go(Page::Main);
@@ -137,7 +167,7 @@ impl Multiplayer {
         }
     }
 
-    /// Letters used for steering and Space are text here. Keep receiving releases in Actions.
+    /// Take text and key presses here. Actions still needs releases for keys held on entry.
     pub fn typing(&mut self, event: &Event<'_>) -> bool {
         if self.page != Page::Enter {
             return false;
@@ -180,17 +210,14 @@ impl Multiplayer {
                         .map(|c| c.to_ascii_uppercase()),
                 );
             }
-            _ => {}
+            Event::Key {
+                key: Key::Escape | Key::ArrowDown | Key::ArrowUp | Key::Enter,
+                ..
+            } => return false,
+            Event::Key { pressed: true, .. } => {}
+            _ => return false,
         }
-        matches!(
-            event,
-            Event::Text(_)
-                | Event::Paste(_)
-                | Event::Key {
-                    key: Key::KeyW | Key::KeyS | Key::Space,
-                    ..
-                }
-        )
+        true
     }
 
     fn failed(&mut self, error: Error) {
@@ -200,6 +227,7 @@ impl Multiplayer {
             self.page = Page::Choose;
         }
         self.note = match error.code().as_str() {
+            "net.code" if matches!(self.relay, Some(Relay::Online)) => CHECK_INVITE.into(),
             "net.code" | "net.relay" => error.to_string(),
             "net.busy" => "Please wait and try again.".into(),
             _ => "Could not start the game.".into(),
@@ -227,10 +255,16 @@ impl Multiplayer {
                 return 2;
             }
             Item::Host | Item::Join => {
-                let result = if item == Item::Host {
-                    relay.invite(cx)
-                } else {
-                    relay.join(cx, &self.input)
+                let result = match relay {
+                    Relay::Local(local) if item == Item::Host => local.invite(cx),
+                    Relay::Local(local) => local.join(cx, &self.input),
+                    Relay::Online if item == Item::Host => cx.invite(),
+                    // A regional invitation belongs to a different relay.
+                    Relay::Online if self.input.len() != 12 || self.input.contains(':') => {
+                        self.note = CHECK_INVITE.into();
+                        return 0;
+                    }
+                    Relay::Online => cx.join(&self.input),
                 };
                 match result {
                     Ok(()) => self.go(if item == Item::Host {
@@ -256,7 +290,7 @@ impl Multiplayer {
 
     /// Both players return to the arena when the host's world is ready.
     pub fn update(&mut self, cx: &mut Context) -> bool {
-        if let Some(relay) = &mut self.relay
+        if let Some(Relay::Local(relay)) = &mut self.relay
             && let Some(Err(error)) = relay.poll(cx)
         {
             self.failed(error);
@@ -269,13 +303,40 @@ impl Multiplayer {
 }
 
 #[test]
+fn the_online_menu_keeps_regional_invitations_out_of_the_session() {
+    let mut cx = Context::seeded(1);
+    let mut menu = Multiplayer {
+        relay: Some(Relay::Online),
+        ..Multiplayer::default()
+    };
+    menu.choose(&mut cx, Item::Multiplayer);
+    assert_eq!(menu.panel(None).items, BOTH);
+    menu.choose(&mut cx, Item::Enter);
+    for text in ["LOC:1234-5678-9ABC", "OH:123456789", "1234"] {
+        menu.typing(&Event::Paste(text));
+        menu.choose(&mut cx, Item::Join);
+        let panel = menu.panel(None);
+        assert_eq!(panel.items, JOIN);
+        assert_eq!(panel.help, CHECK_INVITE);
+    }
+    assert_eq!(menu.choose(&mut cx, Item::Back), 1);
+    assert!(menu.input.is_empty());
+    assert!(menu.note.is_empty());
+}
+
+#[test]
 fn entering_an_invitation_keeps_steering_keys_in_the_text_field() {
     let mut menu = Multiplayer::default();
     menu.go(Page::Enter);
-    for key in [Key::KeyW, Key::KeyS, Key::Space] {
+    for key in [Key::KeyW, Key::KeyS, Key::KeyA, Key::KeyD, Key::Space] {
         assert!(menu.typing(&Event::Key {
             key,
             pressed: true,
+            repeat: false
+        }));
+        assert!(!menu.typing(&Event::Key {
+            key,
+            pressed: false,
             repeat: false
         }));
     }

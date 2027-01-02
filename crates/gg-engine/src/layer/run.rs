@@ -437,6 +437,19 @@ impl Context {
         self.start_session(&net, Given::Key(key), None)
     }
 
+    /// Whether the run can offer a single-use invitation through its configured TLS relay.
+    ///
+    /// Checks the same session rules and address as [`invite`](Self::invite). It doesn't
+    /// contact the relay. Wait for [`SessionStatus::invitation`] before showing the code.
+    pub fn can_invite(&self) -> bool {
+        self.session
+            .own
+            .relay
+            .as_deref()
+            .is_some_and(crate::args::invitation_relay)
+            && self.check_session().is_ok()
+    }
+
     /// Hosts a session with a single-use invitation through a TLS relay.
     ///
     /// Like [`host`](Self::host), with a 12-symbol invitation in [`session`](Self::session).
@@ -463,7 +476,8 @@ impl Context {
     /// next frame.
     ///
     /// This is like `--join` with only `--relay` and `--code`. It runs no tick until the host's
-    /// world replaces its own. Its layers then pick up as [`Layer::restored`] says.
+    /// world replaces its own. Input queued for the solo player is discarded as the session
+    /// starts. Its layers then pick up as [`Layer::restored`] says.
     /// [`session`](Self::session) says how it goes meanwhile, such as refused by a run that
     /// answered for the host without its key. `code` is read as a player types it: any case,
     /// hyphens and spaces skipped, `I` and `L` as `1`, `O` as `0`.
@@ -498,17 +512,17 @@ impl Context {
     pub(crate) fn check_session(&self) -> Result<()> {
         if self.session.networked || matches!(self.session.asked, Some(Asked::Start(_))) {
             let why = "the run takes part in a session already, which it leaves first";
-            return Err(Error::new(codes::NET_BUSY, why));
+            return Err(Error::fixed(codes::NET_BUSY, why));
         }
         if self.session.own.recorded {
             let why = "the run is recorded, and a recording holds a run alone, or a session from \
                        its start";
-            return Err(Error::new(codes::NET_RECORDED, why));
+            return Err(Error::fixed(codes::NET_RECORDED, why));
         }
         if self.script.mods.any_off() {
             let why = "a mod of the run is off, its calls in a tick past their deadline, and the \
                        other run would run it: start the game again to play together";
-            return Err(Error::new(codes::NET_MOD_OFF, why));
+            return Err(Error::fixed(codes::NET_MOD_OFF, why));
         }
         Ok(())
     }

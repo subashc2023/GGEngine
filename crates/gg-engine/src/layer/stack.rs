@@ -501,6 +501,11 @@ impl Stack {
                     }
                     self.end(cx, net);
                 }
+                // A joiner's queued input still belongs to the solo player. Even the key
+                // that confirmed Join would go to the host as a command for its player.
+                if session.follows() {
+                    self.discard_input(cx);
+                }
                 let player = session.player();
                 info!(player, "Started the session the game asked for");
                 self.ticking.net = Some(*session);
@@ -521,7 +526,12 @@ impl Stack {
                 }
             }
         }
+        let returning = cx.guest() && self.ticking.net.is_none();
         self.tell_session(cx);
+        if returning {
+            // Cancelling a join can return to a solo world whose key release we discarded.
+            cx.let_go_of_actions();
+        }
         #[cfg(feature = "dev")]
         cx.name_by_ids();
     }
@@ -1603,7 +1613,14 @@ impl Stack {
         cx.dev.reload = None;
         cx.scene.scenes.changed();
         cx.script.hosts.migrate(&mut cx.world);
-        // What the layers queued for the world as edited goes with it, pushed since or not.
+        self.discard_input(cx);
+        cx.let_go_of_actions();
+        self.restore_layers(cx);
+        Ok(())
+    }
+
+    /// Drop both ends of each queue, including motion that no tick has taken yet.
+    fn discard_input(&mut self, cx: &mut Context) {
         for ticker in self.ticking.tickers.iter_mut().flatten() {
             if let Some(queue) = ticker.commands() {
                 queue.receive();
@@ -1612,9 +1629,6 @@ impl Stack {
             }
         }
         cx.player.queued.clear();
-        cx.let_go_of_actions();
-        self.restore_layers(cx);
-        Ok(())
     }
 
     /// Puts `snapshot`'s world in `cx`'s place once the layers loaded.

@@ -3630,6 +3630,7 @@ fn until_phase(peer: &mut Peer, done: impl Fn(Option<SessionPhase>) -> bool) {
 /// - A leaving joiner plays on alone, and its host waits for another.
 /// - A leaving host has its joiner lose it.
 fn runs_alone_host_and_join_by_the_code(rollback: bool) {
+    let logged = crate::testing::logged();
     let (relay, at) = relay();
     let networked = Rc::new(RefCell::new(Vec::new()));
     let game = || Game {
@@ -3653,7 +3654,16 @@ fn runs_alone_host_and_join_by_the_code(rollback: bool) {
     assert_eq!(host.phase(), Some(SessionPhase::Waiting));
     assert_eq!(host.next, 6);
     let code = host.cx.session().expect("a session").code().to_string();
-    // A code no run hosts, until the joiner leaves it.
+    // Cancel a join after letting go of a key in the same frame as Join.
+    let walk = |value| crate::player_input::PlayerInput::Action {
+        player: 0,
+        action: "Walk".into(),
+        value,
+    };
+    joiner.cx.queue_input(walk(gg_core::math::Vec2::X));
+    joiner.turn();
+    assert_eq!(joiner.score(), [1, 0]);
+    joiner.cx.queue_input(walk(gg_core::math::Vec2::ZERO));
     joiner.cx.join("0000 0000 0000 0000 0000").expect("a code");
     until_phase(&mut joiner, |phase| phase == Some(SessionPhase::Unhosted));
     assert_eq!(joiner.cx.player(), Some(1));
@@ -3661,7 +3671,21 @@ fn runs_alone_host_and_join_by_the_code(rollback: bool) {
     joiner.cx.leave();
     joiner.turn();
     assert!(joiner.phase().is_none() && !joiner.cx.networked());
+    assert_eq!(joiner.score(), [1, 0], "no longer walking");
     assert_eq!((joiner.cx.player(), joiner.next), (None, waited + 1));
+    // Enter confirms the invitation. The key and the layer's last command still name player 0.
+    let mut actions = crate::Actions::default();
+    let enter = crate::Binding::Button(crate::Source::Key(crate::Key::Enter));
+    actions.bind("Join", enter).expect("bound");
+    joiner.stack_commands(Command::Add {
+        player: 0,
+        points: 100,
+    });
+    for pressed in [true, false] {
+        let event = crate::Event::key(crate::Key::Enter, pressed, false);
+        actions.event_shared(&mut joiner.cx, &event, |_| {});
+    }
+    assert_eq!(joiner.cx.player.queued.len(), 2);
     // The code as a player might type it.
     joiner
         .cx
@@ -3680,6 +3704,12 @@ fn runs_alone_host_and_join_by_the_code(rollback: bool) {
     let at = sent(&mut host, &mut joiner) + 1;
     settle(&mut host, &mut joiner, at);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    assert!(
+        !logged
+            .codes
+            .try_iter()
+            .any(|code| code == "net.bad_command")
+    );
     let [ours, theirs] = host.score();
     assert!(ours > 0 && theirs > 0, "{ours} {theirs}");
     joiner.cx.leave();
@@ -3767,15 +3797,22 @@ fn a_run_starts_a_session_of_its_own_only_where_it_can() {
     let _real_time = crate::testing::real_time();
     let mut nowhere = Peer::alone(1, Game::default(), "127.0.0.1:1");
     nowhere.cx.session.own.relay = None;
+    assert!(!nowhere.cx.can_invite());
     let no_relay = nowhere.cx.host().expect_err("no relay");
     assert_eq!(no_relay.code(), "net.no_relay");
-    nowhere.cx.session.own.relay = Some("127.0.0.1:1".to_owned());
+    nowhere.cx.session.own.relay = Some("tls://relay.example.com:0".to_owned());
+    assert!(!nowhere.cx.can_invite());
+    nowhere.cx.session.own.relay = Some("tls://relay.example.com:7801".to_owned());
+    assert!(nowhere.cx.can_invite());
     nowhere.cx.session.own.recorded = true;
+    assert!(!nowhere.cx.can_invite());
     assert_eq!(
         nowhere.cx.host().expect_err("recorded").code(),
         "net.recorded"
     );
     nowhere.cx.session.own.recorded = false;
+    nowhere.cx.session.own.relay = Some("127.0.0.1:1".to_owned());
+    assert!(!nowhere.cx.can_invite());
     let typed = "7KQ2-9XMB-4TZD-P0WH-3RNU";
     let bad = nowhere.cx.join(typed).expect_err("U isn't a symbol");
     assert_eq!(bad.code(), "net.code");

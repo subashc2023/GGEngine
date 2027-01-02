@@ -23,7 +23,8 @@
 //! - Mods, which read shards and write sprites. Given `--mods mods`, `mods/rainbow` cycles the
 //!   shards' colors.
 //! - Scores as text in `fonts/Inter-Bold.ttf` on the view's canvas.
-//! - A menu over the match, from Escape or a pad's Start. The match goes on meanwhile.
+//! - A menu over the match, from Escape or a pad's Start. With a TLS relay in the package or
+//!   given by `--relay`, Multiplayer hosts and joins by single-use invitation.
 //! - Sounds, `sounds/*.wav`, placed where they happen, and music, `music/match.ogg`, quieter under
 //!   the menu.
 
@@ -47,7 +48,7 @@ use std::time::Duration;
 #[cfg(doc)]
 use gg_engine::Owner;
 use gg_engine::prelude::*;
-use gg_engine::{Grant, LocalRelay, Mods, SoundOptions};
+use gg_engine::{Grant, Mods, SoundOptions};
 
 use components::{Match, Player, register};
 use multiplayer::Multiplayer;
@@ -62,7 +63,7 @@ fn main() -> ExitCode {
 /// (`App::hot`).
 fn app() -> App {
     let app = gg_engine::game!("Shards").hot(app);
-    app.layer(Shards::new()).debug_overlays()
+    app.layer(Shards::new()).rollback().debug_overlays()
 }
 
 /// How far the arena's inside reaches from its middle, across and up.
@@ -348,12 +349,12 @@ impl Layer for Shards {
             scripts,
             mods: Mods::load(cx, grant),
         });
+        self.multiplayer.configure(cx);
         Ok(())
     }
 
     fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
         self.player = cx.player().unwrap_or(0);
-        self.multiplayer.relay = LocalRelay::from_launcher();
         // Development builds watch the arena and apply its saves.
         cx.load_start_scene()?;
         build(cx.world_mut());
@@ -460,7 +461,7 @@ impl Layer for Shards {
                     let lit = COLORS.get(usize::from(self.player)).copied();
                     draw_menu(cx, font, focus, lit.unwrap_or([1.0; 3]), &self.multiplayer);
                 }
-                None => draw_hint(cx, font, self.multiplayer.relay.as_ref()),
+                None => draw_hint(cx, font, &self.multiplayer),
             }
         }
     }
@@ -479,13 +480,15 @@ impl Layer for Shards {
         let (player, sounds, was) = (*player, *sounds, *menu);
         // Whether the menu opens or closes, and what's chosen in it.
         let (mut toggled, mut chosen) = (false, None);
-        let typing = menu.is_some() && multiplayer.typing(event);
+        // Keep invitation keystrokes out of the shared actions that scripts and peers see.
+        if menu.is_some() && multiplayer.typing(event) {
+            return ControlFlow::Break(());
+        }
         let items = multiplayer.panel(cx.session()).items;
         if let Some(focus) = menu {
             *focus = (*focus).min(items.len() - 1);
         }
         actions.event_shared(cx, event, |change| match (*menu, change) {
-            _ if typing => {}
             (_, Change::Pressed(Act::Menu)) => toggled = true,
             (None, Change::Axis2(Act::Steer, heading)) => {
                 commands.push(Command::Steer { player, heading });

@@ -2,10 +2,11 @@
 
 use std::fmt::Write as _;
 
+use gg_engine::SessionPhase;
 use gg_engine::prelude::*;
-use gg_engine::{LocalRelay, SessionPhase};
 
 use crate::components::Match;
+use crate::multiplayer::Relay;
 use crate::{COLORS, Multiplayer};
 
 /// The scores, in canvas units: their inset from the view's top corners, the em of a score, and
@@ -59,7 +60,7 @@ pub(crate) fn draw_scores(cx: &mut Context, found: &Match, font: Font, text: &mu
 }
 
 /// Draws the keys that open the menu, at the view's bottom.
-pub(crate) fn draw_hint(cx: &mut Context, font: Font, relay: Option<&LocalRelay>) {
+pub(crate) fn draw_hint(cx: &mut Context, font: Font, menu: &Multiplayer) {
     let style = TextStyle {
         font: Some(font),
         size: 28.0,
@@ -67,8 +68,9 @@ pub(crate) fn draw_hint(cx: &mut Context, font: Font, relay: Option<&LocalRelay>
         align: [Align::Center, Align::End],
     };
     let at = Mat4::from_translation(Vec3::new(0.0, 24.0, 0.0));
-    let hint = match (relay, cx.session().map(|s| s.phase())) {
+    let hint = match (menu.relay.as_ref(), cx.session().map(|s| s.phase())) {
         (None, _) => "ESC / START: MENU",
+        (Some(Relay::Online), None) => "Esc / Start   •   Multiplayer   •   Play online",
         (Some(relay), None) if relay.can_host() => "Esc / Start   •   Multiplayer   •   Host game",
         (Some(_), None) => "Esc / Start   •   Multiplayer   •   Join game",
         (_, Some(SessionPhase::Waiting)) => "Player two disconnected   •   Esc / Start for menu",

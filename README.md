@@ -83,6 +83,10 @@ cd games/showcase && cargo gg fetch         # Sponza and Bistro, which git doesn
 cargo gg ship shards                        # a shipping build in target/ship/shards
 ```
 
+For [Shards online](ARCHITECTURE.md#networking), give both games the same approved TLS relay
+with `--relay tls://relay.example.com:7801`. Press Escape or Start and choose **Multiplayer**.
+The demo has no default internet relay. You can also [play locally](apps/relay/demand/README.md).
+
 To change a running game with an agent, run it under `cargo gg run`, then ask the agent. It edits
 the code and uses `target/debug/gg`, which `cargo gg run` built, to see the result. `cargo gg`
 would wait on the build's lock while the game rebuilds.

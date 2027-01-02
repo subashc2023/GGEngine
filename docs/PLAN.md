@@ -30,7 +30,7 @@ Each phase's milestones, and what each deferred, are in git history.
   (2026-11-13)
 - **Phase 20, play across the internet**: codes, a relay, states by change, slow links (2026-11-13)
 - **Phase 21, shipping games**: cross-platform sessions, menus, invitations, stream fallback, regional
-  relays, local hosting from Shards, notices, symbols and optional macOS notarization (2027-01-02).
+  relays, local and online play from Shards' menu, notices, symbols and optional macOS notarization (2027-01-02).
 - **Phase 22, games of their own, and a sweep**: the engine reads no game's folder, `gg new`
   outside the workspace, Foxball deleted, the docs checked against the code (2026-11-15)
 - **A polish sweep**: a README, leaner docs and comments, crates untangled, a prelude, faster
@@ -421,7 +421,7 @@ Each phase's milestones, and what each deferred, are in git history.
   - Then time it by turns with the machine idle, and turn it on.
 
 **Phase 21** closes once two people on other networks, one on a phone's hotspot, play a match of
-Shards' shipped builds through the rented relay (`--relay`, the host printing its code).
+Shards' shipped builds through the restricted relay from the [multiplayer menu](../ARCHITECTURE.md#networking).
 
 - Its numbers are read from both ends' logs and the relay's, and what they call for is fixed.
 

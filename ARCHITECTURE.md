@@ -1691,15 +1691,22 @@ A game can also host and join sessions from its own UI, so its players need no f
 
 - `Context::host` starts a lockstep session through the run's relay: `--relay`'s, or else its
   project's. The host plays on from its world as player 0.
-- `Context::invite` hosts a pair through a TLS relay with a one-use invitation.
+- `Context::can_invite` checks the run and its TLS relay address without contacting it.
+  `Context::invite` hosts a pair. Show the one-use invitation only while registration is live.
 - `Context::join` joins by the code or invitation a player types or pastes. The host's world takes the run's
-  place.
+  place. A joiner drops input queued for its solo player before sending its own inputs as player 1.
 - `Context::leave` ends either.
 - `Context::session` says where the session stands, with its code, for the UI to show. `networked`
   and `player` follow it.
 - `App::rollback` makes such sessions predict each other's inputs and roll back misses.
   - Over a 150 ms round trip, lockstep answered a player's own character some 160 ms late.
   - Predicting answered in 31 ms.
+- Shards offers **Multiplayer** with a single TLS relay in its package, manifest or `--relay`.
+  Both players use the same build and relay. Menu sessions use rollback.
+  - Choose **Host game**, then **Copy code**. Give the 12 symbols privately to one player.
+    They choose **Join game** and type or paste the invitation. Both choose **Leave game** to play alone.
+  - The [local launcher](apps/relay/demand/README.md) takes precedence, even if its setup fails.
+    Local play never falls back to the online relay.
 - A recorded run starts no session. A recording holds either a run outside any session or a session
   from its start.
 - A run with a mod off, past its deadline, starts no session either (`net.mod_off`), because the
