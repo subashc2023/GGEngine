@@ -252,8 +252,7 @@ pub struct Device {
     /// a queue that writes none.
     timestamp_bits: u32,
     compute_timestamp_bits: u32,
-    /// Whether `vkCmdWriteTimestamp2` only latches at render pass boundaries (KosmicKrisp).
-    timestamps_need_render_pass: bool,
+    driver_id: vk::DriverId,
     /// Reads the GPU's clock at once, for Tracy's timelines: `vkGetCalibratedTimestampsKHR`, or
     /// its EXT twin. Present with gg-core's `tracy` feature, on a device whose driver can do it.
     calibrated: Option<vk::PFN_vkGetCalibratedTimestampsKHR>,
@@ -604,7 +603,7 @@ impl Device {
             copy_granularity,
             timestamp_bits: chosen.timestamp_bits,
             compute_timestamp_bits: chosen.compute_timestamp_bits,
-            timestamps_need_render_pass: chosen.timestamps_need_render_pass,
+            driver_id: chosen.driver_id,
             calibrated: calibrated.map(|name| {
                 loader::walking(|| {
                     if name == vk::KHR_CALIBRATED_TIMESTAMPS_NAME {
@@ -1640,8 +1639,58 @@ impl Device {
     }
 
     /// Whether `vkCmdWriteTimestamp2` only latches at render pass boundaries (KosmicKrisp).
+    ///
+    /// Frames that begin or end with compute work need an empty render pass to latch that
+    /// timestamp before or after the work runs.
     pub(crate) fn timestamps_need_render_pass(&self) -> bool {
-        self.timestamps_need_render_pass
+        // `VK_DRIVER_ID_MESA_KOSMICKRISP` (28, ash 0.38 predates the constant).
+        self.driver_id == vk::DriverId::from_raw(28)
+    }
+
+    /// Whether a query pool can still have Metal callbacks after its frame timeline signals.
+    ///
+    /// MoltenVK 1.4.1's `MVKCommandEncoder::finishQueries` keeps raw pool pointers in a Metal
+    /// completion handler. The GPU can signal the timeline before that handler runs.
+    pub(crate) fn queries_finish_late(&self) -> bool {
+        self.driver_id == vk::DriverId::MOLTENVK
+    }
+
+    /// Waits for outstanding Metal callbacks before freeing query pools.
+    ///
+    /// MoltenVK signals a fence on the same queue from a later completion handler
+    /// (`MVKQueueCommandBufferSubmission::finish`). If the wait fails, keep the device and
+    /// its pools alive. A submitted fence might still be in use too.
+    pub(crate) fn finish_queries(&self) -> Result<()> {
+        if !self.queries_finish_late() {
+            return Ok(());
+        }
+        let _zone = gg_core::zone!("wait for Metal query callbacks");
+        self.wait_for_queue_callbacks(&self.graphics, "graphics")?;
+        if let Some(compute) = &self.compute {
+            self.wait_for_queue_callbacks(compute, "compute")?;
+        }
+        Ok(())
+    }
+
+    /// A fence-only submission lets the wait obey the work deadline, unlike `vkQueueWaitIdle`.
+    fn wait_for_queue_callbacks(&self, queue: &Queue, name: &str) -> Result<()> {
+        let subject = format_args!("device {:?}'s {name} queue query callbacks", self.name);
+        // SAFETY: the device is live. The new fence is unsignaled.
+        let fence = unsafe { self.raw.create_fence(&vk::FenceCreateInfo::default(), None) }
+            .map_err(vk_failed("vkCreateFence", subject))?;
+        // SAFETY: the fence is live and unused, and the queue lock spans the submission.
+        unsafe {
+            self.set_c_name(fence, c"query callbacks");
+            self.raw.queue_submit2(queue.lock().raw, &[], fence)
+        }
+        .map_err(vk_failed("vkQueueSubmit2", subject))?;
+        self.wait(Watch::WORK, "vkWaitForFences", subject, |timeout| {
+            // SAFETY: the submitted fence stays live throughout the wait.
+            wait::timed_out(unsafe { self.raw.wait_for_fences(&[fence], true, timeout) })
+        })?;
+        // SAFETY: the wait succeeded, so the queue has signaled the fence.
+        unsafe { self.raw.destroy_fence(fence, None) };
+        Ok(())
     }
 
     /// The transfer queue's family, for a device that uploads through one.

@@ -23,6 +23,7 @@ pub(super) struct Candidate {
     kind: vk::PhysicalDeviceType,
     pub(super) api: u32,
     pub(super) driver: String,
+    pub(super) driver_id: vk::DriverId,
     pub(super) vram_mib: u64,
     pub(super) limits: vk::PhysicalDeviceLimits,
     /// The most bytes a buffer holds ([`buffer_limit`]).
@@ -80,12 +81,6 @@ pub(super) struct Candidate {
     /// tests run on it: the skinned-mesh test's strips, whose coordinates are all 0, drew black.
     /// Remove once a Mesa release filters them, Debian's among them.
     pub(super) anisotropy: bool,
-    /// Whether `vkCmdWriteTimestamp2` only latches at render pass boundaries (KosmicKrisp).
-    ///
-    /// Frames that begin or end with non-render passes (such as `PathTraced` with raster skipped)
-    /// need an empty render pass to latch their start or end timestamp before or after compute
-    /// work runs.
-    pub(super) timestamps_need_render_pass: bool,
     pub(super) problem: Option<String>,
 }
 
@@ -276,6 +271,7 @@ impl Candidate {
             kind: properties.device_type,
             api: properties.api_version,
             driver,
+            driver_id,
             vram_mib,
             limits: properties.limits,
             // The queries are Vulkan 1.3's. A device without 1.4 is refused anyway.
@@ -313,8 +309,6 @@ impl Candidate {
             ray_tracing_pipeline: has_extension(&extensions, vk::KHR_RAY_TRACING_PIPELINE_NAME),
             micromap_level,
             anisotropy: driver_id != vk::DriverId::MESA_LLVMPIPE,
-            // `VK_DRIVER_ID_MESA_KOSMICKRISP` (28; ash 0.38 predates the constant).
-            timestamps_need_render_pass: driver_id == vk::DriverId::from_raw(28),
             problem,
         }
     }
@@ -883,6 +877,7 @@ mod tests {
             kind,
             api: REQUIRED_VERSION,
             driver: String::new(),
+            driver_id: vk::DriverId::default(),
             vram_mib,
             limits: vk::PhysicalDeviceLimits::default(),
             buffer_limit: MIN_BUFFER_LIMIT,
@@ -905,7 +900,6 @@ mod tests {
             ray_tracing_pipeline: false,
             micromap_level: 0,
             anisotropy: true,
-            timestamps_need_render_pass: false,
             problem: None,
         }
     }

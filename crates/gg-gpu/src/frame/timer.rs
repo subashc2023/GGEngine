@@ -60,6 +60,9 @@ pub(crate) struct Timer {
     name: &'static str,
     /// Each slot's query pool, null until a frame needs one, and how many timestamps it holds.
     pools: Vec<(vk::QueryPool, u32)>,
+    /// MoltenVK may still be finishing queries when Tracy needs a larger pool. Keep the old
+    /// pools until shutdown. Capacities double, so their sum is less than the new capacity.
+    replaced: Vec<vk::QueryPool>,
     /// How many timestamps each slot's last frame wrote, until they're read.
     written: Vec<u32>,
     /// How many of each slot's frame's passes on the queue are yet to end. Without Tracy's
@@ -120,6 +123,7 @@ impl Timer {
         Ok(Self {
             name,
             pools: vec![(vk::QueryPool::null(), 0); FRAMES_IN_FLIGHT as usize],
+            replaced: Vec::new(),
             written: vec![0; FRAMES_IN_FLIGHT as usize],
             left: vec![0; FRAMES_IN_FLIGHT as usize],
             results: Vec::with_capacity(MOST_STAGES + 1),
@@ -277,16 +281,20 @@ impl Timer {
                 .query_type(vk::QueryType::TIMESTAMP)
                 .query_count(grown);
             let raw = device.raw();
-            // SAFETY: the slot's last frame has finished, so nothing uses its pool, and the device
-            // is live.
-            let made = unsafe {
-                raw.destroy_query_pool(*pool, None);
+            if !device.queries_finish_late() {
+                // SAFETY: the slot's last frame has finished and no callbacks use its pool.
+                unsafe { raw.destroy_query_pool(*pool, None) };
                 *pool = vk::QueryPool::null();
                 *capacity = 0;
-                raw.create_query_pool(&info, None)
-            };
+            }
             let name = format!("frame {slot} {} timestamps", self.name);
-            *pool = made.map_err(vk_failed("vkCreateQueryPool", format_args!("{name:?}")))?;
+            // SAFETY: the device is live.
+            let made = unsafe { raw.create_query_pool(&info, None) }
+                .map_err(vk_failed("vkCreateQueryPool", format_args!("{name:?}")))?;
+            if *pool != vk::QueryPool::null() {
+                self.replaced.push(*pool);
+            }
+            *pool = made;
             *capacity = grown;
             // SAFETY: the pool is live.
             unsafe { device.set_name(*pool, &name) };
@@ -395,9 +403,10 @@ impl Timer {
     ///
     /// # Safety
     ///
-    /// The GPU must have finished every frame.
+    /// The GPU and any query callbacks must have finished every frame.
     pub(crate) unsafe fn destroy(&self, device: &Device) {
-        for &(pool, _) in &self.pools {
+        let current = self.pools.iter().map(|&(pool, _)| pool);
+        for pool in current.chain(self.replaced.iter().copied()) {
             // SAFETY: the caller guarantees nothing uses it; null pools are allowed.
             unsafe { device.raw().destroy_query_pool(pool, None) };
         }
@@ -489,8 +498,11 @@ fn read_clock(device: &Device) -> Result<u64> {
                     .map_err(vk_failed("vkGetQueryPoolResults", "\"clock\""))
             })
     };
-    // SAFETY: as above.
-    unsafe { device.raw().destroy_query_pool(pool, None) };
+    // A hung device may still write the timestamp.
+    if !device.hung() {
+        // SAFETY: as above. WAIT reads the timestamp once the driver has made it available.
+        unsafe { device.raw().destroy_query_pool(pool, None) };
+    }
     read.map(|()| timestamp)
 }
 

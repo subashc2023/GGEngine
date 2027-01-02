@@ -1709,6 +1709,18 @@ impl Drop for Frames {
                     raw.destroy_command_pool(pool, None);
                 }
             }
+        }
+        // Freeing an unsubmitted command buffer can itself commit Metal commands. Drain their
+        // callbacks too, after the last command pool and before the first query pool.
+        if let Err(error) = self.device.finish_queries() {
+            gg_core::log_error!(error);
+            // The callbacks may still use the pools. Keep their device alive with them.
+            std::mem::forget(self.device.clone());
+            self.device.release_frames();
+            return;
+        }
+        // SAFETY: as above, and no completion handler can still touch the query pools.
+        unsafe {
             for slot in &self.slots {
                 raw.destroy_query_pool(slot.compaction_pool, None);
             }
