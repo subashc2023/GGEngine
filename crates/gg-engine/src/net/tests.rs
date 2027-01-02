@@ -2943,6 +2943,74 @@ fn relayed(at: &str, game: impl Fn() -> Game) -> (Peer, Peer) {
     (host, joiner)
 }
 
+/// The relay handshake covers the first inputs before either peer has a packet echo.
+/// A slow joiner can't raise the delay past its bound or change a rollback peer's delay.
+#[test]
+fn a_relay_handshake_sizes_the_first_lockstep_inputs() {
+    let _real_time = crate::testing::real_time();
+    for (rollback, millis, expected) in [
+        (false, 10, DELAY),
+        (false, 260, 10),
+        (false, 1200, MOST_DELAY),
+        (true, 260, ROLLBACK_DELAY),
+    ] {
+        let (relay, at) = relay();
+        let (mut host, mut joiner) = relayed(&at, || Game {
+            rollback,
+            ..Game::default()
+        });
+        // The host accepts the link one turn before it reads the hello.
+        let start = Instant::now();
+        while host.net().link.is_none() {
+            assert!(start.elapsed() < PATIENCE, "the host never took the link");
+            host.wait();
+            joiner.wait();
+            pause(&mut host);
+        }
+        let link = host.net().link.as_mut().expect("a link");
+        link.relayed.as_mut().expect("relayed").first_trip = Duration::from_millis(millis);
+        // Leave the world in flight while the host runs the ticks it has inputs for.
+        while host.net().from.is_none() {
+            assert!(start.elapsed() < PATIENCE, "the host never sent the world");
+            host.wait();
+            pause(&mut host);
+        }
+        assert_eq!(host.net().from, Some(expected));
+        for _ in 0..expected {
+            assert_eq!(host.net().pace(Tick::DT), Tick::DT);
+            host.turn();
+        }
+        assert_eq!(host.next, expected);
+        let owed = if rollback { Tick::DT } else { Duration::ZERO };
+        assert_eq!(host.net().pace(Tick::DT), owed);
+        until(&mut host, &mut joiner, |_, joiner| !joiner.net().waiting());
+        assert_eq!(joiner.net().delay, expected);
+        play(&mut host, &mut joiner, 20);
+        let tick = sent(&mut host, &mut joiner) + 1;
+        settle(&mut host, &mut joiner, tick);
+        assert_eq!(host.score(), [20, 200]);
+        assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+        // Losing the joiner releases the extra delay without losing any queued commands.
+        host.net().lose("the joiner left");
+        for _ in 0..2 * MOST_DELAY {
+            host.stack_commands(Command::Add {
+                player: 0,
+                points: 1,
+            });
+            host.turn();
+        }
+        for _ in 0..DELAY {
+            host.turn();
+        }
+        assert_eq!(host.score(), [20 + 2 * MOST_DELAY as u32, 200]);
+        assert_eq!(
+            host.net().delay,
+            if rollback { ROLLBACK_DELAY } else { DELAY }
+        );
+        relay.stop();
+    }
+}
+
 /// Waits until `peer`'s relay has forwarded every packet sent it so far.
 ///
 /// The relay reads its packets in order, so it answers one sent now after those. This one asks to
@@ -3032,6 +3100,7 @@ fn peers_meet_through_a_relay(rollback: bool, unpunched: bool) {
     for peer in [&mut host, &mut joiner] {
         let link = peer.net().link.as_ref().expect("a link");
         assert!(link.relayed.is_some() && link.reflexive.is_some());
+        assert_eq!(link.via_relay(), unpunched);
     }
     let codes: Vec<String> = logged.codes.try_iter().collect();
     let count = |code: &str| codes.iter().filter(|logged| *logged == code).count();

@@ -216,9 +216,10 @@ impl Clock {
     }
 }
 
-/// Ticks ahead a lockstep peer sends its inputs until its round trip is measured.
+/// Ticks ahead a lockstep peer sends its inputs before it knows the round trip.
 ///
-/// That is 62.5 ms, enough across a LAN, and as long from press to effect. Then the delay follows
+/// That is 62.5 ms, enough across a LAN. A relay host can raise it for both peers from
+/// the time between its handshake answer and the joiner's hello. Then the delay follows
 /// the link ([`Lockstep::follow_link`]), from [`LEAST_DELAY`] to [`MOST_DELAY`]: 31.25 ms to
 /// 250 ms.
 pub(crate) const DELAY: u64 = 4;

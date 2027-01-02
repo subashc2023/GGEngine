@@ -201,6 +201,11 @@ pub(super) struct Path {
 }
 
 impl Path {
+    /// Whether the last step chose a proven direct route. A probe alone doesn't count.
+    pub(super) fn direct(&self) -> bool {
+        self.direct
+    }
+
     /// Takes the other's addresses `theirs` for a socket bound at `ours`.
     ///
     /// - It skips addresses that could reach something other than the other end ([`reachable`]).

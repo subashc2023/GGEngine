@@ -53,6 +53,13 @@ use crate::{Context, Rewind, Tick, World};
 pub(super) const LOCKSTEP: &str = "gg-lockstep 16";
 const ROLLBACK: &str = "gg-rollback 16";
 
+/// Both peers need about half a round trip plus one tick before packets can time the link.
+/// The first frame includes the joiner's time to answer. Never treat it as a packet sample.
+fn opening_delay(trip: Duration) -> u64 {
+    let ticks = trip.as_nanos().div_ceil(2 * Tick::DT.as_nanos());
+    (ticks + 1).min(u128::from(MOST_DELAY)) as u64
+}
+
 /// Why both peers refuse a joiner's edit of a script or a scene file's text, its renewal, and its
 /// scene file's save (`net.bad_command`).
 ///
@@ -358,6 +365,9 @@ pub(crate) struct Lockstep {
     /// `waits` counts ticks that waited for the other's inputs, and `waited` is the last such tick.
     /// `stalls` holds the stalls. `net.delay` logs them all at the end.
     ranged: Option<[u64; 2]>,
+    /// Input delay summed over ticks started with a peer, independent of the prediction window.
+    delay_ticks: u64,
+    joined_ticks: u64,
     pub(super) waits: u64,
     waited: Option<u64>,
     pub(super) stalls: Stalls,
@@ -587,6 +597,8 @@ impl Lockstep {
             window: 0,
             needs: VecDeque::with_capacity((MOST_DELAY - LEAST_DELAY + 1) as usize),
             ranged: None,
+            delay_ticks: 0,
+            joined_ticks: 0,
             waits: 0,
             waited: None,
             stalls: Stalls::default(),
@@ -795,7 +807,7 @@ impl Lockstep {
         }
         if let Some(link) = &mut self.link {
             link.recycle_packets(&mut taken_packets);
-            link.took();
+            link.took(self.window == 0);
         } else {
             taken_packets.clear();
         }
@@ -1287,6 +1299,11 @@ impl Lockstep {
                 if let Some(link) = &mut self.link {
                     link.hello_came();
                     link.packets_from(port);
+                    if self.window == 0
+                        && let Some(relay) = link.relayed
+                    {
+                        self.delay = self.delay.max(opening_delay(relay.first_trip));
+                    }
                 }
             }
             Err(why) => {
@@ -1374,7 +1391,7 @@ impl Lockstep {
             if let Err(error) = link.send(text) {
                 self.lose(&format!("can't send the joiner the world: {error}"));
             } else {
-                info!(tick = next, "Sent the joiner the world");
+                info!(tick = next, delay = self.delay, "Sent the joiner the world");
             }
         }
     }
@@ -1671,7 +1688,8 @@ impl Lockstep {
 
     /// Has a lockstep peer's delay, or a rollback peer's window, follow the link.
     ///
-    /// It runs as a tick starts, once the other peer has joined and the round trip is timed.
+    /// It runs as a tick starts. A host playing alone sheds any extra input delay a tick at
+    /// a time, so it still applies the inputs it queued before losing the joiner.
     ///
     /// - The delay is the ticks one way takes ([`Trip::ticks`]) plus one, because a tick's inputs
     ///   go out as it starts: [`LEAST_DELAY`] to [`MOST_DELAY`].
@@ -1683,9 +1701,15 @@ impl Lockstep {
     /// peer's predictions. A delay falls a tick at a time, never two ticks running, because the
     /// tick it falls at holds its inputs back for the next tick's.
     pub(super) fn follow_link(&mut self, now: Instant) {
-        let Some(link) = self.link.as_ref().filter(|link| link.joined) else {
+        let Some(link) = &self.link else {
+            if self.delay > DELAY && self.held.is_none() {
+                self.delay -= 1;
+            }
             return;
         };
+        if !link.joined {
+            return;
+        }
         let rollback = self.window > 0;
         let had = if rollback { self.window } else { self.delay };
         let mut has = had;
@@ -1733,19 +1757,37 @@ impl Lockstep {
         }
         let [least, most] = self.ranged.get_or_insert([has, has]);
         (*least, *most) = ((*least).min(has), (*most).max(has));
+        self.delay_ticks += self.delay;
+        self.joined_ticks += 1;
     }
 
-    /// The time a frame `dt` after the last owes the peer's ticks, once the other has joined.
+    /// The time a frame `dt` after the last owes the peer's ticks.
     ///
-    /// It's less by [`PACE`] for each tick the peer is ahead of the other past the first
-    /// (`Link::ahead`), and at most [`MOST_PACE`] less. So neither peer runs far ahead, like one
-    /// started first or with a faster clock would. A rollback peer ahead predicts further. A
-    /// lockstep peer ahead waits at every jitter, then takes the ticks owed at once.
+    /// A relay host in lockstep can run until the first tick that needs the joiner's inputs.
+    /// If it kept counting time while waiting for the join, it would owe ticks the joiner
+    /// hadn't sent inputs for yet.
+    ///
+    /// After the join, a peer ahead slows by [`PACE`] per tick past the first (`Link::ahead`),
+    /// up to [`MOST_PACE`]. A leading lockstep peer waiting on the relay uses that maximum.
+    /// Otherwise jitter makes it wait repeatedly and then run several ticks at once.
     pub(crate) fn pace(&self, dt: Duration) -> Duration {
-        let Some(link) = self.link.as_ref().filter(|link| link.joined) else {
+        let Some(link) = &self.link else {
             return dt;
         };
-        let slower = ((link.ahead - 1.0) * PACE).clamp(0.0, MOST_PACE);
+        let relay_lockstep = self.window == 0 && link.via_relay();
+        if !link.joined {
+            if relay_lockstep && self.hosts() && !self.settled(self.next) {
+                return Duration::ZERO;
+            }
+            return dt;
+        }
+        // A wait can leave several ticks owed. Running them all immediately puts the
+        // leading peer back at the same limit every frame. Let the other peer catch up.
+        let slower = if relay_lockstep && link.ahead > 0.0 && self.stalls.since.is_some() {
+            MOST_PACE
+        } else {
+            ((link.ahead - 1.0) * PACE).clamp(0.0, MOST_PACE)
+        };
         dt.mul_f64(1.0 - slower)
     }
 
@@ -2172,8 +2214,8 @@ impl Lockstep {
     /// Logs the session's numbers as the run ends.
     ///
     /// - The link's traffic ([`Link::ended`]).
-    /// - If the other peer joined (`net.delay`): the least and most its delay or window were, ticks
-    ///   that waited for the other's inputs, and the stalls ([`Stalls`]).
+    /// - If the other peer joined (`net.delay`): mean input delay, the range of delay or window,
+    ///   ticks that waited for the other's inputs, and stalls ([`Stalls`]).
     /// - In a rollback session (`net.rollback`): rollbacks, ticks run again and the most at once.
     pub(crate) fn ended(&self) {
         if let Some(link) = &self.link {
@@ -2187,11 +2229,15 @@ impl Lockstep {
         }
         if let Some([least, most]) = self.ranged {
             let (what, waits) = (if self.window > 0 { "window" } else { "delay" }, self.waits);
+            let mean = self.delay_ticks as f64 / self.joined_ticks as f64;
+            let mean_delay_ms = (mean * Tick::DT.as_secs_f64() * 10_000.0).round() / 10.0;
             let (stalls, stalled_ms, longest_stall_ms) = self.stalls.logged();
             info!(
                 code = codes::NET_DELAY.as_str(),
                 least,
                 most,
+                mean_delay_ms,
+                joined_ticks = self.joined_ticks,
                 waits,
                 stalls,
                 stalled_ms,
@@ -2435,6 +2481,7 @@ impl Lockstep {
             }
         }
         self.hangup = None;
+        self.needs.clear();
         self.stalls.end(self.clock.now());
         self.coming = None;
         self.parting = None;

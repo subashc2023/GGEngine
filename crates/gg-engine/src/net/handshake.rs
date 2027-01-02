@@ -470,6 +470,7 @@ fn register(
                                     let relayed = Relayed {
                                         relay: paired.relay,
                                         token: paired.token,
+                                        first_trip: Duration::ZERO,
                                     };
                                     let end = match offer.as_deref() {
                                         Some(offer) => End::Offers(&key, offer),
@@ -739,6 +740,8 @@ impl Warnings {
 pub(super) struct Relayed {
     pub(super) relay: SocketAddr,
     pub(super) token: Token,
+    /// On the accepting end, time from the handshake answer to the first sealed frame.
+    pub(super) first_trip: Duration,
 }
 
 /// The connections a host or server accepts ([`listen`]), each once its handshake has ended.
@@ -856,7 +859,7 @@ impl Drop for Hangup {
 fn shake(
     stream: TcpStream,
     end: End<'_>,
-    relayed: Option<Relayed>,
+    mut relayed: Option<Relayed>,
     within: Duration,
 ) -> Handshaken {
     let mut timed = Deadline {
@@ -876,7 +879,13 @@ fn shake(
     let keys = secure::handshake(&mut timed, end)
         .map_err(|error| late("its part of the handshake", error))?;
     let first = if matches!(end, End::Takes(_) | End::Offers(..)) {
-        secure::first_frame(&mut timed, &keys).map_err(|error| late("its first frame", error))?
+        let sent = Instant::now();
+        let first = secure::first_frame(&mut timed, &keys)
+            .map_err(|error| late("its first frame", error))?;
+        if let Some(relay) = &mut relayed {
+            relay.first_trip = sent.elapsed();
+        }
+        first
     } else {
         Vec::new()
     };
@@ -987,6 +996,7 @@ pub(super) fn connect(
                                 let relayed = Relayed {
                                     relay: paired.relay,
                                     token: paired.token,
+                                    first_trip: Duration::ZERO,
                                 };
                                 let end = code.end();
                                 Some(shake(paired.stream, end, Some(relayed), within))

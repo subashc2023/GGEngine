@@ -448,6 +448,14 @@ impl Link {
         let udp = UdpSocket::bind(SocketAddr::new(stream.local_addr()?.ip(), 0))?;
         udp.set_nonblocking(true)?;
         stream.set_nodelay(true)?;
+        // The handshake runs on the OS clock. A driven test supplies its own elapsed time.
+        #[cfg(test)]
+        let relayed = relayed.map(|mut relay| {
+            if clock.is_driven() {
+                relay.first_trip = Duration::ZERO;
+            }
+            relay
+        });
         #[cfg(not(test))]
         let lost = LOST;
         // The threads go by the OS's clock. On one a test drives, they give up only after the test
@@ -710,6 +718,11 @@ impl Link {
         self.relay_path.streaming
     }
 
+    /// Whether gameplay still uses the relay, by stream or datagram.
+    pub(super) fn via_relay(&self) -> bool {
+        self.relayed.is_some() && !self.path.direct()
+    }
+
     /// Takes the other peer's packets from `port` at the connection's address.
     ///
     /// This end's packets go there only once the other end has answered a probe there
@@ -936,9 +949,9 @@ impl Link {
     }
 
     /// Samples the round trip at the shortest time a turn's packets timed, after they're taken.
-    pub(super) fn took(&mut self) {
+    pub(super) fn took(&mut self, lockstep: bool) {
         if let Some(fastest) = self.fastest.take() {
-            self.trip.sample(fastest);
+            self.trip.sample(fastest, lockstep && self.via_relay());
         }
     }
 
@@ -1742,14 +1755,23 @@ pub(super) struct Trip {
 }
 
 impl Trip {
-    fn sample(&mut self, trip: Duration) {
+    fn sample(&mut self, trip: Duration, relay_lockstep: bool) {
         let trip = trip.as_secs_f64();
         match self.mean {
             Some(mean) => {
                 self.deviation += ((mean - trip).abs() - self.deviation) / 4.0;
                 self.mean = Some(mean + (trip - mean) / 8.0);
             }
-            None => (self.mean, self.deviation) = (Some(trip), trip / 2.0),
+            None => {
+                self.mean = Some(trip);
+                // Guessing half a long relay trip as jitter would keep lockstep at its
+                // maximum input delay for two seconds. Cap only the first guess.
+                self.deviation = if relay_lockstep {
+                    (trip / 2.0).min(Tick::DT.as_secs_f64())
+                } else {
+                    trip / 2.0
+                };
+            }
         }
     }
 
@@ -1766,6 +1788,19 @@ impl Trip {
         let millis = |seconds: f64| (seconds * 10_000.0).round() / 10.0;
         Some([millis(self.mean?), millis(self.deviation)])
     }
+}
+
+#[test]
+fn relay_lockstep_allows_one_tick_of_jitter_until_it_measures_two_trips() {
+    let mut trip = Trip::default();
+    trip.sample(Duration::from_millis(260), true);
+    assert_eq!(trip.ticks(), Some(11));
+    trip.sample(Duration::from_millis(400), true);
+    assert!(trip.deviation > Tick::DT.as_secs_f64());
+    assert!(trip.ticks().is_some_and(|ticks| ticks > 13));
+    let mut rollback = Trip::default();
+    rollback.sample(Duration::from_millis(260), false);
+    assert_eq!(rollback.ticks(), Some(25));
 }
 
 /// How many deviations past one way a link's delay allows: two.
