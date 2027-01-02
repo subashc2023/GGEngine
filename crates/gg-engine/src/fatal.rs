@@ -34,10 +34,9 @@ pub(crate) fn shown(args: &Args) -> bool {
 pub(crate) fn show(app: &str, log: Option<&Path>) {
     let read = gg_core::log::EVENTS.read(None, Some(1), Level::ERROR, Duration::ZERO, 1 << 20);
     let error = read.lines.last().and_then(|line| last_error(line));
-    let Some(text) = message(app, error.as_ref(), log) else {
-        return;
-    };
-    message_box::error(app, &text);
+    if let Some(alert) = message(app, error.as_ref(), log) {
+        message_box::error(&alert.title, &alert.text);
+    }
 }
 
 /// The code and message of `line`, an error event of the JSON log. `None` if it isn't one.
@@ -53,26 +52,103 @@ fn last_error(line: &str) -> Option<(String, String)> {
     ))
 }
 
-/// The box's text: that `app` stopped, `error`'s code and message if known, and the log's path.
-///
-/// Running out of GPU memory says so first, and what a player can do about it. `None` for
-/// `engine.validation`, which ends a run that otherwise ran.
-fn message(app: &str, error: Option<&(String, String)>, log: Option<&Path>) -> Option<String> {
-    let mut text = match error.map(|(code, _)| code.as_str()) {
-        Some(code) if code == codes::ENGINE_VALIDATION => return None,
-        Some(code) if code == gpu_codes::GPU_OUT_OF_MEMORY => format!(
-            "{app} ran out of video memory and had to close.\n\nThere isn't enough free for what \
-             it draws. Closing other games and programs can help."
-        ),
-        _ => format!("{app} stopped because of an error."),
+struct Alert {
+    title: String,
+    text: String,
+}
+
+// Native alerts can grow past the screen with OK below it. Budget two short lines for
+// the cause, one for its code and three for the log. UTF-8 bytes count wide characters
+// more conservatively. The JSON log already has the entire event.
+const WIDTH: usize = 42;
+
+/// Keep line breaks under the dialog's control, including those in file names.
+fn plain(text: &str) -> String {
+    text.replace(|c: char| c.is_control() || c.is_whitespace(), " ")
+}
+
+fn brief(text: &str, limit: usize) -> String {
+    if text.len() <= limit {
+        return plain(text);
+    }
+    let end = text.floor_char_boundary(limit - '…'.len_utf8());
+    format!("{}…", plain(&text[..end]))
+}
+
+/// Two lines of the error at most. Break a long word if there's nowhere else to wrap.
+fn summary(detail: &str) -> String {
+    if detail.len() <= WIDTH {
+        return plain(detail);
+    }
+    let first = &detail[..detail.floor_char_boundary(WIDTH)];
+    let split = first
+        .rfind(char::is_whitespace)
+        .filter(|&i| i > 0)
+        .unwrap_or(first.len());
+    let (first, rest) = detail.split_at(split);
+    format!(
+        "{}\n{}",
+        plain(first.trim_end()),
+        brief(rest.trim_start(), WIDTH)
+    )
+}
+
+/// Wrap a path from the right so the log's name stays together. Drop leading directories
+/// if the whole path won't fit.
+fn log_location(log: &Path) -> String {
+    let path = log.to_string_lossy();
+    let mut rest = path.as_ref();
+    let mut lines = Vec::with_capacity(3);
+    while rest.len() > WIDTH && lines.len() < 2 {
+        let start = rest.ceil_char_boundary(rest.len() - WIDTH);
+        let tail = &rest[start..];
+        let split = tail
+            .trim_end_matches(['/', '\\'])
+            .find(['/', '\\'])
+            .map_or(start, |i| start + i + 1);
+        let (prefix, line) = rest.split_at(split);
+        lines.push(plain(line));
+        rest = prefix;
+    }
+    if rest.len() > WIDTH {
+        let start = rest.ceil_char_boundary(rest.len() - WIDTH + '…'.len_utf8());
+        let tail = &rest[start..];
+        let dir = tail
+            .trim_end_matches(['/', '\\'])
+            .find(['/', '\\'])
+            .unwrap_or(0);
+        lines.push(format!("…{}", plain(&tail[dir..])));
+    } else {
+        lines.push(plain(rest));
+    }
+    lines.reverse();
+    lines.join("\n")
+}
+
+/// A validation-only failure has no player-facing error.
+fn message(app: &str, error: Option<&(String, String)>, log: Option<&Path>) -> Option<Alert> {
+    let error = error.map(|(code, detail)| (code.as_str(), detail.trim()));
+    let detail = match error {
+        Some((code, _)) if code == codes::ENGINE_VALIDATION => return None,
+        Some((code, _)) if code == gpu_codes::GPU_OUT_OF_MEMORY => {
+            "Out of video memory. Close other games and try again."
+        }
+        Some((code, _)) if code == gpu_codes::GPU_NO_LOADER => "The game couldn't load Vulkan.",
+        Some((_, detail)) if !detail.is_empty() => detail,
+        _ => "An unexpected error occurred.",
     };
-    if let Some((code, message)) = error {
-        text.push_str(&format!("\n\n{message}\n\n({code})"));
+    let mut text = summary(detail);
+    if let Some((code, _)) = error {
+        text.push_str(&format!("\n({})", brief(code, WIDTH - 2)));
     }
     if let Some(log) = log {
-        text.push_str(&format!("\n\nThe log says more: {}", log.display()));
+        text.push_str("\n\nLog file\n");
+        text.push_str(&log_location(log));
     }
-    Some(text)
+    Some(Alert {
+        title: format!("{} stopped", brief(app, WIDTH - " stopped".len())),
+        text,
+    })
 }
 
 #[cfg(test)]
@@ -116,24 +192,19 @@ mod tests {
         let line = r#"{"timestamp":"2026-12-01T10:00:00Z","level":"ERROR","message":"no device supports Vulkan 1.4","code":"gpu.no_device","target":"gg_engine"}"#;
         let error = last_error(line);
         let log = Path::new("/logs/shards.json");
+        let alert = message("Shards", error.as_ref(), Some(log)).expect("a box");
+        assert_eq!(alert.title, "Shards stopped");
         assert_eq!(
-            message("Shards", error.as_ref(), Some(log)),
-            Some(format!(
-                "Shards stopped because of an error.\n\nno device supports Vulkan 1.4\n\n\
-                 (gpu.no_device)\n\nThe log says more: {}",
-                log.display()
-            ))
+            alert.text,
+            "no device supports Vulkan 1.4\n(gpu.no_device)\n\nLog file\n/logs/shards.json"
         );
         let validation = ("engine.validation".to_owned(), "2 problems".to_owned());
-        assert_eq!(message("Shards", Some(&validation), Some(log)), None);
+        assert!(message("Shards", Some(&validation), Some(log)).is_none());
         let memory = ("gpu.out_of_memory".to_owned(), "no room".to_owned());
+        let alert = message("Shards", Some(&memory), None).expect("a box");
         assert_eq!(
-            message("Shards", Some(&memory), None).as_deref(),
-            Some(
-                "Shards ran out of video memory and had to close.\n\nThere isn't enough free for \
-                 what it draws. Closing other games and programs can help.\n\nno room\n\n\
-                 (gpu.out_of_memory)"
-            )
+            alert.text,
+            "Out of video memory. Close other games\nand try again.\n(gpu.out_of_memory)"
         );
         let uncoded = last_error(r#"{"level":"ERROR","message":"a panic"}"#);
         assert_eq!(
@@ -142,8 +213,52 @@ mod tests {
         );
         assert_eq!(last_error("not JSON"), None);
         assert_eq!(
-            message("Shards", None, None).as_deref(),
-            Some("Shards stopped because of an error.")
+            message("Shards", None, None).expect("a box").text,
+            "An unexpected error occurred."
         );
+    }
+
+    #[test]
+    fn the_loader_trace_stays_in_the_log_and_out_of_the_box() {
+        let trace = "dlopen(libvulkan.1.dylib): different Team IDs\n".repeat(100);
+        let line = serde_json::json!({"code":"gpu.no_loader","message":trace}).to_string();
+        let error = last_error(&line).expect("the full logged error");
+        let name = "shards-20270102T153920Z-14620.jsonl";
+        let path = Path::new("/users/")
+            .join("長".repeat(200))
+            .join("logs")
+            .join(name);
+        let alert = message("Shards", Some(&error), Some(&path)).expect("a box");
+        assert_eq!(error.1, trace);
+        assert!(
+            alert
+                .text
+                .starts_with("The game couldn't load Vulkan.\n(gpu.no_loader)")
+        );
+        assert!(!alert.text.contains("dlopen"));
+        assert!(alert.text.ends_with(name));
+        check_size(&alert);
+    }
+
+    fn check_size(alert: &Alert) {
+        assert!(alert.title.len() <= WIDTH && alert.title.lines().count() == 1);
+        assert!(alert.text.lines().count() <= 8);
+        assert!(alert.text.lines().all(|line| line.len() <= WIDTH));
+        for text in [&alert.title, &alert.text] {
+            assert!(!text.contains(['\r', '\0', '\t', '\u{2028}', '\u{2029}']));
+        }
+    }
+
+    #[test]
+    fn no_field_can_push_the_dismiss_button_off_screen() {
+        for word in ["x", "界", "🦀", "\r\n\0\t\u{2028}\u{2029}"] {
+            let long = word.repeat(1024);
+            let error = (format!("custom.{long}"), format!("Failed {long} here"));
+            let path = format!("{long}.jsonl");
+            let alert = message(&long, Some(&error), Some(Path::new(&path))).expect("a box");
+            check_size(&alert);
+            assert!(alert.text.ends_with(".jsonl"));
+            assert!(alert.text.contains('…'));
+        }
     }
 }

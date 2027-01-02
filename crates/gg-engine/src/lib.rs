@@ -1457,7 +1457,8 @@ macro_rules! game {
 /// loader's and the driver's in the process environment as it starts.
 ///
 /// A windowed run of a build without `dev` has no console. So a run that ends in an error or a
-/// panic shows a message box naming the error's code and the log's path.
+/// panic shows a short summary with the error code and log location. The log keeps the full
+/// diagnostic even when the box needs to shorten the message or path.
 ///
 /// Exit codes:
 ///
