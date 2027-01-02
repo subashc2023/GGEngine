@@ -25,6 +25,14 @@ pub(super) struct Store {
     save_failed: AtomicBool,
 }
 
+impl Drop for Store {
+    fn drop(&mut self) {
+        // A child between fork and exec can still hold a copy of the descriptor.
+        // Release the lock when the last trust configuration lets the store go.
+        drop(self.lock.unlock());
+    }
+}
+
 impl Store {
     pub(super) fn open(dir: &Path) -> io::Result<(Self, History)> {
         let path = dir.join("crl.lock");
@@ -192,6 +200,23 @@ fn decode(bytes: &[u8]) -> io::Result<History> {
         history.insert(issuer, version);
     }
     Ok(history)
+}
+
+#[cfg(unix)]
+#[test]
+fn an_inherited_descriptor_cannot_hold_the_lock_after_the_store_closes() {
+    let id = u64::from_ne_bytes(crate::random().unwrap()[..8].try_into().unwrap());
+    let dir = std::env::temp_dir().join(format!("gg-crl-{id}"));
+    fs::create_dir(&dir).unwrap();
+    let (store, _) = Store::open(&dir).unwrap();
+    let inherited = store.lock.try_clone().unwrap();
+    assert!(Store::open(&dir).is_err());
+    drop(store);
+    let (next, _) = Store::open(&dir).unwrap();
+    drop(inherited);
+    assert!(Store::open(&dir).is_err());
+    drop(next);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
