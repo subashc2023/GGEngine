@@ -1,6 +1,8 @@
 gg_diag::codes! {
     /// The relay listens at its address, with its limits; or, as an error, it can't, and ends.
     RELAY_START = "relay.start";
+    /// A temporary relay reached its idle timeout and is shutting down.
+    RELAY_IDLE = "relay.idle";
     /// The relay rotated its TLS identity or kept the last working certificate and key.
     RELAY_TLS = "relay.tls";
     /// A game host rotated its registration certificate or kept the last working one.

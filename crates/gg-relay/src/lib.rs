@@ -884,6 +884,9 @@ Options:
   --starts <N>         Start N connections a second in all (default {total}), in bursts of 2N
   --starts-per-address <N>
                        Start N a second from one address (default {each}), in bursts of 2N
+  --idle-exit <SECONDS>
+                       Exit successfully after SECONDS without a room, lease, waiting joiner
+                       or pair. Connection probes don't count. By default the relay stays up.
   --logs <DIR>         Write its JSON log in DIR, rather than in `logs` beside its executable
   --journal            Log to the console alone, for a service's journal, and write no JSON log,
                        which nothing would rotate
@@ -917,6 +920,7 @@ struct Options {
     tls_cert: Option<PathBuf>,
     tls_key: Option<PathBuf>,
     limits: Limits,
+    idle_exit: Option<Duration>,
     /// The JSON log's folder. `None` means `logs` beside the executable.
     logs: Option<PathBuf>,
     /// The relay logs to the console alone, which a service's journal keeps and rotates.
@@ -928,7 +932,7 @@ struct Options {
 /// Runs a relay like the `gg-relay` executable does, by `args`.
 ///
 /// `args` are the arguments after the executable's name. It logs to the console, and to a JSON log
-/// unless `--journal`, and relays until the process ends. On Unix, `renew` runs one
+/// unless `--journal`. Only `--idle-exit` ends a relay for inactivity. On Unix, `renew` runs one
 /// certificate renewal check with console logging and exits without starting a relay.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     #[cfg(unix)]
@@ -952,6 +956,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         tls_cert,
         tls_key,
         limits,
+        idle_exit,
         logs,
         journal,
     } = match parse(args) {
@@ -989,7 +994,11 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
         .and_then(|tls| relay::serve_for(&listen, limits, relay::Times::default(), host_ips, tls))
     {
         Ok(relay) => {
-            relay.wait();
+            if let Some(after) = idle_exit {
+                relay.wait_until_idle(after);
+            } else {
+                relay.wait();
+            }
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -1013,6 +1022,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
         tls_cert: None,
         tls_key: None,
         limits: Limits::default(),
+        idle_exit: None,
         logs: None,
         journal: false,
     };
@@ -1072,6 +1082,14 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Options>, St
             "--starts" => options.limits.starts = starts(connections(flag, value()?)?),
             "--starts-per-address" => {
                 options.limits.starts_per_address = starts(connections(flag, value()?)?);
+            }
+            "--idle-exit" => {
+                let seconds = value()?
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&n| n > 0 && options.idle_exit.is_none())
+                    .ok_or("`--idle-exit` takes one positive whole number of seconds")?;
+                options.idle_exit = Some(Duration::from_secs(seconds));
             }
             "--logs" => {
                 let given = value()?;

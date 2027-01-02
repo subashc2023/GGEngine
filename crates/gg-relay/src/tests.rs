@@ -383,6 +383,7 @@ fn a_room_is_kept_for_its_host_s_lease_after_its_host_leaves() {
     );
     assert!(matches!(join(at, ROOM), Ok(Joined::Unhosted)));
 
+    assert!(!relay.begin_idle_exit(Duration::ZERO), "the lease is live");
     let mut back = Hosting::start(at, ROOM, Some(&lease)).expect("taken back");
     assert_eq!(back.lease(), lease);
     let joining = thread::spawn(move || join(at, ROOM));
@@ -1117,6 +1118,57 @@ fn a_relay_stopped_closes_its_connections_and_its_port() {
 }
 
 #[test]
+fn idle_exit_keeps_waiting_hosts_tickets_and_pairs_even_after_the_room_expires() {
+    let times = Times {
+        answer: PATIENCE,
+        kept: Duration::ZERO,
+        take: PATIENCE,
+        ..Times::default()
+    };
+    let relay = serve_within("127.0.0.1:0", most(16), times).expect("a relay");
+    let at = relay.address();
+    let mut hosting = Hosting::start(at, ROOM, None).expect("hosting");
+    assert!(!relay.begin_idle_exit(Duration::ZERO));
+    let joining = thread::spawn(move || join(at, ROOM));
+    let ticket = loop {
+        if let Some(ticket) = hosting.joiner().expect("the relay there") {
+            break ticket;
+        }
+    };
+    drop(hosting);
+    until("room never expired", || relay.holds()[2] == 0);
+    assert!(!relay.begin_idle_exit(Duration::ZERO));
+    let host = take(at, &ticket).expect("taken");
+    let joined = joining.join().expect("joined").expect("paired");
+    assert!(matches!(joined, Joined::Paired(_)));
+    assert!(!relay.begin_idle_exit(Duration::ZERO));
+    drop((host, joined));
+    until_empty(&relay);
+    let mut probe = TcpStream::connect(at).expect("probe");
+    probe.set_read_timeout(Some(PATIENCE)).expect("timed");
+    until("probe never admitted", || relay.holds()[0] == 1);
+    assert!(relay.begin_idle_exit(Duration::ZERO));
+    // Even a connection already admitted can't register once shutdown wins the lock.
+    writeln!(probe, "{VERSION} host {ROOM}").expect("registration");
+    assert_eq!(probe.read(&mut [0]).expect("closed"), 0);
+    relay.stop();
+}
+
+#[test]
+fn a_registration_between_idle_checks_restarts_the_whole_interval() {
+    let relay = relay(most(16));
+    let idle = Duration::from_millis(20);
+    assert!(!relay.begin_idle_exit(idle));
+    let host = Hosting::start(relay.address(), ROOM, None).expect("hosting");
+    drop(host);
+    until_empty(&relay);
+    let last = Instant::now();
+    assert!(!relay.begin_idle_exit(idle));
+    relay.wait_until_idle(idle);
+    assert!(last.elapsed() >= idle);
+}
+
+#[test]
 fn a_relay_s_arguments() {
     let parsed = |args: &[&str]| parse(args.iter().map(OsString::from));
     let default = Options {
@@ -1128,6 +1180,7 @@ fn a_relay_s_arguments() {
         tls_cert: None,
         tls_key: None,
         limits: Limits::default(),
+        idle_exit: None,
         logs: None,
         journal: false,
     };
@@ -1151,6 +1204,8 @@ fn a_relay_s_arguments() {
         "--starts=100",
         "--starts-per-address",
         "5",
+        "--idle-exit",
+        "300",
         "--logs",
         "/var/log/gg-relay",
     ]);
@@ -1178,6 +1233,7 @@ fn a_relay_s_arguments() {
             },
             ..Limits::default()
         },
+        idle_exit: Some(Duration::from_secs(300)),
         logs: Some(PathBuf::from("/var/log/gg-relay")),
         journal: false,
     };
@@ -1191,6 +1247,7 @@ fn a_relay_s_arguments() {
         tls_cert: None,
         tls_key: None,
         limits: Limits::default(),
+        idle_exit: None,
         logs: None,
         journal: true,
     };
@@ -1252,6 +1309,10 @@ fn a_relay_s_arguments() {
         &["--per-address", "some"],
         &["--starts", "0"],
         &["--starts-per-address", "0"],
+        &["--idle-exit"],
+        &["--idle-exit=0"],
+        &["--idle-exit=1.5"],
+        &["--idle-exit=1", "--idle-exit=2"],
         &["--logs", ""],
         &["--logs"],
         &["--journal", "--logs", "/var/log/gg-relay"],

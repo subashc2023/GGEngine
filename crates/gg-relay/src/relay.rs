@@ -273,6 +273,8 @@ struct State {
     kept_by_address: HashMap<IpAddr, KeptByAddress>,
     waiting: HashMap<Ticket, Waiting>,
     pairs: HashMap<u64, Pair>,
+    /// First empty check since the last successful registration, only for `--idle-exit`.
+    idle_since: Option<Instant>,
     /// The pair's end that each token binds, and the end each bound socket belongs to.
     ///
     /// A pair's `bound[side]` is an address exactly while `bound` maps it to that end.
@@ -915,6 +917,33 @@ impl Relay {
         }
     }
 
+    pub(super) fn wait_until_idle(self, after: Duration) {
+        while !self.begin_idle_exit(after) {
+            thread::sleep(WAKE);
+        }
+        info!(
+            code = codes::RELAY_IDLE.as_str(),
+            idle_secs = after.as_secs(),
+            "Stopping the idle relay"
+        );
+        self.stop();
+    }
+
+    /// Decide under the room lock so a registration can't slip between this check and shutdown.
+    pub(super) fn begin_idle_exit(&self, after: Duration) -> bool {
+        let mut state = self.shared.lock();
+        // Leases stay in rooms. Tickets and pairs can outlive the registration.
+        if !state.rooms.is_empty() || !state.waiting.is_empty() || !state.pairs.is_empty() {
+            return false;
+        }
+        let now = Instant::now();
+        if now.saturating_duration_since(*state.idle_since.get_or_insert(now)) < after {
+            return false;
+        }
+        self.shared.stopping.store(true, Ordering::SeqCst);
+        true
+    }
+
     /// Shuts every connection, ends every thread, and closes the relay's port.
     pub fn stop(self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
@@ -1537,6 +1566,10 @@ fn host(stream: Control, open: &Open, room: Room, lease: Option<Lease>) {
     let most_kept = shared.times.most_kept;
     let claimed = {
         let mut state = shared.lock();
+        // The handshake may have begun before the idle check closed admissions.
+        if shared.stopping.load(Ordering::SeqCst) {
+            return;
+        }
         let mut took_kept = None;
         let result = match state.rooms.entry(room) {
             Entry::Vacant(free) => Ok(free
@@ -1569,6 +1602,10 @@ fn host(stream: Control, open: &Open, room: Room, lease: Option<Lease>) {
         if let Some(left_address) = took_kept {
             state.unkeep(left_address);
             state.trim_left();
+        }
+        if result.is_ok() {
+            // Even a session held entirely between two idle checks starts a new interval.
+            state.idle_since = None;
         }
         result
     };

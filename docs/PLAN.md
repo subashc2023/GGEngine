@@ -29,8 +29,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Phase 19, world streaming**: cells round streaming sources, f64 positions, a world to cross
   (2026-11-13)
 - **Phase 20, play across the internet**: codes, a relay, states by change, slow links (2026-11-13)
-- **Phase 21, a game shipped to players**: cross-platform sessions, menus, relay, notices and symbols
-  (2026-11-14). Invitations, stream fallback, relay checks and optional macOS notarization (2027-01-01).
+- **Phase 21, a game shipped to players**: cross-platform sessions, menus, invitations, stream fallback,
+  relay checks, regional selection, local relays on demand, notices, symbols and optional macOS notarization (2027-01-02).
 - **Phase 22, games of their own, and a sweep**: the engine reads no game's folder, `gg new`
   outside the workspace, Foxball deleted, the docs checked against the code (2026-11-15)
 - **A polish sweep**: a README, leaner docs and comments, crates untangled, a prelude, faster
@@ -746,6 +746,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Lockstep and rollback past two peers, spectators, and smoothed corrections | More players, or corrections jar |
 | A server under `gg run` with the API's edits, file watching and patches; a client's `net.desync` naming the field | Agents build a served game |
 | TURN beside the engine's relay | A game is hosted where TURN runs |
+| Connect the [local relay directory](../apps/relay/demand/README.md) to a restricted [Ohio trial](../apps/relay/demand/Ohio.md). Check startup, trust and cleanup before opening the service to games. | A provider account and budget are approved |
 | Compare [automatic selection](../ARCHITECTURE.md#trust-and-transport) with each relay pinned, measuring both players' round trips and stalls | Two public regions and players on separate networks are available |
 | Sessions measured over Docker's NATs with `--link`, packets kept on the relay: so far on loopback and one LAN, packets direct | Phase 21's sessions on other networks keep their packets on the relay |
 | `--link` holding the handshake; states compressed by zstd's patch-from (2.7 times quicker, 10% larger) | A test needs it, or the states thread falls behind |

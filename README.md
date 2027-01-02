@@ -52,7 +52,8 @@ which sets the variables the build and runs find them by.
   install the Clang tools for Visual Studio for AWS-LC.
 - On Linux: `pkgconf`, `libudev-dev`, `libasound2-dev` and, for dx's build, `libssl-dev` (Debian
   names).
-- On Linux and macOS, the relay's offline ACME test needs `/usr/bin/python3`.
+- On Linux and macOS, the relay's offline tests use `/usr/bin/python3`.
+  The [local relay launcher](apps/relay/demand/README.md) needs Python with TLS 1.3 and OpenSSL.
 - † On Linux and Windows, for edits that patch into a running game: `dx`, dioxus-cli at the
   release of the workspace's `subsecond` (on macOS, `gg` builds patchable executables and patches
   itself). Without it there, `cargo gg run` rebuilds and restarts the game for every edit. Setup
