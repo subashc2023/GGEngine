@@ -758,9 +758,8 @@ impl Lockstep {
     ///
     /// Takes the lines, packets and connections that came (`--link` holds them until due). Returns
     /// what the peer must do: send its world, if the host owes one, or restore the host's, if the
-    /// joiner has one whole. Sends its packets again a tick's time after the last, so a peer
-    /// waiting on the other never goes without. Logs a connection lost, a peer refused and a
-    /// desync.
+    /// joiner has one whole. Retries pending inputs a tick after the last packet, even while
+    /// waiting for the other peer. Logs a connection lost, a peer refused and a desync.
     pub(crate) fn turn(&mut self, next: u64) -> Turn {
         let now = self.clock.now();
         self.next = next;
@@ -1870,12 +1869,7 @@ impl Lockstep {
                 .iter()
                 .map(|(_, command)| command.len() + 32);
             let size = 64 + lines.sum::<usize>();
-            // Repeating every unacknowledged input on a reliable stream can build up
-            // a second of latency on a long round trip. Send each new tick there once.
-            inputs.streamed = inputs.authored
-                || !text.is_empty()
-                || size > MAX_PACKET_TEXT
-                || self.link.as_ref().is_some_and(Link::streaming);
+            inputs.streamed = inputs.authored || !text.is_empty() || size > MAX_PACKET_TEXT;
             if inputs.streamed {
                 write_inputs(&mut text, ahead, &inputs);
                 self.send(text);
@@ -2369,20 +2363,15 @@ impl Lockstep {
         }
         link.write_times(header, now);
         header.push('\n');
-        packet.clone_from(header);
-        let sent = (self.ours.range_from(self.acked)).filter(|(_, inputs)| !inputs.streamed);
-        for (&tick, inputs) in sent {
-            lines.clear();
-            write_inputs(lines, tick, inputs);
-            if packet.len() + lines.len() > MAX_PACKET_TEXT && packet.len() > header.len() {
-                link.send_packet(packet.as_bytes());
-                packet.clone_from(header);
+        let pending = self.ours.range_from(self.acked);
+        if let Some(through) = link.send_inputs(header, packet, lines, pending) {
+            for (tick, inputs) in &mut self.ours.0 {
+                if *tick > through {
+                    break;
+                }
+                inputs.streamed = true;
             }
-            packet.push_str(lines);
         }
-        // The last packet, or only the header. It says how far this peer has the other's inputs.
-        link.send_packet(packet.as_bytes());
-        link.sent = Some(now);
     }
 
     pub(super) fn send(&mut self, text: String) {

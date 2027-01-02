@@ -21,7 +21,10 @@ use super::path::{self, Change, Path};
 use super::secure::{self, Keys, Opened, Replays, Sealer};
 #[cfg(test)]
 use super::tests;
-use super::{Clock, HELLO, LOST, MAX_HELD, MAX_LINE, MAX_PACKET, MAX_PACKET_TEXT, MAX_WORLD};
+use super::{
+    Clock, HELLO, Inputs, LOST, MAX_HELD, MAX_LINE, MAX_PACKET, MAX_PACKET_TEXT, MAX_WORLD,
+    write_inputs,
+};
 use crate::args::Conditions;
 use crate::codes;
 use crate::{Tick, api};
@@ -35,7 +38,8 @@ const BIND: Duration = Duration::from_millis(250);
 const BOUND: Duration = Duration::from_secs(1);
 
 /// A relay's UDP path has to work both ways. Each end says whether it heard the other's
-/// datagrams through the relay within this time. Neither end trusts bind answers for delivery.
+/// datagrams through the relay within this time. A newer negative report ends confirmation
+/// immediately, so one-way loss costs one timeout instead of two.
 const RELAY_QUIET: Duration = Duration::from_millis(500);
 
 /// The bits of the byte that starts each packet's text, sealed.
@@ -56,11 +60,22 @@ const PULSE: u8 = 1 << 3;
 struct RelayPath {
     heard: Option<Instant>,
     confirmed: Option<Instant>,
+    report_nonce: Option<u64>,
     pulse: Option<Instant>,
     streaming: bool,
 }
 
 impl RelayPath {
+    /// Only the newest report can change the return path. A reordered datagram still
+    /// proves this direction, but mustn't undo a switch to the stream or back to UDP.
+    fn received(&mut self, nonce: u64, via_relay: bool, now: Instant) {
+        self.heard = Some(now);
+        if self.report_nonce.is_none_or(|last| nonce > last) {
+            self.report_nonce = Some(nonce);
+            self.confirmed = via_relay.then_some(now);
+        }
+    }
+
     fn hears(&self, now: Instant) -> bool {
         self.heard
             .is_some_and(|at| now.saturating_duration_since(at) < RELAY_QUIET)
@@ -81,6 +96,23 @@ impl RelayPath {
         self.pulse = Some(now);
         true
     }
+}
+
+/// Loss in just one direction takes effect at the first negative report. A packet still
+/// in flight from before a loss or recovery can't reverse that change.
+#[test]
+fn one_way_loss_and_recovery_follow_the_newest_relay_report() {
+    let mut path = RelayPath::default();
+    let now = Instant::now();
+    path.received(1, true, now);
+    assert!(path.datagrams(now));
+    path.received(3, false, now);
+    path.received(2, true, now);
+    assert!(path.hears(now) && !path.datagrams(now));
+    path.received(5, true, now);
+    path.received(4, false, now);
+    assert!(path.datagrams(now));
+    assert!(!path.datagrams(now + RELAY_QUIET));
 }
 
 /// A probe's bytes, sealed: 33. Tests tell probes by it.
@@ -673,7 +705,7 @@ impl Link {
         self.waiting.bytes.load(Ordering::Acquire)
     }
 
-    /// New inputs can go once as lines while the relay stream is reliable.
+    /// Whether the most recent packet used the relay stream.
     pub(super) fn streaming(&self) -> bool {
         self.relay_path.streaming
     }
@@ -1107,7 +1139,7 @@ impl Link {
                     let opened = secure::open_packet_into(&self.keys, &buffer[..size], &mut text);
                     let fresh = opened.filter(|nonce| self.replays.fresh(*nonce));
                     // Each packet's text follows its byte.
-                    if fresh.is_none() || text.is_empty() {
+                    let Some(nonce) = fresh.filter(|_| !text.is_empty()) else {
                         self.recycle_packet(text);
                         if usual && !mem::replace(&mut self.forged, true) {
                             warn!(
@@ -1119,7 +1151,7 @@ impl Link {
                             );
                         }
                         continue;
-                    }
+                    };
                     let byte = text.remove(0);
                     let hears_direct = byte & HEARS != 0;
                     let mut due = now;
@@ -1170,10 +1202,7 @@ impl Link {
                         let direct = (!usual).then_some(from);
                         self.path.came(direct, hears_direct, now);
                         if usual {
-                            self.relay_path.heard = Some(now);
-                            if byte & VIA_RELAY != 0 {
-                                self.relay_path.confirmed = Some(now);
-                            }
+                            self.relay_path.received(nonce, byte & VIA_RELAY != 0, now);
                         }
                     }
                     let way = if relayed && usual { RELAYED } else { DIRECT };
@@ -1203,7 +1232,61 @@ impl Link {
         }
     }
 
-    /// Seals `packet` and sends it to the other peer's socket.
+    /// Sends pending ticks with the acknowledgement. Returns the last tick of the prefix
+    /// queued reliably. A UDP send or a full stream leaves that tick and later ones due.
+    pub(super) fn send_inputs<'a>(
+        &mut self,
+        header: &str,
+        packet: &mut String,
+        lines: &mut String,
+        inputs: impl Iterator<Item = (&'a u64, &'a Inputs)>,
+    ) -> Option<u64> {
+        let now = self.clock.now();
+        packet.clear();
+        packet.push_str(header);
+        let mut last = None;
+        let mut through = None;
+        let mut reliable = true;
+        for (&tick, inputs) in inputs.filter(|(_, inputs)| !inputs.streamed) {
+            lines.clear();
+            write_inputs(lines, tick, inputs);
+            if packet.len() + lines.len() > MAX_PACKET_TEXT && packet.len() > header.len() {
+                if !self.send_packet(packet.as_bytes()) {
+                    // Leave the tail for the retry too. Otherwise a smaller packet could
+                    // fill the queue while the earlier ticks still can't get through.
+                    if self.streaming() {
+                        self.sent = Some(now);
+                        return through;
+                    }
+                    reliable = false;
+                }
+                if reliable {
+                    through = last;
+                }
+                packet.truncate(header.len());
+            }
+            packet.push_str(lines);
+            last = Some(tick);
+        }
+        // A frame can ask to repeat the last tick just before the next tick sends.
+        // Allow two ticks between empty headers on TCP. Never wait to send an input.
+        if last.is_none()
+            && self.streaming()
+            && self
+                .sent
+                .is_some_and(|sent| now.saturating_duration_since(sent) < Tick::DT * 2)
+        {
+            return None;
+        }
+        self.sent = Some(now);
+        if self.send_packet(packet.as_bytes()) && reliable {
+            last
+        } else {
+            through
+        }
+    }
+
+    /// Sends `packet` and returns whether it was queued on the reliable stream.
     ///
     /// The packet is its text of at most [`MAX_PACKET_TEXT`] bytes, after a byte saying whether
     /// this end hears the other direct ([`HEARS`]). A packet that can't be sent is lost, like any
@@ -1211,8 +1294,10 @@ impl Link {
     /// proven address, or else through the relay. A link without a relay loses it until the other
     /// end proves its address. The probes due go with it, each under its own nonce. A change of
     /// way is logged.
-    pub(super) fn send_packet(&mut self, packet: &[u8]) {
-        let Some(other) = self.other else { return };
+    pub(super) fn send_packet(&mut self, packet: &[u8]) -> bool {
+        let Some(other) = self.other else {
+            return false;
+        };
         let now = self.clock.now();
         let hears = if self.path.hears_direct() { HEARS } else { 0 };
         let undrawn = &mut self.undrawn;
@@ -1236,8 +1321,8 @@ impl Link {
         } else {
             0
         };
+        let queued = streaming && self.stream_packet(packet);
         if streaming {
-            self.stream_packet(packet);
             if self.reflexive.is_some() && self.relay_path.probe(now) {
                 self.plain.push(PULSE | hears | via);
                 self.send_sealed(other, RELAYED, false);
@@ -1258,15 +1343,16 @@ impl Link {
             // A probe that doesn't reach the other goes unsaid.
             self.send_sealed(probe.to, DIRECT, false);
         }
+        queued
     }
 
     /// Each packet goes by exactly one transport. The stream's frames already authenticate
     /// their contents and order. Carry only the payload, with base64 for binary state parts.
-    fn stream_packet(&mut self, packet: &[u8]) {
+    fn stream_packet(&mut self, packet: &[u8]) -> bool {
         let bytes = PACKET.len() + packet.len().div_ceil(3) * 4 + 1;
         if self.unsent().saturating_add(bytes) > STREAM_BACKLOG.min(self.most_unsent) {
             self.traffic.streamed_dropped += 1;
-            return;
+            return false;
         }
         let sent = self.send_with(|text| {
             text.push_str(PACKET);
@@ -1276,6 +1362,7 @@ impl Link {
         if sent.is_ok() {
             self.traffic.streamed_sent += 1;
         }
+        sent.is_ok()
     }
 
     /// Seals what [`send_packet`](Self::send_packet) wrote under the next nonce, and sends it to

@@ -32,8 +32,8 @@
 //!                                                      after the join, and its path (dev builds)
 //! ```
 //!
-//! A client sends its packets at each tick it runs, and again a tick's time after the last one.
-//! They carry its inputs from the first tick the server hasn't said it applied, as many as fit
+//! A client sends its inputs with the latest state it has. UDP repeats unapplied inputs
+//! each tick except those already queued on the stream. Each packet takes as many as fit
 //! [`MAX_PACKET_TEXT`]. So a lost packet loses no inputs:
 //!
 //! ```text

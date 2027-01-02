@@ -58,10 +58,11 @@
 //!
 //! - On the stream, if they hold an edit or a patch, name a texture the host has just named, or
 //!   are too big for a packet.
-//! - Otherwise in packets sent each tick and again a tick's time after the last.
+//! - Otherwise in packets with acknowledgements. UDP repeats pending ticks after a tick's time.
+//!   On the stream each tick goes once, with a retry if the queue was full.
 //!
-//! A packet carries this peer's inputs for each tick from the first one the other hasn't said it
-//! has. It carries as many as fit [`MAX_PACKET_TEXT`], so a lost packet loses no inputs. It holds
+//! A packet carries this peer's unacknowledged inputs that haven't gone on the stream.
+//! It carries as many as fit [`MAX_PACKET_TEXT`], so a lost packet loses no inputs. It holds
 //! the ticks' lines as text ([`read_batches`]):
 //!
 //! ```text
@@ -389,7 +390,7 @@ struct Inputs {
     /// This peer's: whether they hold an edit or a patch, and whether they went on the stream.
     ///
     /// An edit comes from outside the layers, or from a layer whose commands edit. Edits and
-    /// patches apply only at a tick run on both peers' inputs. `streamed` means not in packets.
+    /// patches apply only at a tick run on both peers' inputs. `streamed` ticks need no resend.
     authored: bool,
     streamed: bool,
 }

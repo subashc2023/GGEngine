@@ -234,7 +234,6 @@ pub(crate) struct Client {
     /// Whether the latest state read came too late to correct to, so a run of such reads warns
     /// once.
     late: bool,
-    sent: Option<Instant>,
     buffer: Vec<u8>,
 }
 
@@ -459,7 +458,6 @@ impl Client {
             desynced: false,
             unread: false,
             late: false,
-            sent: None,
             buffer: vec![0; 1 << 16],
         })
     }
@@ -496,7 +494,7 @@ impl Client {
     /// - Takes the lines and packets come since the last turn (`--link` holds them until due).
     ///   Gathers each state's parts, and reads the newest state that came whole.
     /// - Returns the server's world once it has come whole.
-    /// - Sends its packets again a tick's time after it last did.
+    /// - Retries pending inputs a tick after the last packet.
     /// - Logs the server lost or refusing.
     pub(crate) fn turn(&mut self) -> Turn {
         let now = self.time.now();
@@ -529,7 +527,9 @@ impl Client {
             self.lose(&why);
         }
         if self
-            .sent
+            .link
+            .as_ref()
+            .and_then(|link| link.sent)
             .is_some_and(|sent| now.saturating_duration_since(sent) >= Tick::DT)
         {
             self.send_packets();
@@ -815,8 +815,7 @@ impl Client {
             .commands
             .iter()
             .map(|(_, command)| command.len() + 32);
-        inputs.streamed = 64 + lines.sum::<usize>() > MAX_PACKET_TEXT
-            || self.link.as_ref().is_some_and(Link::streaming);
+        inputs.streamed = 64 + lines.sum::<usize>() > MAX_PACKET_TEXT;
         if inputs.streamed
             && let Some(link) = &mut self.link
         {
@@ -1394,18 +1393,13 @@ impl Client {
             .first_key_value()
             .map_or(self.tagged, |(&tick, _)| tick);
         let header = format!("i {have} {first}\n");
-        let (mut packet, mut lines) = (header.clone(), String::new());
-        for (&tick, inputs) in self.ours.iter().filter(|(_, inputs)| !inputs.streamed) {
-            lines.clear();
-            write_inputs(&mut lines, tick, inputs);
-            if packet.len() + lines.len() > MAX_PACKET_TEXT && packet.len() > header.len() {
-                link.send_packet(packet.as_bytes());
-                packet.clone_from(&header);
+        let (mut packet, mut lines) = (String::new(), String::new());
+        if let Some(through) = link.send_inputs(&header, &mut packet, &mut lines, self.ours.iter())
+        {
+            for (_, inputs) in self.ours.range_mut(..=through) {
+                inputs.streamed = true;
             }
-            packet.push_str(&lines);
         }
-        link.send_packet(packet.as_bytes());
-        self.sent = Some(self.time.now());
     }
 
     /// Loses the server for `why`, logging the link ([`Link::ended`]) and ending any stall.

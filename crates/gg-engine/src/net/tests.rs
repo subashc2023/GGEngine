@@ -3098,6 +3098,53 @@ fn peers_play_on_the_relay_stream_without_udp() {
     }
 }
 
+/// Three packets fit one tick each. The middle one alone is too large for the queue.
+/// Keep it and the last tick for the retry, even when that last packet alone would fit.
+#[test]
+fn stream_pressure_retries_inputs_from_the_first_dropped_packet() {
+    let _real_time = crate::testing::real_time();
+    let _unpunched = Unpunched::new();
+    let (relay, at) = relay_without_packets();
+    let (mut host, mut joiner) = relayed(&at, Game::default);
+    join(&mut host, &mut joiner);
+    let link = host.net().link.as_mut().expect("a link");
+    let start = Instant::now();
+    while link.unsent() != 0 {
+        assert!(start.elapsed() < PATIENCE, "the world never went out");
+        thread::sleep(Duration::from_millis(1));
+    }
+    let commands = |bytes| Inputs {
+        commands: vec![(0, "x".repeat(bytes))],
+        ..Inputs::default()
+    };
+    let ticks = BTreeMap::from([(1, commands(250)), (2, commands(1000)), (3, commands(250))]);
+    let (mut packet, mut lines) = (String::new(), String::new());
+    let mut send = |link: &mut Link, first| {
+        link.send_inputs(
+            "a 0 0 0 - 0 - -\n",
+            &mut packet,
+            &mut lines,
+            ticks.range(first..),
+        )
+    };
+    let before = link.traffic.streamed_sent;
+    let limit = mem::replace(&mut link.most_unsent, 900);
+    assert_eq!(send(link, 1), Some(1));
+    assert_eq!(link.traffic.streamed_dropped, 1);
+    assert_eq!(link.traffic.streamed_sent, before + 1);
+    link.most_unsent = limit;
+    assert_eq!(send(link, 2), Some(3));
+    assert_eq!(link.traffic.streamed_sent, before + 3);
+    // A turn just before the next tick doesn't need a separate timing packet.
+    test_clock().advance(Tick::DT);
+    assert_eq!(send(link, 4), None);
+    assert_eq!(link.traffic.streamed_sent, before + 3);
+    test_clock().advance(Tick::DT);
+    assert_eq!(send(link, 4), None);
+    assert_eq!(link.traffic.streamed_sent, before + 4);
+    relay.stop();
+}
+
 /// A one-way loss after play starts falls back in both directions. The same pair returns to
 /// UDP after the loss stops, even though it can't go direct.
 #[test]
