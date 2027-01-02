@@ -4,11 +4,33 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use gg_sha256::digest;
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use rustls::sign::CertifiedKey;
 
 use super::{credentials, invalid};
 
 pub(super) const LIMIT: u64 = 1024 * 1024;
+
+/// rustls skips other PEM items and text. A directory must supply exactly one leaf.
+pub(super) fn leaf(pem: &[u8]) -> io::Result<CertificateDer<'static>> {
+    let bad = || invalid("expected one PEM leaf certificate");
+    if pem.len() as u64 > LIMIT {
+        return Err(bad());
+    }
+    let mut lines = std::str::from_utf8(pem).map_err(|_| bad())?.lines();
+    if lines.next() != Some("-----BEGIN CERTIFICATE-----")
+        || lines.next_back() != Some("-----END CERTIFICATE-----")
+        || lines.any(|line| line.contains('-'))
+    {
+        return Err(bad());
+    }
+    let der = CertificateDer::from_pem_slice(pem).map_err(|_| bad())?;
+    let (rest, cert) = x509_parser::parse_x509_certificate(&der).map_err(|_| bad())?;
+    if !rest.is_empty() || cert.is_ca() {
+        return Err(bad());
+    }
+    Ok(der)
+}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Source {

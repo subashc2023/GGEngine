@@ -1,8 +1,10 @@
 //! The command-line flags every app shares.
 
 use std::ffi::OsString;
+use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gg_core::{Error, Result};
@@ -103,12 +105,72 @@ pub(crate) enum Net {
     Connect(Endpoint),
 }
 
+/// A temporary relay keeps the same certificate through registration retries and reconnects.
+#[derive(Clone, PartialEq)]
+pub(crate) struct RelayAddress {
+    address: String,
+    leaf: Option<Arc<str>>,
+}
+
+impl RelayAddress {
+    #[cfg(unix)]
+    pub(crate) fn local(address: String, leaf: String) -> Self {
+        Self {
+            address,
+            leaf: Some(leaf.into()),
+        }
+    }
+
+    pub(crate) fn endpoint(&self) -> std::io::Result<gg_relay::Endpoint<'_>> {
+        match &self.leaf {
+            Some(leaf) => gg_relay::Endpoint::pinned(&self.address, leaf.as_bytes()),
+            None => gg_relay::Endpoint::new(&self.address),
+        }
+    }
+
+    /// A malformed URL might include credentials.
+    fn logged(&self) -> &str {
+        if crate::package::is_relay(&self.address) {
+            &self.address
+        } else {
+            "<invalid relay address>"
+        }
+    }
+}
+
+impl From<String> for RelayAddress {
+    fn from(address: String) -> Self {
+        Self {
+            address,
+            leaf: None,
+        }
+    }
+}
+
+impl From<&str> for RelayAddress {
+    fn from(address: &str) -> Self {
+        address.to_owned().into()
+    }
+}
+
+impl fmt::Debug for RelayAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.logged(), f)
+    }
+}
+
+impl fmt::Display for RelayAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.logged())
+    }
+}
+
 /// Where a host or server takes joiners or clients from: its listen address, the relay where it
 /// registers its room, or both. A regional host sets its relay at startup, before listening.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Listen {
     pub(crate) address: Option<String>,
-    pub(crate) relay: Option<String>,
+    pub(crate) relay: Option<RelayAddress>,
     /// Only an explicit host or server can present credentials at its chosen TLS relay.
     pub(crate) identity: Option<RelayIdentity>,
 }
@@ -121,10 +183,10 @@ pub(crate) struct RelayIdentity {
 
 impl Listen {
     /// Hosting through the game's relay, without a client certificate.
-    pub(crate) fn through(relay: String) -> Self {
+    pub(crate) fn through(relay: impl Into<RelayAddress>) -> Self {
         Self {
             address: None,
-            relay: Some(relay),
+            relay: Some(relay.into()),
             identity: None,
         }
     }
@@ -145,7 +207,7 @@ impl Listen {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Endpoint {
     Address(String),
-    Relay(String),
+    Relay(RelayAddress),
 }
 
 /// Where `--key` keeps a run's key.
@@ -572,7 +634,7 @@ fn parse_with(
             parsed.relay = relay;
             None
         }
-        Some((end, address)) => Some(match (end, address, relay) {
+        Some((end, address)) => Some(match (end, address, relay.map(RelayAddress::from)) {
             (_, None, None) if parsed.routing.is_none() => {
                 return Err(bad(format!(
                     "`{}` takes an address, or meets the session's other runs through `--relay`",
@@ -1060,7 +1122,10 @@ fn check(parsed: &Args) -> Result<()> {
     if parsed.invite {
         let can_invite = match &parsed.net {
             Some(Net::Host(at)) if at.address.is_none() && parsed.key.is_none() => {
-                at.relay.as_deref().is_some_and(invitation_relay) || parsed.routing.is_some()
+                at.relay
+                    .as_ref()
+                    .is_some_and(|relay| invitation_relay(&relay.address))
+                    || parsed.routing.is_some()
             }
             _ => false,
         };
@@ -1071,7 +1136,7 @@ fn check(parsed: &Args) -> Result<()> {
     }
     if matches!(parsed.code, Some(JoinCode::Short(_)))
         && !matches!(&parsed.net,
-        Some(Net::Join(Endpoint::Relay(relay))) if invitation_relay(relay))
+        Some(Net::Join(Endpoint::Relay(relay))) if invitation_relay(&relay.address))
     {
         return Err(bad(
             "a 12-symbol invitation needs `--join` through a TLS relay".into(),
@@ -1615,13 +1680,27 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_local_relay_never_logs_its_pin_or_falls_back_when_it_is_invalid() {
+        let address = "tls://127.0.0.1:7800";
+        let relay = RelayAddress::local(address.into(), "invalid leaf".into());
+        let listen = Listen::through(relay.clone());
+        assert!(!format!("{listen:?}").contains("invalid leaf"));
+        assert_eq!(relay.to_string(), address);
+        assert!(listen.relay.unwrap().endpoint().is_err());
+        assert!(relay.endpoint().is_err());
+        let malformed = RelayAddress::from("tls://user:secret@127.0.0.1:7800");
+        assert!(!format!("{malformed} {malformed:?}").contains("secret"));
+    }
+
     /// `--relay` with each session flag.
     ///
     /// A host or server meets at the relay only, or with an address too. The address is left out
     /// before another flag. A joiner or client meets only through the relay.
     #[test]
     fn a_session_meets_through_a_relay() {
-        let relay = Some("relay.example.com:7800".to_owned());
+        let relay = Some(RelayAddress::from("relay.example.com:7800"));
         let tls = "tls://relay.example.com:7800";
         let ui = parse_strs(&["--relay", tls]).unwrap().unwrap();
         assert_eq!(ui.relay.as_deref(), Some(tls));
@@ -1645,19 +1724,19 @@ mod tests {
             ),
             (
                 &["--join", "--relay", "relay.example.com:7800", "--rollback"],
-                Net::Join(Endpoint::Relay("relay.example.com:7800".to_owned())),
+                Net::Join(Endpoint::Relay("relay.example.com:7800".into())),
             ),
             (
                 &["--host", "--relay", tls],
                 Net::Host(Listen {
                     address: None,
-                    relay: Some(tls.to_owned()),
+                    relay: Some(tls.into()),
                     identity: None,
                 }),
             ),
             (
                 &["--join", "--relay", tls],
-                Net::Join(Endpoint::Relay(tls.to_owned())),
+                Net::Join(Endpoint::Relay(tls.into())),
             ),
             (
                 &[
@@ -1666,7 +1745,7 @@ mod tests {
                     "relay.example.com:7800",
                     "--headless",
                 ],
-                Net::Connect(Endpoint::Relay("relay.example.com:7800".to_owned())),
+                Net::Connect(Endpoint::Relay("relay.example.com:7800".into())),
             ),
         ] {
             let parsed = parse_strs(&[args, &key[..]].concat()).unwrap().unwrap();

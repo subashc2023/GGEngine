@@ -123,6 +123,7 @@ mod client;
 mod desync;
 mod handshake;
 mod link;
+mod local;
 mod lockstep;
 mod path;
 pub(crate) mod regions;
@@ -133,6 +134,7 @@ mod states;
 use crate::codes;
 pub(crate) use client::Client;
 pub(crate) use handshake::Build;
+pub use local::LocalRelay;
 #[cfg(feature = "dev")]
 pub(crate) use lockstep::DueRestart;
 pub(crate) use lockstep::Lockstep;
@@ -648,6 +650,7 @@ pub(crate) enum Turn {
 #[derive(Clone)]
 pub struct SessionStatus {
     code: Arc<str>,
+    inviting: bool,
     player: u8,
     phase: SessionPhase,
 }
@@ -661,6 +664,13 @@ impl SessionStatus {
     /// The engine omits it from logs and this type's `Debug`.
     pub fn code(&self) -> &str {
         &self.code
+    }
+
+    /// The host's single-use invitation while registered and still accepting attempts.
+    ///
+    /// Use this to decide when to display or copy an invitation. Keep it private.
+    pub fn invitation(&self) -> Option<&str> {
+        self.inviting.then_some(&self.code)
     }
 
     /// The run's player: 0 for the host, 1 for the joiner.
@@ -984,6 +994,7 @@ impl Session {
         match self {
             Self::Peer(net) => Some(SessionStatus {
                 code: net.code.clone(),
+                inviting: net.inviting(),
                 player: net.player(),
                 phase: net.phase(),
             }),

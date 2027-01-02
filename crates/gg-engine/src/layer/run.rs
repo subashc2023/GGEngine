@@ -434,7 +434,7 @@ impl Context {
             Error::new(codes::NET_START, "can't make the session's key").with_source(error)
         })?;
         let net = Net::Host(Listen::through(relay));
-        self.start_session(&net, Given::Key(key))
+        self.start_session(&net, Given::Key(key), None)
     }
 
     /// Hosts a session with a single-use invitation through a TLS relay.
@@ -447,13 +447,16 @@ impl Context {
         if !crate::args::invitation_relay(&relay) {
             return Err(Error::new(codes::NET_START, "invitations need a TLS relay"));
         }
+        self.start_session(&Net::Host(Listen::through(relay)), Self::offer()?, None)
+    }
+
+    pub(crate) fn offer() -> Result<Given> {
         let failed =
             |error| Error::new(codes::NET_START, "can't make an invitation").with_source(error);
-        let given = Given::Offer(
+        Ok(Given::Offer(
             Key::make().map_err(failed)?,
             Invite::make().map_err(failed)?,
-        );
-        self.start_session(&Net::Host(Listen::through(relay)), given)
+        ))
     }
 
     /// Joins the lockstep session `code` names through the run's relay, as player 1, from the
@@ -479,11 +482,20 @@ impl Context {
         if matches!(code, JoinCode::Short(_)) && !crate::args::invitation_relay(&relay) {
             return Err(Error::new(codes::NET_START, "invitations need a TLS relay"));
         }
-        self.start_session(&Net::Join(Endpoint::Relay(relay)), code.into())
+        self.start_session(&Net::Join(Endpoint::Relay(relay.into())), code.into(), None)
     }
 
     /// The relay for [`host`](Self::host) and [`join`](Self::join), if the run can start a session.
     fn startable(&self) -> Result<String> {
+        self.check_session()?;
+        self.session.own.relay.clone().ok_or_else(|| {
+            let why = "the run names no relay, which `--relay` or its project's manifest gives, \
+                       for the sessions it starts";
+            Error::new(codes::NET_NO_RELAY, why)
+        })
+    }
+
+    pub(crate) fn check_session(&self) -> Result<()> {
         if self.session.networked || matches!(self.session.asked, Some(Asked::Start(_))) {
             let why = "the run takes part in a session already, which it leaves first";
             return Err(Error::new(codes::NET_BUSY, why));
@@ -498,19 +510,23 @@ impl Context {
                        other run would run it: start the game again to play together";
             return Err(Error::new(codes::NET_MOD_OFF, why));
         }
-        self.session.own.relay.clone().ok_or_else(|| {
-            let why = "the run names no relay, which `--relay` or its project's manifest gives, \
-                       for the sessions it starts";
-            Error::new(codes::NET_NO_RELAY, why)
-        })
+        Ok(())
     }
 
     /// Starts the session `net` says, as `given` names it, for the stack to take up next frame.
-    fn start_session(&mut self, net: &Net, given: Given) -> Result<()> {
+    pub(crate) fn start_session(
+        &mut self,
+        net: &Net,
+        given: Given,
+        region: Option<&str>,
+    ) -> Result<()> {
         let own = &self.session.own;
         let (rollback, link) = (own.rollback, own.link);
         let (app, build, layers) = (own.app, &own.build, &own.layers);
-        let session = Session::begin(net, given, app, build, layers, rollback, link)?;
+        let mut session = Session::begin(net, given, app, build, layers, rollback, link)?;
+        if let Some(tag) = region {
+            session.show_region(tag);
+        }
         self.session.asked = Some(Asked::Start(Box::new(session)));
         Ok(())
     }

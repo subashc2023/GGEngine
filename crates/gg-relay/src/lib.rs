@@ -397,7 +397,8 @@ fn read_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
 /// A configured relay, with its certificate identity for `tls://host:port`.
 ///
 /// Bare `host:port` uses the original plaintext registration protocol. A TLS endpoint never
-/// retries in plain text. It verifies the configured name or IP against the system's roots.
+/// retries in plain text. It verifies the configured name or IP against the system's roots
+/// or the one certificate given to [`Self::pinned`].
 pub struct Endpoint<'a> {
     address: &'a str,
     tls: Option<Client>,
@@ -408,6 +409,23 @@ impl<'a> Endpoint<'a> {
     pub fn new(address: &'a str) -> io::Result<Self> {
         let (address, tls) = Client::parse(address)?;
         Ok(Self { address, tls })
+    }
+
+    /// Trusts one temporary relay certificate on IPv4 loopback.
+    ///
+    /// Obtain the self-signed leaf from a trusted directory. Each connection, including
+    /// ticket pickup, checks TLS, the IP and the exact leaf. System trust stays separate.
+    ///
+    /// # Errors
+    ///
+    /// - `address` isn't `tls://` followed by a loopback IPv4 address and a nonzero port.
+    /// - `leaf_pem` isn't one PEM leaf certificate or TLS setup fails.
+    pub fn pinned(address: &'a str, leaf_pem: &[u8]) -> io::Result<Self> {
+        let (address, client) = Client::pinned(address, leaf_pem)?;
+        Ok(Self {
+            address,
+            tls: Some(client),
+        })
     }
 
     /// Times a TCP connection and the relay's authenticated TLS handshake.

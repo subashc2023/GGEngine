@@ -727,6 +727,12 @@ impl Lockstep {
         }
     }
 
+    pub(super) fn inviting(&self) -> bool {
+        matches!(&self.find, Find::Host(host)
+            if host.offer.as_ref().is_some_and(|offer| offer.available())
+                && matches!(host.heard.get(), Answer::Hosted))
+    }
+
     /// Where the session stands for this peer ([`SessionPhase`]).
     pub(super) fn phase(&self) -> SessionPhase {
         let heard = self.find.heard();

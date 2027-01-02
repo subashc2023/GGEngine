@@ -29,8 +29,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Phase 19, world streaming**: cells round streaming sources, f64 positions, a world to cross
   (2026-11-13)
 - **Phase 20, play across the internet**: codes, a relay, states by change, slow links (2026-11-13)
-- **Phase 21, a game shipped to players**: cross-platform sessions, menus, invitations, stream fallback,
-  relay checks, regional selection, local relays on demand, notices, symbols and optional macOS notarization (2027-01-02).
+- **Phase 21, shipping games**: cross-platform sessions, menus, invitations, stream fallback, regional
+  relays, local hosting from Shards, notices, symbols and optional macOS notarization (2027-01-02).
 - **Phase 22, games of their own, and a sweep**: the engine reads no game's folder, `gg new`
   outside the workspace, Foxball deleted, the docs checked against the code (2026-11-15)
 - **A polish sweep**: a README, leaner docs and comments, crates untangled, a prelude, faster

@@ -132,6 +132,12 @@ impl Offer {
         self.budget.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// A host can share its invitation only while another attempt can start.
+    pub(in crate::net) fn available(&self) -> bool {
+        let budget = self.budget();
+        !budget.claimed && budget.started < ATTEMPTS && Instant::now() < self.until
+    }
+
     /// A fifth attempt in flight can still succeed. Never retire a claimed room.
     pub(in crate::net) fn expired(&self) -> bool {
         let budget = self.budget();
@@ -279,7 +285,9 @@ mod tests {
         assert_eq!(pair(&offer, &wrong), [false; 2]);
         assert!(wrong.exhausted());
         let guest = Destination::from(JoinCode::Short(code));
+        assert!(offer.available());
         assert_eq!(pair(&offer, &guest), [true; 2]);
+        assert!(!offer.available());
         let duplicate = Destination::from(JoinCode::Short(code));
         assert_eq!(pair(&offer, &duplicate), [false; 2]);
         offer.until = Instant::now();
@@ -312,6 +320,7 @@ mod tests {
         let mut expired = Offer::new(code);
         expired.until = Instant::now();
         assert!(expired.expired());
+        assert!(!expired.available());
         assert_eq!(pair(&expired, &guest), [false; 2]);
         let offer = Offer::new(code);
         for _ in 0..ATTEMPTS {
@@ -320,6 +329,7 @@ mod tests {
             assert_eq!(pair(&offer, &wrong), [false; 2]);
         }
         assert!(offer.expired());
+        assert!(!offer.available());
         let fresh = Destination::from(JoinCode::Short(code));
         assert_eq!(pair(&offer, &fresh), [false; 2]);
     }

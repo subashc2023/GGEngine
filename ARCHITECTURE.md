@@ -1904,9 +1904,12 @@ A game can also host and join sessions from its own UI, so its players need no f
       Reconnects and registration retries stay in that region because only its relay holds the room.
     - This measures the host's path. The guest's path and permission to register are unknown
       until the runs connect.
-  - The [local launcher](apps/relay/demand/README.md) starts a temporary relay before the timed probes.
-    Only a host can request a launch. Guests look up an existing region without sending the invitation.
-    The game gets a temporary trust bundle. It needs no provisioning credentials.
+  - The [local launcher](apps/relay/demand/README.md) starts a temporary relay only for a host.
+    Guests look up an existing region without sending the invitation. The launcher keeps the host token.
+    - A command-line session gets a temporary trust bundle before the timed probes.
+    - A game's menu asks on a worker when the player chooses to host or join.
+      The session pins one loopback relay certificate through registration, ticket pickup and reconnects.
+      A later session asks again. The process's system trust stays unchanged.
   - A temporary relay can exit after an idle interval (`--idle-exit`, in seconds).
     The interval begins once rooms, reconnect leases, waiting tickets and pairs are gone.
     Probes never reset it. The relay closes registration under the room lock before stopping.

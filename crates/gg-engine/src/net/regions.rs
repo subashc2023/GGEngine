@@ -109,7 +109,7 @@ impl Routing {
                 let winner = fastest(regions, WITHIN, |address, until| {
                     gg_relay::Endpoint::new(address)?.probe(until)
                 })?;
-                at.relay = Some(winner.address.clone());
+                at.relay = Some(winner.address.clone().into());
                 Ok(&winner.tag)
             }
         }

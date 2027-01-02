@@ -481,7 +481,7 @@ pub use name::Name;
 pub use navigation::{
     NavAgent, NavMeshVolume, NavMeshVolume2D, Navigation, WorldNavigation, step_navigation,
 };
-pub use net::{SessionPhase, SessionStatus};
+pub use net::{LocalRelay, SessionPhase, SessionStatus};
 pub use networks::{Pipe, PipeNetwork, Power, PowerNetwork, step_networks};
 pub use owner::Owner;
 pub use parallax::Parallax;

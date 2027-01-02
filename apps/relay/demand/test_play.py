@@ -70,12 +70,16 @@ class Launcher(unittest.TestCase):
             self.assertFalse(self.bundle.exists())
         return command, env
 
-    def serve(self, listener):
+    def serve(self, listener, error=None):
         with listener.accept()[0] as conn:
             conn.settimeout(2)
             with conn.makefile("rb") as f:
                 data = json.loads(f.readline(1024))
-            reply = {"region": "OH", "address": ADDRESS, "cert": "leaf\n"}
+            reply = (
+                {"error": error}
+                if error
+                else {"region": "OH", "address": ADDRESS, "cert": "leaf\n"}
+            )
             conn.sendall(json.dumps(reply).encode() + b"\n")
             return data
 
@@ -89,7 +93,15 @@ class Launcher(unittest.TestCase):
             self.assertEqual(host.result(), {"op": "start", "region": "OH", "token": TOKEN})
             self.assertEqual(
                 args,
-                ["/game", "--host", "--invite", "--relays", "OH=" + ADDRESS, "--headless", "--no-menu"],
+                [
+                    "/game",
+                    "--host",
+                    "--invite",
+                    "--relays",
+                    "OH=" + ADDRESS,
+                    "--headless",
+                    "--no-menu",
+                ],
             )
             self.assertNotIn("GG_CODE", env)
             self.assertIn("SSL_CERT_FILE", env)
@@ -136,6 +148,100 @@ class Launcher(unittest.TestCase):
                 with self.assertRaises((Invalid, ValueError)):
                     verify(address, cert)
             dial.assert_not_called()
+
+    def menu(self, start, can_host):
+        def game(command, env, check):
+            self.assertEqual(command, self.command[1:])
+            self.assertEqual(env["GG_RELAY_REGION"], "OH")
+            self.assertEqual(env.get("GG_RELAY_HOST"), "1" if can_host else None)
+            for key in ("GG_CODE", "GG_HOST_TOKEN", "SSL_CERT_FILE", "SSL_CERT_DIR"):
+                self.assertNotIn(key, env)
+            self.assertNotIn(TOKEN, repr(env))
+            self.menu_path = Path(env["GG_RELAY_MENU"])
+            self.assertTrue(self.menu_path.is_absolute())
+            self.assertEqual(self.menu_path.parent.stat().st_mode & 0o777, 0o700)
+            start()
+            return MagicMock(returncode=4)
+
+        flags = ["menu", "--socket", str(self.path)]
+        if can_host:
+            flags += ["--token-file", str(self.token)]
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(
+                patch.dict(os.environ, GG_CODE=CODE, GG_HOST_TOKEN=TOKEN, GG_RELAY_HOST="1")
+            )
+            stack.enter_context(patch.object(ssl, "HAS_TLSv1_3", True))
+            stack.enter_context(patch.object(ssl, "HAS_ALPN", True))
+            stack.enter_context(patch("subprocess.run", game))
+            self.assertEqual(main(flags + self.command), 4)
+        self.assertFalse(self.menu_path.parent.exists())
+
+    def ask_menu(self, line):
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(2)
+            client.connect(str(self.menu_path))
+            client.sendall(line)
+            with client.makefile("rb") as reader:
+                reply = reader.readline(8193)
+                self.assertLessEqual(len(reply), 8192)
+                self.assertTrue(reply.endswith(b"\n"))
+                self.assertEqual(reader.read(1), b"")
+                return json.loads(reply.decode("ascii"))
+
+    def test_menu_only_contacts_broker_on_demand_and_verifies_each_reply(self):
+        probe = MagicMock(return_value="checked")
+        with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor(1) as pool:
+            listener.bind(str(self.path))
+            listener.listen()
+            listener.settimeout(2)
+
+            def start():
+                self.assertEqual(self.ask_menu(b"host EU\n"), {"error": "denied"})
+                self.assertEqual(self.ask_menu(b"join OH extra\n"), {"error": "denied"})
+                for name in ("join", "host", "host"):
+                    broker = pool.submit(self.serve, listener)
+                    answer = self.ask_menu(f"{name} OH\n".encode())
+                    self.assertEqual(
+                        answer, {"region": "OH", "address": ADDRESS, "cert": "checked"}
+                    )
+                    query = {"region": "OH", "op": "lookup"}
+                    if name == "host":
+                        query.update(op="start", token=TOKEN)
+                    self.assertEqual(broker.result(), query)
+                    probe.assert_called_with(ADDRESS, "leaf\n", name == "host")
+
+            with patch.dict(main.__globals__, verify=probe):
+                self.menu(start, can_host=True)
+            self.assertEqual(probe.call_count, 3)
+
+    def test_menu_guests_only_look_up_and_errors_do_not_leak(self):
+        with socket.socket(socket.AF_UNIX) as listener, ThreadPoolExecutor(1) as pool:
+            listener.bind(str(self.path))
+            listener.listen()
+            listener.settimeout(2)
+
+            def start():
+                self.assertEqual(self.ask_menu(b"host OH\n"), {"error": "denied"})
+                for why, code in [
+                    ("offline", "offline"),
+                    ("launch limit", "limit"),
+                    (TOKEN, "unavailable"),
+                ]:
+                    broker = pool.submit(self.serve, listener, why)
+                    self.assertEqual(self.ask_menu(b"join OH\n"), {"error": code})
+                    self.assertEqual(broker.result(), {"op": "lookup", "region": "OH"})
+
+            self.menu(start, can_host=False)
+
+    def test_menu_refuses_fallback_and_session_options(self):
+        for options in [
+            ["--fallback", FALLBACK, "--", "/game"],
+            ["--", "/game", "--rollback"],
+            ["--", "/game", "--relay=localhost:1"],
+        ]:
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                main(["menu", "--socket", str(self.path)] + options)
+            self.assertEqual(error.exception.code, 2)
 
 
 if __name__ == "__main__":

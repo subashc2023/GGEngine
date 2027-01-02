@@ -36,6 +36,7 @@
 )]
 
 mod components;
+mod multiplayer;
 mod systems;
 mod ui;
 
@@ -46,9 +47,10 @@ use std::time::Duration;
 #[cfg(doc)]
 use gg_engine::Owner;
 use gg_engine::prelude::*;
-use gg_engine::{Grant, Mods, SoundOptions};
+use gg_engine::{Grant, LocalRelay, Mods, SoundOptions};
 
 use components::{Match, Player, register};
+use multiplayer::Multiplayer;
 use systems::{build, collect, steer, to_starts};
 use ui::{draw_hint, draw_menu, draw_scores, item_at};
 
@@ -147,6 +149,13 @@ enum Item {
     NewMatch,
     /// Ends the run.
     Quit,
+    Multiplayer,
+    Host,
+    Enter,
+    Join,
+    Copy,
+    Leave,
+    Back,
 }
 
 /// A corner of the floor's square, laid out as `shaders/floor.slang` reads it.
@@ -192,6 +201,7 @@ struct Shards {
     /// The menu's focused item, while the menu is open. It's this run's own, like each lockstep
     /// peer's.
     menu: Option<usize>,
+    multiplayer: Multiplayer,
     /// Once loaded.
     floor: Option<(Mesh<Corner>, Shader<Corner, Floor>)>,
     /// The scores' font, once loaded.
@@ -238,6 +248,7 @@ impl Shards {
             actions,
             commands: Queue::new(),
             menu: None,
+            multiplayer: Multiplayer::default(),
             floor: None,
             font: None,
             sounds: None,
@@ -342,6 +353,7 @@ impl Layer for Shards {
 
     fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
         self.player = cx.player().unwrap_or(0);
+        self.multiplayer.relay = LocalRelay::from_launcher();
         // Development builds watch the arena and apply its saves.
         cx.load_start_scene()?;
         build(cx.world_mut());
@@ -354,7 +366,10 @@ impl Layer for Shards {
     /// It also lets go of what was held when the world was taken, and closes the menu, such as
     /// after the menu's Quit stops the editor's Play.
     fn restored(&mut self, cx: &mut Context) {
-        self.menu = None;
+        if self.menu.take().is_some() {
+            cx.set_volume(Bus::Music, 1.0, MUSIC_DUCK);
+        }
+        self.multiplayer.reset();
         self.player = cx.player().unwrap_or(0);
         let player = self.player;
         self.commands.push(Command::Steer {
@@ -411,6 +426,14 @@ impl Layer for Shards {
     }
 
     fn update(&mut self, cx: &mut Context, _: Duration) {
+        if self.multiplayer.relay.is_some() {
+            self.player = cx.player().unwrap_or(0);
+            if self.multiplayer.update(cx) {
+                self.menu = None;
+                self.multiplayer.reset();
+                cx.set_volume(Bus::Music, 1.0, MUSIC_DUCK);
+            }
+        }
         if let Some((square, shader)) = self.floor {
             let floor = Floor {
                 color: [0.03, 0.035, 0.05, 1.0],
@@ -435,9 +458,9 @@ impl Layer for Shards {
                 Some(focus) => {
                     // A server's client past the two players has no disc and no color of its own.
                     let lit = COLORS.get(usize::from(self.player)).copied();
-                    draw_menu(cx, font, focus, lit.unwrap_or([1.0; 3]));
+                    draw_menu(cx, font, focus, lit.unwrap_or([1.0; 3]), &self.multiplayer);
                 }
-                None => draw_hint(cx, font),
+                None => draw_hint(cx, font, self.multiplayer.relay.as_ref()),
             }
         }
     }
@@ -449,28 +472,38 @@ impl Layer for Shards {
             actions,
             commands,
             menu,
+            multiplayer,
             sounds,
             ..
         } = self;
         let (player, sounds, was) = (*player, *sounds, *menu);
         // Whether the menu opens or closes, and what's chosen in it.
         let (mut toggled, mut chosen) = (false, None);
+        let typing = menu.is_some() && multiplayer.typing(event);
+        let items = multiplayer.panel(cx.session()).items;
+        if let Some(focus) = menu {
+            *focus = (*focus).min(items.len() - 1);
+        }
         actions.event_shared(cx, event, |change| match (*menu, change) {
+            _ if typing => {}
             (_, Change::Pressed(Act::Menu)) => toggled = true,
             (None, Change::Axis2(Act::Steer, heading)) => {
                 commands.push(Command::Steer { player, heading });
             }
             (None, Change::Pressed(Act::Dash)) => commands.push(Command::Dash { player }),
             (Some(focus), Change::Pressed(Act::Up)) => {
-                *menu = Some((focus + ITEMS.len() - 1) % ITEMS.len());
+                *menu = Some((focus + items.len() - 1) % items.len());
             }
-            (Some(focus), Change::Pressed(Act::Down)) => *menu = Some((focus + 1) % ITEMS.len()),
-            (Some(focus), Change::Pressed(Act::Choose)) => chosen = Some(ITEMS[focus].0),
+            (Some(focus), Change::Pressed(Act::Down)) => *menu = Some((focus + 1) % items.len()),
+            (Some(focus), Change::Pressed(Act::Choose)) => chosen = Some(items[focus].0),
             _ => {}
         });
         // The mouse over an item focuses it, and a click chooses it.
         if let Some(focus) = menu {
-            let over = cx.canvas([Align::Center; 2]).cursor().and_then(item_at);
+            let over = cx
+                .canvas([Align::Center; 2])
+                .cursor()
+                .and_then(|at| item_at(at, items.len()));
             match (event, over) {
                 (Event::CursorMoved { .. }, Some(over)) => *focus = over,
                 (
@@ -479,18 +512,24 @@ impl Layer for Shards {
                         pressed: true,
                     },
                     Some(over),
-                ) => chosen = Some(ITEMS[over].0),
+                ) => chosen = Some(items[over].0),
                 _ => {}
             }
+        }
+        if toggled && let Some(back) = multiplayer.back() {
+            chosen = Some(back);
+            toggled = false;
         }
         match chosen {
             Some(Item::NewMatch) => commands.push(Command::NewMatch),
             Some(Item::Quit) => cx.exit(),
-            _ => {}
+            Some(Item::Resume) | None => {}
+            Some(item) => *menu = Some(multiplayer.choose(cx, item)),
         }
         let resumed = matches!(chosen, Some(Item::Resume | Item::NewMatch));
         if resumed || toggled && menu.is_some() {
             *menu = None;
+            multiplayer.reset();
             // Steers as the keys and sticks are held now, because the disc let go as the menu
             // opened.
             let heading = actions.axis2(Act::Steer);

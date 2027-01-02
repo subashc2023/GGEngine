@@ -413,16 +413,21 @@ fn a_new_match_starts_afresh() {
 /// the buttons.
 #[test]
 fn the_menu_finds_the_item_under_the_cursor() {
-    for index in 0..ITEMS.len() {
-        let middle = item_middle(index);
-        let inside = BUTTON / 2.0 - 1.0;
-        for at in [middle, middle - inside, middle + inside] {
-            assert_eq!(item_at(at), Some(index), "{at}");
+    for count in 1..=4 {
+        for index in 0..count {
+            let middle = item_middle(index, count);
+            let inside = BUTTON / 2.0 - 1.0;
+            for at in [middle, middle - inside, middle + inside] {
+                assert_eq!(item_at(at, count), Some(index), "{at}");
+            }
+            let beside = middle + Vec2::new(BUTTON.x / 2.0 + 1.0, 0.0);
+            assert_eq!(item_at(beside, count), None);
         }
-        let beside = middle + Vec2::new(BUTTON.x / 2.0 + 1.0, 0.0);
-        assert_eq!(item_at(beside), None);
+        assert_eq!(
+            item_at((item_middle(0, count) + item_middle(1, count)) / 2.0, count),
+            None
+        );
     }
-    assert_eq!(item_at((item_middle(0) + item_middle(1)) / 2.0), None);
 }
 
 /// A world restored from a snapshot simulates as before, through steers, dashes, bumps and

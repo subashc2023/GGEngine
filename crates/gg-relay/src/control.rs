@@ -4,7 +4,7 @@
 //! once both ends of each TLS connection have sent and received close_notify (RFC 8446 §6.1).
 
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{IpAddr, TcpStream};
+use std::net::{IpAddr, SocketAddrV4, TcpStream};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,8 @@ fn certified(
 pub(crate) struct Client {
     name: ServerName<'static>,
     config: Arc<ClientConfig>,
+    /// A trust anchor alone would accept a replacement signed with the same key.
+    pin: Option<Arc<CertificateDer<'static>>>,
 }
 
 fn client_config(roots: RootCertStore) -> io::Result<Arc<ClientConfig>> {
@@ -106,7 +108,33 @@ impl Client {
         Self {
             name: self.name.clone(),
             config: Arc::new(config),
+            pin: self.pin.clone(),
         }
+    }
+
+    pub(super) fn pinned<'a>(address: &'a str, leaf_pem: &[u8]) -> io::Result<(&'a str, Self)> {
+        let bad = || invalid("expected tls://IPv4:port on loopback");
+        let address = address.strip_prefix("tls://").ok_or_else(bad)?;
+        let at = address.parse::<SocketAddrV4>().map_err(|_| bad())?;
+        if !at.ip().is_loopback() || at.port() == 0 {
+            return Err(bad());
+        }
+        let leaf = pem::leaf(leaf_pem)?;
+        let mut roots = RootCertStore::empty();
+        roots
+            .add(CertificateDer::from(leaf.as_ref()))
+            .map_err(invalid)?;
+        let mut config = client_config(roots)?;
+        // Require a fresh leaf at every connection, even after a successful probe.
+        Arc::make_mut(&mut config).resumption = rustls::client::Resumption::disabled();
+        Ok((
+            address,
+            Self {
+                name: ServerName::from(IpAddr::V4(*at.ip())),
+                config,
+                pin: Some(Arc::new(leaf)),
+            },
+        ))
     }
 
     pub(crate) fn parse(address: &str) -> io::Result<(&str, Option<Self>)> {
@@ -121,6 +149,7 @@ impl Client {
             Some(Self {
                 name: name(address)?,
                 config: native()?,
+                pin: None,
             }),
         ))
     }
@@ -200,7 +229,7 @@ impl Control {
             })
             .transpose()
             .map_err(invalid)?;
-        Self::start(socket, tls, deadline)
+        Self::start(socket, tls, deadline, client.and_then(|c| c.pin.as_deref()))
     }
 
     pub(crate) fn accept(
@@ -212,13 +241,14 @@ impl Control {
             .map(|server| ServerConnection::new(server).map(Connection::from))
             .transpose()
             .map_err(invalid)?;
-        Self::start(socket, tls, deadline)
+        Self::start(socket, tls, deadline, None)
     }
 
     fn start(
         socket: TcpStream,
         mut tls: Option<Connection>,
         deadline: Instant,
+        pin: Option<&CertificateDer<'_>>,
     ) -> io::Result<Self> {
         if let Some(conn) = &mut tls {
             conn.complete_io(&mut Timed {
@@ -227,6 +257,11 @@ impl Control {
             })?;
             if conn.is_handshaking() || !matches!(conn.alpn_protocol(), Some(ALPN | HOST_ALPN)) {
                 return Err(invalid("the relay protocol was not negotiated"));
+            }
+            if pin.is_some() && conn.peer_certificates().and_then(|chain| chain.first()) != pin {
+                return Err(invalid(
+                    "the relay certificate differs from the pinned leaf",
+                ));
             }
         }
         Ok(Self {
@@ -389,6 +424,7 @@ mod tests {
         let client = Client {
             name: name("relay.test:7800").unwrap(),
             config: client_config(roots).unwrap(),
+            pin: None,
         };
         let identity = Arc::new(trust::Identity::new(certified(vec![cert], key).unwrap()));
         (Server::new(identity, host_ca, Vec::new()).unwrap(), client)
@@ -403,6 +439,71 @@ mod tests {
             Some(server),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_pin_requires_one_leaf_and_a_literal_tls_loopback_address() {
+        let tls = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+        let pem = tls.cert.pem();
+        let local = "tls://127.0.0.1:7801";
+        assert!(Endpoint::pinned(local, pem.as_bytes()).is_ok());
+        for address in [
+            "127.0.0.1:7801",
+            "tls://[::1]:7801",
+            "tls://localhost:7801",
+            "tls://192.0.2.1:7801",
+            "tls://127.0.0.1:0",
+            "tls://127.0.0.1:65536",
+        ] {
+            assert!(
+                Endpoint::pinned(address, pem.as_bytes()).is_err(),
+                "{address}"
+            );
+        }
+        for bad in [
+            String::new(),
+            ca().pem(),
+            format!("{pem}{pem}"),
+            format!("{pem}{}", tls.signing_key.serialize_pem()),
+            format!("unexpected\n{pem}"),
+        ] {
+            assert!(Endpoint::pinned(local, bad.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn a_pin_checks_the_ip_and_exact_leaf_on_probes_registrations_and_tickets() {
+        let key = KeyPair::generate().unwrap();
+        let issue = |name: &str, serial: u64| {
+            let mut params = CertificateParams::new(vec![name.to_owned()]).unwrap();
+            params.serial_number = Some(serial.into());
+            params.self_signed(&key).unwrap()
+        };
+        let serve = |leaf: &rcgen::Certificate| {
+            let key = PrivateKeyDer::Pkcs8(key.serialize_der().into());
+            let key = certified(vec![leaf.der().clone()], key).unwrap();
+            start(Server::new(Arc::new(trust::Identity::new(key)), None, Vec::new()).unwrap())
+        };
+        let leaf = issue("127.0.0.1", 1);
+        let relay = serve(&leaf);
+        let at = format!("tls://{}", relay.address());
+        let other = issue("127.0.0.1", 2);
+        let stale = Endpoint::pinned(&at, other.pem().as_bytes()).unwrap();
+        let rejected = stale.probe(Instant::now() + ANSWER).unwrap_err();
+        assert!(rejected.to_string().contains("pinned leaf"), "{rejected}");
+        assert!(stale.host(ROOM, None).is_err());
+        assert_eq!(relay.holds()[2], 0);
+        let endpoint = Endpoint::pinned(&at, leaf.pem().as_bytes()).unwrap();
+        endpoint.probe(Instant::now() + ANSWER).unwrap();
+        pair(&endpoint, endpoint.host(ROOM, None).unwrap());
+        relay.stop();
+
+        let wrong = issue("relay.test", 3);
+        let relay = serve(&wrong);
+        let at = format!("tls://{}", relay.address());
+        let endpoint = Endpoint::pinned(&at, wrong.pem().as_bytes()).unwrap();
+        assert!(endpoint.probe(Instant::now() + ANSWER).is_err());
+        relay.stop();
     }
 
     type Ca = CertifiedIssuer<'static, KeyPair>;

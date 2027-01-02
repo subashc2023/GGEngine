@@ -110,6 +110,7 @@ fn trusting(certs: &[&rcgen::Certificate]) -> Client {
     Client {
         name: name("relay.test:7800").unwrap(),
         config: client_config(roots).unwrap(),
+        pin: None,
     }
 }
 

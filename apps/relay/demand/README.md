@@ -20,6 +20,32 @@ python3 -I apps/relay/demand/broker.py init "$HOME/.gg-demand"
 python3 -I apps/relay/demand/broker.py serve "$HOME/.gg-demand" --relay target/debug/gg-relay
 ```
 
+### From the game's menu
+
+Start each player in a separate terminal. Only the first launcher can start a relay.
+
+```sh
+python3 -I apps/relay/demand/play.py menu --socket "$HOME/.gg-demand/control.sock" \
+    --token-file "$HOME/.gg-demand/host.token" -- target/debug/gg-shards
+```
+
+```sh
+python3 -I apps/relay/demand/play.py menu --socket "$HOME/.gg-demand/control.sock" \
+    -- target/debug/gg-shards
+```
+
+1. In the first window, press Escape or Start and choose **Multiplayer → Host game**.
+   Hosting starts the relay. Choose **Copy code** once the invitation appears.
+2. In the second window, choose **Multiplayer**. Paste the invitation and choose **Join game**.
+   You can also type just the 12 symbols. An explicit region must match.
+3. Both menus close on connection. Click a window to steer its player.
+   Choose **Multiplayer → Leave game** on both sides before hosting again.
+
+This mode uses only loopback. The launcher rejects fallback and command-line session options.
+Cancelling discards the pending session. A relay already starting still counts toward the daily limit.
+
+### From the command line
+
 In a second terminal, host a game. The launcher waits for verified TLS before starting Shards.
 
 ```sh
@@ -45,9 +71,10 @@ A fallback can send real traffic. Omit it for a local test.
 - The directory accepts one request at a time on a private Unix socket. A host presents a random token.
   A guest looks up only the invitation's region. The directory sees no game code.
 - A supervisor creates a fresh one-day TLS leaf per launch. It holds the private files until the process ends.
-  A short expiry warning is expected. Only the game process receives the temporary trust bundle.
+  A short expiry warning is expected. A menu session pins that exact certificate for its lifetime.
+  Command-line sessions get a temporary trust bundle for the game process.
 - Hosts share the running relay. A host claims a separate random room for its 30-second reconnect lease during startup.
-  The game [chooses a responsive region](../../../ARCHITECTURE.md#trust-and-transport) before printing the code.
+  A command-line host [chooses a responsive region](../../../ARCHITECTURE.md#trust-and-transport) before printing the code.
   If startup fails, a configured fallback remains eligible. A guest never changes regions.
 - The relay exits after five idle minutes by default. A host, reconnect lease, waiting ticket or connected pair keeps it busy.
   Use `--idle SECONDS` on the directory to shorten the test.

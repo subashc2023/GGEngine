@@ -1364,13 +1364,20 @@ impl Handler<'_> {
     }
 }
 
-fn dispatch(stack: &mut Stack, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-    // Cursor and mouse moves aren't traced, because they would drown the rest. Pastes aren't
-    // either, because a paste may be a session's code.
-    if !matches!(
+/// Moves drown the rest. Key names alone can reveal a session code, even without the text.
+fn traceable(event: &Event<'_>) -> bool {
+    !matches!(
         event,
-        Event::CursorMoved { .. } | Event::MouseMotion { .. } | Event::Paste(_)
-    ) {
+        Event::CursorMoved { .. }
+            | Event::MouseMotion { .. }
+            | Event::Paste(_)
+            | Event::Text(_)
+            | Event::Key { .. }
+    )
+}
+
+fn dispatch(stack: &mut Stack, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+    if traceable(event) {
         trace!(?event, "Event");
     }
     stack.event(cx, event)
@@ -1583,9 +1590,12 @@ impl ApplicationHandler for Handler<'_> {
                 self.request_frame(event_loop);
             }
             WindowEvent::Moved(_) => self.follow_monitor(),
-            // Untraced, like the cursor moves `dispatch` leaves out.
+            // These events stay private even before conversion to the engine's events.
             #[cfg(feature = "dev")]
-            WindowEvent::CursorMoved { .. } if kept => {}
+            WindowEvent::CursorMoved { .. }
+            | WindowEvent::KeyboardInput { .. }
+            | WindowEvent::Ime(_)
+                if kept => {}
             #[cfg(feature = "dev")]
             _ if kept => trace!(?event, "Event kept by the UI"),
             WindowEvent::CloseRequested => self.close(event_loop),
@@ -1603,7 +1613,7 @@ impl ApplicationHandler for Handler<'_> {
                 #[cfg(feature = "dev")]
                 match self.view_reach(&event, consumed) {
                     Reach::Nothing => {
-                        if !matches!(event, Event::CursorMoved { .. }) {
+                        if traceable(&event) {
                             trace!(?event, "Event kept from the layers");
                         }
                         return;
@@ -1913,6 +1923,20 @@ fn window_icon(png: &[u8]) -> Result<Icon> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn event_traces_omit_typed_and_pasted_codes() {
+        for pressed in [true, false] {
+            assert!(!traceable(&Event::Key {
+                key: crate::Key::KeyW,
+                pressed,
+                repeat: false,
+            }));
+        }
+        assert!(!traceable(&Event::Text("w")));
+        assert!(!traceable(&Event::Paste("1234-5678-9ABC")));
+        assert!(traceable(&Event::Focused(true)));
+    }
 
     /// A PNG of RGBA, `width` by `height` pixels.
     fn png(width: u32, height: u32) -> Vec<u8> {

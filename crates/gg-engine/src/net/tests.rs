@@ -2935,10 +2935,10 @@ fn below_dynamic(ip: &str) -> gg_relay::Relay {
 }
 
 fn relayed(at: &str, game: impl Fn() -> Game) -> (Peer, Peer) {
-    let listen = Listen::through(at.to_owned());
+    let listen = Listen::through(at);
     let mut host = Peer::new(&Net::Host(listen), Context::seeded(1), game());
     assert_eq!(host.net().listening, None);
-    let endpoint = Endpoint::Relay(at.to_owned());
+    let endpoint = Endpoint::Relay(at.into());
     let joiner = Peer::new(&Net::Join(endpoint), Context::seeded(2), game());
     (host, joiner)
 }
@@ -3513,7 +3513,7 @@ fn a_run_with_the_code_but_not_the_key_can_t_pose_as_the_host() {
         }
         nevers
     });
-    let endpoint = Endpoint::Relay(at.clone());
+    let endpoint = Endpoint::Relay(at.clone().into());
     let mut joiner = Peer::new(
         &Net::Join(endpoint.clone()),
         Context::seeded(2),
@@ -3582,7 +3582,7 @@ fn a_server_restarted_with_its_key_s_file_keeps_its_code_and_its_room() {
     let code = key.code();
     let reach = || {
         let looking = Looking::default();
-        let endpoint = Endpoint::Relay(at.clone());
+        let endpoint = Endpoint::Relay(at.clone().into());
         let client = connect(endpoint, "the server", Duration::ZERO, code, &looking);
         client.recv_timeout(PATIENCE).expect("an end").map(drop)
     };
@@ -3738,7 +3738,7 @@ fn a_thread_that_connects_ends_with_its_session() {
     let looking = Looking::default();
     let host = "the lockstep host";
     let connecting = connect(
-        Endpoint::Relay(at),
+        Endpoint::Relay(at.into()),
         host,
         Duration::ZERO,
         TESTED.code(),
@@ -3805,7 +3805,7 @@ fn peers_of_both_families_play_through_a_relay_at_both() {
     let port = relay.address().port();
     let listen = Listen::through(format!("127.0.0.1:{port}"));
     let mut host = Peer::new(&Net::Host(listen), Context::seeded(1), Game::default());
-    let endpoint = Endpoint::Relay(format!("[::1]:{port}"));
+    let endpoint = Endpoint::Relay(format!("[::1]:{port}").into());
     let mut joiner = Peer::new(&Net::Join(endpoint), Context::seeded(2), Game::default());
     join(&mut host, &mut joiner);
     until_streaming(&mut host, &mut joiner, false);

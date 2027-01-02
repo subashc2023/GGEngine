@@ -21,7 +21,7 @@ use super::HELLO;
 use super::SessionPhase;
 use super::secure::invite::{Destination, Invite, Offer};
 use super::secure::{self, End, Key, Keys};
-use crate::args::{Endpoint, Listen};
+use crate::args::{Endpoint, Listen, RelayAddress};
 use crate::codes;
 use crate::package::Files;
 
@@ -284,6 +284,7 @@ pub(super) fn listen_with_invite(
             .spawn(move || accept(&listener, &taker, &kept))
             .map_err(started)?;
     }
+    let offer = taker.offer.clone();
     if let Some(relay) = &at.relay {
         let (relay, kept, heard) = (relay.clone(), Arc::downgrade(&session), heard.clone());
         thread::Builder::new()
@@ -292,6 +293,7 @@ pub(super) fn listen_with_invite(
             .map_err(started)?;
     }
     let accepted = Accepted {
+        offer,
         handshaken,
         heard,
         shakes,
@@ -422,7 +424,7 @@ fn waits_after(error: &io::Error) -> bool {
 /// ([`gg_relay::Endpoint::host`]). A relay refuses the room while the host it lost still holds it.
 /// Logs `net.relay` once each time. Notes in `heard` whether the room is registered, or why not.
 fn register(
-    relay: &str,
+    relay: &RelayAddress,
     identity: Option<&HostIdentity>,
     taker: &Taker,
     kept: &Weak<()>,
@@ -445,13 +447,13 @@ fn register(
         kept.strong_count() == 0
     };
     while !finished() {
-        let lost = match gg_relay::Endpoint::new(relay).and_then(|endpoint| match identity {
+        let lost = match relay.endpoint().and_then(|endpoint| match identity {
             Some(identity) => endpoint.host_with_identity(room, lease.as_ref(), identity),
             None => endpoint.host(room, lease.as_ref()),
         }) {
             Ok(mut hosting) => {
                 lease = Some(hosting.lease());
-                info!(relay, "Registered the session at its relay, for {what}");
+                info!(relay = %relay, "Registered the session at its relay, for {what}");
                 heard.set(Answer::Hosted);
                 warned = false;
                 loop {
@@ -500,7 +502,7 @@ fn register(
             let again = REGISTER.as_secs();
             warn!(
                 code = codes::NET_RELAY.as_str(),
-                relay, "The session's relay {relay}: {lost}; registering again every {again} s"
+                relay = %relay, "The session's relay {relay}: {lost}; registering again every {again} s"
             );
         }
         sleep_while_kept(REGISTER, kept);
@@ -752,6 +754,7 @@ pub(super) struct Relayed {
 /// from one address hold up a ninth from it until their deadline. Dropping this tells the
 /// accepting thread the session is gone. That thread ends as the next connection comes.
 pub(super) struct Accepted {
+    pub(super) offer: Option<Arc<Offer>>,
     handshaken: Receiver<Ended>,
     /// What the relay last answered the thread that registers the session's room, if any.
     pub(super) heard: Heard,
@@ -988,7 +991,8 @@ pub(super) fn connect(
                         (shaken, RETRY)
                     }
                     Endpoint::Relay(relay) => {
-                        let shaken = match gg_relay::Endpoint::new(relay)
+                        let shaken = match relay
+                            .endpoint()
                             .and_then(|endpoint| endpoint.join(code.room()))
                         {
                             Ok(Joined::Paired(paired)) => {
@@ -1055,7 +1059,7 @@ mod tests {
     #[test]
     fn unreadable_host_credentials_stop_the_session_before_it_listens() {
         let scratch = crate::dirs::tests::Scratch::new("relay-identity");
-        let mut at = Listen::through("tls://relay.example.com:7800".to_owned());
+        let mut at = Listen::through("tls://relay.example.com:7800");
         at.address = Some("127.0.0.1:0".to_owned());
         at.identity = Some(crate::args::RelayIdentity {
             cert: scratch.0.join("missing.pem"),

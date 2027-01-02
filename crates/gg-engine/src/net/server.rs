@@ -2424,7 +2424,7 @@ mod tests {
         };
         let mut server = node(Net::Serve(listen), 1);
         let mut clients = [2, 3].map(|seed| {
-            let endpoint = crate::args::Endpoint::Relay(at.clone());
+            let endpoint = crate::args::Endpoint::Relay(at.clone().into());
             node(Net::Connect(endpoint), seed)
         });
         until(&mut server, &mut clients, |_, clients| {
@@ -2480,7 +2480,10 @@ mod tests {
             )
         };
         let mut server = node(Net::Serve(Listen::through(at.clone())), 1);
-        let mut clients = [node(Net::Connect(crate::args::Endpoint::Relay(at)), 2)];
+        let mut clients = [node(
+            Net::Connect(crate::args::Endpoint::Relay(at.into())),
+            2,
+        )];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
         clients[0].queue(Command::Add {
             player: 0,
@@ -2513,7 +2516,7 @@ mod tests {
             Node::of(&net, cx, Game::default(), Clock::default())
         };
         let mut server = node(Net::Serve(listen), 1);
-        let endpoint = crate::args::Endpoint::Relay(at);
+        let endpoint = crate::args::Endpoint::Relay(at.into());
         let mut clients = [node(Net::Connect(endpoint), 2)];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
         let (bystander, aimed) = bystander();
