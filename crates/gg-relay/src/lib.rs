@@ -410,6 +410,36 @@ impl<'a> Endpoint<'a> {
         Ok(Self { address, tls })
     }
 
+    /// Times a TCP connection and the relay's authenticated TLS handshake.
+    ///
+    /// The probe presents no host identity and closes without sending a control line. It says
+    /// nothing about permission to host. It counts only the successful address, excluding name
+    /// resolution and shutdown.
+    ///
+    /// All addresses and TLS operations share `until`. The OS resolver can block past it, so run
+    /// probes on workers and stop waiting for their results at the deadline.
+    ///
+    /// # Errors
+    ///
+    /// - The address is plaintext, the deadline passes or connecting or closing fails.
+    pub fn probe(&self, until: Instant) -> io::Result<Duration> {
+        let client = self
+            .tls
+            .as_ref()
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "a relay probe requires TLS"))?;
+        if Instant::now() >= until {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        let (socket, _, start) = open_until(self.address, Some(until))?;
+        let stream = Control::connect_until(socket, Some(client), until)?;
+        let elapsed = start.elapsed();
+        stream.close_until(until)?;
+        if Instant::now() >= until {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        Ok(elapsed)
+    }
+
     /// Like [`Hosting::start`], using this endpoint's transport for registration and tickets.
     pub fn host(&self, room: Room, lease: Option<&Lease>) -> io::Result<Hosting> {
         Hosting::register(self.address, self.tls.as_ref(), None, room, lease)
@@ -681,14 +711,27 @@ pub fn bound(datagram: &[u8]) -> Option<SocketAddr> {
 ///
 /// Fails if `relay` names no address, or with each address's error if none takes it.
 fn open(relay: impl ToSocketAddrs) -> io::Result<(TcpStream, SocketAddr)> {
+    open_until(relay, None).map(|(stream, at, _)| (stream, at))
+}
+
+/// Like [`open`], also returning when the successful connection started.
+fn open_until(
+    relay: impl ToSocketAddrs,
+    until: Option<Instant>,
+) -> io::Result<(TcpStream, SocketAddr, Instant)> {
     let addresses = preferred(relay.to_socket_addrs()?.collect());
     let mut failed: Option<(ErrorKind, String)> = None;
     for at in addresses {
-        match TcpStream::connect_timeout(&at, ANSWER) {
+        let start = Instant::now();
+        let left = until.map_or(ANSWER, |end| end.saturating_duration_since(start));
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        match TcpStream::connect_timeout(&at, left.min(ANSWER)) {
             Ok(stream) => {
                 stream.set_nodelay(true)?;
                 stream.set_write_timeout(Some(ANSWER))?;
-                return Ok((stream, at));
+                return Ok((stream, at, start));
             }
             Err(error) => {
                 let why = format!("{at}: {error}");

@@ -434,7 +434,7 @@ gg_diag::codes! {
     NET_RECORDED = "net.recorded";
     /// A handshake was refused.
     NET_REFUSED = "net.refused";
-    /// The session's relay is lost, or refuses its registration.
+    /// No relay answered in time, or the session's relay is lost or refuses registration.
     NET_RELAY = "net.relay";
     /// A link goes through the relay.
     NET_RELAYED = "net.relayed";

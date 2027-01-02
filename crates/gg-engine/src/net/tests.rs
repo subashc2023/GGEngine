@@ -3574,7 +3574,7 @@ fn a_server_restarted_with_its_key_s_file_keeps_its_code_and_its_room() {
     let listen = Listen::through(at.clone());
     let scratch = crate::dirs::tests::Scratch::new("restarted-server");
     let path = scratch.0.join("server.key");
-    let kept_key = || match given(&Net::Serve(listen.clone()), None, Some(&path), false) {
+    let kept_key = || match given(&Net::Serve(listen.clone()), None, Some(&path), false, None) {
         Ok(Given::Key(key)) => key,
         _ => panic!("a server's key"),
     };

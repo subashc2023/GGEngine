@@ -83,6 +83,13 @@ fn native() -> io::Result<Arc<ClientConfig>> {
     if let Some(config) = NATIVE.get() {
         return Ok(Arc::clone(config));
     }
+    // Regional probes can start together. Load the roots once even on a cold start,
+    // and let a later connection retry a failed load.
+    static LOADING: Mutex<()> = Mutex::new(());
+    let _loading = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(config) = NATIVE.get() {
+        return Ok(Arc::clone(config));
+    }
     let mut roots = RootCertStore::empty();
     roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
     let config = client_config(roots)?;
@@ -178,6 +185,14 @@ pub(crate) struct Control {
 
 impl Control {
     pub(crate) fn connect(socket: TcpStream, client: Option<&Client>) -> io::Result<Self> {
+        Self::connect_until(socket, client, Instant::now() + ANSWER)
+    }
+
+    pub(crate) fn connect_until(
+        socket: TcpStream,
+        client: Option<&Client>,
+        deadline: Instant,
+    ) -> io::Result<Self> {
         let tls = client
             .map(|client| {
                 ClientConnection::new(Arc::clone(&client.config), client.name.clone())
@@ -185,7 +200,7 @@ impl Control {
             })
             .transpose()
             .map_err(invalid)?;
-        Self::start(socket, tls, Instant::now() + ANSWER)
+        Self::start(socket, tls, deadline)
     }
 
     pub(crate) fn accept(
@@ -293,10 +308,14 @@ impl Control {
     }
 
     pub(crate) fn close(&self) -> io::Result<()> {
+        self.close_until(Instant::now() + ANSWER)
+    }
+
+    pub(crate) fn close_until(&self, deadline: Instant) -> io::Result<()> {
         if let Some(tls) = &self.tls {
             let mut conn = tls.lock().unwrap_or_else(PoisonError::into_inner);
             conn.send_close_notify();
-            self.flush(&mut conn, Instant::now() + ANSWER)?;
+            self.flush(&mut conn, deadline)?;
         }
         Ok(())
     }
@@ -618,6 +637,37 @@ mod tests {
     }
 
     #[test]
+    fn a_probe_authenticates_the_relay_without_sending_a_room_or_credentials() {
+        let (server, client) = relay_identity(Some(vec![ca().der().clone()]));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = listener.local_addr().unwrap().to_string();
+        let endpoint = Endpoint {
+            address: &at,
+            tls: Some(client),
+        };
+        let plain = Endpoint::new(&at).unwrap();
+        assert_eq!(
+            plain.probe(Instant::now() + ANSWER).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            endpoint.probe(Instant::now()).unwrap_err().kind(),
+            ErrorKind::TimedOut
+        );
+        let serving = thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let stream =
+                Control::accept(socket, Some(server.config), Instant::now() + ANSWER).unwrap();
+            assert!(stream.host_chain().is_none());
+            stream.expect_close(Instant::now() + ANSWER).unwrap();
+        });
+        let start = Instant::now();
+        let elapsed = endpoint.probe(start + ANSWER).unwrap();
+        assert!(elapsed <= start.elapsed());
+        serving.join().unwrap();
+    }
+
+    #[test]
     fn tls_refuses_an_unknown_issuer_a_wrong_name_and_plaintext() {
         let (server, mut client) = identity();
         let relay = start(server);
@@ -629,6 +679,10 @@ mod tests {
                 address: &at,
                 tls: Some(tls),
             };
+            assert_eq!(
+                endpoint.probe(Instant::now() + ANSWER).unwrap_err().kind(),
+                ErrorKind::InvalidData
+            );
             let error = endpoint
                 .host(ROOM, None)
                 .err()

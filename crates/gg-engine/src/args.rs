@@ -10,6 +10,7 @@ use gg_renderer::{MAX_TEXTURE_SIZE, MIN_RENDER_SCALE};
 
 use crate::codes;
 use crate::net::JoinCode;
+use crate::net::regions::{Region, Routing, split_code};
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Args {
@@ -64,6 +65,8 @@ pub(crate) struct Args {
     pub(crate) paused: bool,
     /// The session the run hosts, joins, serves or connects to.
     pub(crate) net: Option<Net>,
+    /// Only command-line sessions choose a region, before the first frame.
+    pub(crate) routing: Option<Routing>,
     /// A joiner's or client's code. A host's or server's code names its key.
     pub(crate) code: Option<JoinCode>,
     pub(crate) invite: bool,
@@ -101,7 +104,7 @@ pub(crate) enum Net {
 }
 
 /// Where a host or server takes joiners or clients from: its listen address, the relay where it
-/// registers its room, or both. At least one is set.
+/// registers its room, or both. A regional host sets its relay at startup, before listening.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Listen {
     pub(crate) address: Option<String>,
@@ -215,7 +218,7 @@ pub(crate) enum Dump {
 }
 
 /// The run flags a replay refuses, because a replay renders, records and serves nothing.
-const NOT_REPLAYED: [&str; 33] = [
+const NOT_REPLAYED: [&str; 34] = [
     "--record",
     "--restore",
     "--headless",
@@ -242,6 +245,7 @@ const NOT_REPLAYED: [&str; 33] = [
     "--serve",
     "--connect",
     "--relay",
+    "--relays",
     "--relay-host-cert",
     "--relay-host-key",
     "--code",
@@ -316,8 +320,8 @@ Determinism:
                       from the tick's start, as rollback does; end where the two diverge
                       (`sync_test.diverged`), naming the field and values
 
-Networking: a run takes one of --host, --join, --serve or --connect, with an ADDRESS such as
-`0.0.0.0:7700`, --relay, or, for a host or server, both. --relay alone (and --link with it) is for
+Networking: use --host, --join, --serve or --connect with an ADDRESS such as `0.0.0.0:7700`,
+--relay or --relays. A host or server can use an address and --relay together. --relay alone is for
 the sessions the game starts from its own UI, in place of its project's relay. Peers whose worlds
 diverge log `net.desync`, the joiner `net.desync_field`, naming the field and values.
   --host [ADDRESS]    Host a lockstep session, as player 0
@@ -333,6 +337,11 @@ diverge log `net.desync`, the joiner `net.desync_field`, naming the field and va
                       for registration. The game checks the relay's certificate against the system's
                       trusted roots. A bare `host:port` registers in plain text. The code finds the
                       session's room. Packets go direct where the routers let them, else through it
+  --relays <LIST>     Choose among up to eight TLS relays with one to three letters per region.
+                      For example, EU=tls://eu.example.com:7800,NA=tls://na.example.com:7800
+                      The host or server adds its fastest region to the code. Join with the same
+                      list and the entire code, including the region and colon. Requires a session
+                      flag without a direct address, --relay, --key or host certificates
   --relay-host-cert <FILE>
                       Present this PEM client certificate chain, leaf first, when registering at a
                       relay with --host-ca. Requires --host or --serve and --relay tls://HOST:PORT
@@ -431,6 +440,7 @@ fn parse_with(
         stopped: false,
         paused: false,
         net: None,
+        routing: None,
         code: None,
         invite: false,
         key: None,
@@ -540,7 +550,22 @@ fn parse_with(
              takes no `{flag}`"
         )));
     }
-    let (relay, identity) = relay.finish(session.as_ref().map(|(end, _)| *end))?;
+    // Only a joiner or client reads GG_CODE. Keep even a rejected code out of errors.
+    let end = session.as_ref().map(|(end, _)| *end);
+    if parsed.code.is_none()
+        && parsed.key.is_none()
+        && matches!(end, Some(End::Join | End::Connect))
+        && let Some(code) = code_var
+    {
+        let code = code.to_str().ok_or_else(|| {
+            bad(format!(
+                "`{CODE_VAR}` takes the session's code, which isn't valid Unicode"
+            ))
+        })?;
+        parsed.code = Some(relay.code(CODE_VAR, code)?);
+    }
+    parsed.routing = relay.routing(session.as_ref(), parsed.key.is_some())?;
+    let (relay, identity) = relay.finish(end)?;
     parsed.net = match session {
         // The relay for sessions started from the game's own UI.
         None => {
@@ -548,7 +573,7 @@ fn parse_with(
             None
         }
         Some((end, address)) => Some(match (end, address, relay) {
-            (_, None, None) => {
+            (_, None, None) if parsed.routing.is_none() => {
                 return Err(bad(format!(
                     "`{}` takes an address, or meets the session's other runs through `--relay`",
                     end.flag()
@@ -571,30 +596,13 @@ fn parse_with(
                 relay,
                 identity,
             }),
+            (End::Join | End::Connect, None, None) => unreachable!("a regional guest has a relay"),
             (End::Join, Some(address), None) => Net::Join(Endpoint::Address(address)),
             (End::Join, None, Some(relay)) => Net::Join(Endpoint::Relay(relay)),
             (End::Connect, Some(address), None) => Net::Connect(Endpoint::Address(address)),
             (End::Connect, None, Some(relay)) => Net::Connect(Endpoint::Relay(relay)),
         }),
     };
-    // The code isn't echoed in its error either. Only a joiner or client reads it: a host's code
-    // names its key, and a single player's run ignores it.
-    if parsed.code.is_none()
-        && parsed.key.is_none()
-        && matches!(parsed.net, Some(Net::Join(_) | Net::Connect(_)))
-        && let Some(code) = code_var
-    {
-        let code = code.to_str().map(str::parse).ok_or_else(|| {
-            bad(format!(
-                "`{CODE_VAR}` takes the session's code, which isn't valid Unicode"
-            ))
-        })?;
-        parsed.code = Some(code.map_err(|why| {
-            bad(format!(
-                "`{CODE_VAR}` takes a session code or invitation: {why}"
-            ))
-        })?);
-    }
     check(&parsed)?;
     Ok(Some(parsed))
 }
@@ -621,7 +629,7 @@ pub(crate) fn again(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
                 let address = |next: &OsString| !next.to_string_lossy().starts_with('-');
                 let _ = args.next_if(|next| !valued && address(next));
             }
-            "--code" | "--link" | "--restore" | "--record" | "--relay-host-cert"
+            "--code" | "--relays" | "--link" | "--restore" | "--record" | "--relay-host-cert"
             | "--relay-host-key" => {
                 let _ = args.next_if(|_| !valued);
             }
@@ -772,6 +780,8 @@ fn determinism(
 /// The host's credentials and destination may come before its session flag.
 #[derive(Default)]
 struct RelayArgs {
+    regions: Option<Vec<Region>>,
+    tag: Option<String>,
     address: Option<String>,
     repeated: bool,
     cert: Option<PathBuf>,
@@ -779,6 +789,49 @@ struct RelayArgs {
 }
 
 impl RelayArgs {
+    fn code(&mut self, flag: &str, text: &str) -> Result<JoinCode> {
+        let invalid = |why: &str| {
+            bad(format!(
+                "`{flag}` takes a session code or invitation: {why}"
+            ))
+        };
+        let (tag, code) = split_code(text).map_err(invalid)?;
+        self.tag = tag;
+        code.parse().map_err(|why: String| invalid(&why))
+    }
+
+    fn routing(
+        &mut self,
+        session: Option<&(End, Option<String>)>,
+        keyed: bool,
+    ) -> Result<Option<Routing>> {
+        let Some(regions) = self.regions.take() else {
+            if self.tag.is_some() {
+                return Err(bad("a code with a region needs `--relays`".into()));
+            }
+            return Ok(None);
+        };
+        let Some((end, None)) = session else {
+            return Err(bad(
+                "`--relays` needs a session flag without a direct address".into(),
+            ));
+        };
+        if self.address.is_some() || self.cert.is_some() || self.key.is_some() || keyed {
+            let why = "`--relays` cannot be combined with `--relay`, `--key` or host credentials";
+            return Err(bad(why.into()));
+        }
+        Ok(Some(match end {
+            End::Host | End::Serve => Routing::Choose(regions),
+            End::Join | End::Connect => {
+                let missing =
+                    || bad("prefix the code with a region from `--relays` and a colon".into());
+                let tag = self.tag.take().ok_or_else(missing)?;
+                self.address = Some(Region::follow(regions, &tag).ok_or_else(missing)?);
+                Routing::Follow(tag)
+            }
+        }))
+    }
+
     fn finish(self, end: Option<End>) -> Result<(Option<String>, Option<RelayIdentity>)> {
         let identity = match (self.cert, self.key) {
             (None, None) => None,
@@ -827,6 +880,12 @@ fn networking(
                 ))
             })?);
         }
+        "--relays" => {
+            if relay.regions.is_some() {
+                return Err(bad("give `--relays` once".into()));
+            }
+            relay.regions = Some(Region::parse(&value_of(flag)?).map_err(|why| bad(why.into()))?);
+        }
         "--relay" => relay.repeated |= relay.address.replace(value_of(flag)?).is_some(),
         "--relay-host-cert" | "--relay-host-key" => {
             let path = if flag == "--relay-host-cert" {
@@ -840,14 +899,7 @@ fn networking(
             }
             *path = Some(file.into());
         }
-        // Not echoed in its error, because the code is nearly a session's key.
-        "--code" => {
-            parsed.code = Some(value_of(flag)?.parse().map_err(|why| {
-                bad(format!(
-                    "`--code` takes a session code or invitation: {why}"
-                ))
-            })?);
-        }
+        "--code" => parsed.code = Some(relay.code(flag, &value_of(flag)?)?),
         _ => return Ok(false),
     }
     Ok(true)
@@ -1005,22 +1057,24 @@ fn check(parsed: &Args) -> Result<()> {
              `--frames {frames}`"
         )));
     }
-    if parsed.invite
-        && (parsed.key.is_some()
-            || !matches!(&parsed.net,
-        Some(Net::Host(Listen { address: None, relay: Some(relay), .. })) if invitation_relay(relay)))
-    {
-        return Err(bad(
-            "`--invite` needs `--host --relay tls://host:port` without `--key` or a direct address"
-                .into(),
-        ));
+    if parsed.invite {
+        let can_invite = match &parsed.net {
+            Some(Net::Host(at)) if at.address.is_none() && parsed.key.is_none() => {
+                at.relay.as_deref().is_some_and(invitation_relay) || parsed.routing.is_some()
+            }
+            _ => false,
+        };
+        if !can_invite {
+            let why = "`--invite` needs `--host` through TLS without `--key` or a direct address";
+            return Err(bad(why.into()));
+        }
     }
     if matches!(parsed.code, Some(JoinCode::Short(_)))
         && !matches!(&parsed.net,
         Some(Net::Join(Endpoint::Relay(relay))) if invitation_relay(relay))
     {
         return Err(bad(
-            "a 12-symbol invitation needs `--join --relay tls://host:port`".into(),
+            "a 12-symbol invitation needs `--join` through a TLS relay".into(),
         ));
     }
     for (given, flag) in [
@@ -1457,7 +1511,11 @@ mod tests {
     #[test]
     fn a_replay_refuses_the_flags_of_a_run() {
         for flag in NOT_REPLAYED {
-            let value = if flag == "--size" { "320x180" } else { "1" };
+            let value = match flag {
+                "--size" => "320x180",
+                "--relays" => "EU=tls://eu:7800",
+                _ => "1",
+            };
             let args = ["--replay", "run.recording", flag, value];
             let takes_value = [
                 "--frames",
@@ -1473,6 +1531,7 @@ mod tests {
                 "--serve",
                 "--connect",
                 "--relay",
+                "--relays",
                 "--relay-host-cert",
                 "--relay-host-key",
                 "--code",
@@ -1483,6 +1542,76 @@ mod tests {
             let error = parse_strs(refused).unwrap_err();
             assert_eq!(error.code(), "engine.args", "{flag}: {error}");
             assert!(error.to_string().contains(&format!("`{flag}`")), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_regional_guest_uses_the_hosts_tag_and_keeps_the_code_private() {
+        let list = "--relays=EU=tls://eu:7800,NA=tls://[::1]:7801";
+        let host = parse_strs(&["--host", "--invite", list]).unwrap().unwrap();
+        assert!(matches!(host.routing, Some(Routing::Choose(_))));
+        let invite = "na:1234-ABCD-EFGH";
+        let flags = ["--join", list];
+        let guest = parse_with(flags.map(OsString::from), Some(invite.into()), true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(guest.code, Some("1234-ABCD-EFGH".parse().unwrap()));
+        assert_eq!(
+            guest.net,
+            Some(Net::Join(Endpoint::Relay("tls://[::1]:7801".into())))
+        );
+        assert_eq!(guest.routing, Some(Routing::Follow("NA".into())));
+        assert!(!format!("{guest:?}").contains("ABCD"));
+        let full = "EU:7KQ2-9XMB-4TZD-P0WH-3RNA";
+        let client = parse_strs(&["--code", full, "--connect", list])
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            client.net,
+            Some(Net::Connect(Endpoint::Relay("tls://eu:7800".into())))
+        );
+        assert!(parse_strs(&["--serve", list]).is_ok());
+        let restart = again(["--join", "--code", invite, list].map(OsString::from));
+        assert_eq!(restart, ["--restarted"]);
+        for flags in [
+            &["--join", list, "--code", "XX:1234-ABCD-EFGH"][..],
+            &["--join", list, "--code", "1234-ABCD-EFGH"],
+            &["--join", list, "--code", "EU:1234-ABCD"],
+            &["--join", "--relay=tls://other:1", "--code", invite],
+            &["--connect", list, "--code", invite],
+            &["--host", list, "--key"],
+            &[
+                "--host",
+                list,
+                "--relay-host-cert",
+                "cert",
+                "--relay-host-key",
+                "key",
+            ],
+            &["--host", list, "--relay=tls://other:1"],
+            &["--host", "0.0.0.0:7700", list],
+            &["--host", list, list],
+            &[list],
+        ] {
+            let error = parse_strs(flags).unwrap_err();
+            assert!(!error.to_string().contains("ABCD"));
+        }
+    }
+
+    #[test]
+    fn regional_lists_are_bounded_and_require_distinct_tls_relays() {
+        for list in [
+            "",
+            "a=tls://a:1,",
+            "a=tls://a:1,b=b:2",
+            "a=tls://a:1,A=tls://b:2",
+            "a=tls://a:1,b=tls://A:01",
+            "a=tls://[::1]:1,b=tls://[0:0:0:0:0:0:0:1]:1",
+            "west=tls://w:1",
+            "a=tls://a:0",
+            "a=tls://a:1,b=tls://b:1,c=tls://c:1,d=tls://d:1,e=tls://e:1,f=tls://f:1,g=tls://g:1,h=tls://h:1,i=tls://i:1",
+        ] {
+            assert!(parse_strs(&["--host", "--relays", list]).is_err(), "{list}");
         }
     }
 

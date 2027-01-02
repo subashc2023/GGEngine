@@ -125,6 +125,7 @@ mod handshake;
 mod link;
 mod lockstep;
 mod path;
+pub(crate) mod regions;
 mod secure;
 mod server;
 mod states;
@@ -654,6 +655,8 @@ pub struct SessionStatus {
 impl SessionStatus {
     /// The session's 20-symbol code or its single-use 12-symbol invitation, in fours.
     ///
+    /// A regional session prefixes the region and a colon.
+    ///
     /// The host's UI shows it for the player to give the joiner. Keep it private.
     /// The engine omits it from logs and this type's `Debug`.
     pub fn code(&self) -> &str {
@@ -780,6 +783,7 @@ pub(crate) fn given(
     code: Option<JoinCode>,
     key: Option<&Path>,
     invite: bool,
+    region: Option<&str>,
 ) -> Result<Given> {
     let unkept = |error: io::Error, path: &Path| {
         let why = format!("can't keep the run's key in {}", path.display());
@@ -812,7 +816,12 @@ pub(crate) fn given(
     } else {
         Given::Key(key)
     };
-    writeln!(io::stdout(), "code {}", given.code()).map_err(|error| failed("print", error))?;
+    let code = given.code();
+    match region {
+        Some(tag) => writeln!(io::stdout(), "code {tag}:{code}"),
+        None => writeln!(io::stdout(), "code {code}"),
+    }
+    .map_err(|error| failed("print", error))?;
     match kept {
         Some((path, made)) => {
             let how = if made { "Made" } else { "Read" };
@@ -903,6 +912,13 @@ impl Session {
             session.condition(link);
         }
         Ok(session)
+    }
+
+    /// Keep a peer's session status in sync with the code printed at startup.
+    pub(crate) fn show_region(&mut self, tag: &str) {
+        if let Self::Peer(peer) = self {
+            peer.code = format!("{tag}:{}", peer.code).into();
+        }
     }
 
     /// Has the session's hellos name `data`, the run's mods' data, from now on.

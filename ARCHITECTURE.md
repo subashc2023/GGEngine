@@ -1669,7 +1669,7 @@ player's world.
 | Rollback | `--rollback`, on both peers        | Two peers predict each other and roll back.    |
 | Server   | `--serve`; its clients `--connect` | A server owns the world that its clients play. |
 
-- Any of these models can meet through a relay (`--relay`).
+- Any of these models can meet through one relay (`--relay`) or choose from several (`--relays`).
 - `Context::player` names the run's own player. The run's layers queue that player's commands,
   naming the player in them.
 - `Context::networked` says whether the run is in a session at all. A game uses it to leave out of
@@ -1890,6 +1890,20 @@ A game can also host and join sessions from its own UI, so its players need no f
     The relay takes `--tls-cert` and `--tls-key` together and requires TLS 1.3
     on every TCP connection. The game verifies the configured name or IP. A TLS failure ends
     that attempt. Bare `host:port` keeps registration in plain text for older relays.
+  - A fresh command-line session can choose a region with
+    `--relays EU=tls://eu.example.com:7800,NA=tls://na.example.com:7800` on both runs.
+    - Give each region one to three letters, the same on both ends. Each address must lead to
+      one relay that accepts the host without a client certificate. Keep saved keys and host
+      certificates on a single `--relay`.
+    - Before printing a code, the host or server probes up to eight regions in parallel for
+      three seconds. Each probe verifies TLS without sending a room or credentials.
+      The shortest TCP and TLS setup wins, excluding DNS. Configuration order breaks ties.
+      If none succeeds, the run ends with `net.relay` before printing a code.
+    - Share the whole code, including the prefix such as `EU:`. A guest looks up that region in
+      its own list. It never takes an address from a code or tries the invitation elsewhere.
+      Reconnects and registration retries stay in that region because only its relay holds the room.
+    - This measures the host's path. The guest's path and permission to register are unknown
+      until the runs connect.
   - The relay polls both identity files every second, independently of host trust. A single
     PEM path for both gives one atomic replacement. A bad update leaves the active key and
     chain in service. A good one starts a fresh TLS session cache for new connections.

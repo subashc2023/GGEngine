@@ -746,6 +746,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Lockstep and rollback past two peers, spectators, and smoothed corrections | More players, or corrections jar |
 | A server under `gg run` with the API's edits, file watching and patches; a client's `net.desync` naming the field | Agents build a served game |
 | TURN beside the engine's relay | A game is hosted where TURN runs |
+| Compare [automatic selection](../ARCHITECTURE.md#trust-and-transport) with each relay pinned, measuring both players' round trips and stalls | Two public regions and players on separate networks are available |
 | Sessions measured over Docker's NATs with `--link`, packets kept on the relay: so far on loopback and one LAN, packets direct | Phase 21's sessions on other networks keep their packets on the relay |
 | `--link` holding the handshake; states compressed by zstd's patch-from (2.7 times quicker, 10% larger) | A test needs it, or the states thread falls behind |
 | Worlds: proxies for far cells (HLOD), kept states spilled to disk, terrain and heightfields | A world's horizon, memory or ground needs it |
