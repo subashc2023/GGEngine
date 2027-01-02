@@ -344,9 +344,8 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Leaves that pass light** (2026-12-25). Materials let diffuse light through as
   KHR_materials_diffuse_transmission has it, in paths held to Cycles and in the raster, so the lab's
   leaves glow with the sun behind them.
-- **Rays by a Mac's own hardware** (2026-12-25). From the M3 on, every kernel that traces does so by
-  the GPU's ray tracing units, inside Vulkan's shaders, so Bistro's frames take 26% less of an M5
-  Max.
+- **Rays by a Mac's own hardware** (2026-12-25). From the M3 on, Vulkan shaders use the GPU's ray
+  tracing units. Windows present once Metal has signaled pending builds (2027-01-02).
 - **The render lab** (2026-12-23). `gg render-lab` scores the raster's light against the path
   tracer's in the views of real scenes, shows where it's off, and holds a change to a baseline. It
   scores views as they move and settle too, and times frames against another build (2026-12-25).

@@ -4357,9 +4357,9 @@ a mode games ship with.
       included, where KosmicKrisp's walk takes 11.2. In frames at 3024×1890 and a scale of 0.75, it
       took a third off Bistro's traced reflections, half off its probes and a quarter off all of its
       GPU time. Much of what's left of the reflections is the light of what rays hit.
-    - Metal builds what rays hit on a queue of its own. A frame waits for that on the GPU, so
-      instances that move hold up no thread. Only new meshes are waited for, to copy each into half
-      the memory.
+    - Metal builds what rays hit on a queue of its own. The GPU waits on a timeline for each build.
+      Before presenting a window, the render thread waits for pending builds to signal that timeline,
+      including builds from offscreen frames. New meshes also need a wait to size their compact copies.
     - A device tries it as it opens, on a shader of three marks. A driver that writes its shaders
       otherwise leaves rays to walks, with a warning (`gpu.metal`).
     - Skinned meshes are walked, as Metal could take a pose only between two of Vulkan's

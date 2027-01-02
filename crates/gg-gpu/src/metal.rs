@@ -24,6 +24,7 @@ use gg_core::{Error, Result};
 use tracing::{debug, warn};
 
 use crate::device::Retired;
+use crate::wait::Watch;
 use crate::{ComputePipeline, Device, Frame, codes, vk_failed};
 
 #[repr(C)]
@@ -59,12 +60,12 @@ unsafe extern "C" {
     ) -> Handle;
     fn gg_metal_instances(tracer: Handle, most: usize) -> Handle;
     fn gg_metal_id(instances: Handle) -> u64;
-    fn gg_metal_settle(tracer: Handle);
+    fn gg_metal_settle(tracer: Handle, timeout_ns: u64, error: &mut i32) -> bool;
     fn gg_metal_build_triangles(
         tracer: Handle,
         placements: *const Placement,
         count: usize,
-        built: unsafe extern "C" fn(*const c_void, bool),
+        built: unsafe extern "C" fn(*const c_void, bool) -> i32,
         context: *const c_void,
     ) -> i32;
     fn gg_metal_build(
@@ -72,7 +73,7 @@ unsafe extern "C" {
         instances: Handle,
         placements: *const Placement,
         count: usize,
-        built: unsafe extern "C" fn(*const c_void, bool),
+        built: unsafe extern "C" fn(*const c_void, bool) -> i32,
         context: *const c_void,
     ) -> bool;
 }
@@ -110,6 +111,29 @@ impl Drop for Object {
 /// Metal beside a device: the queue that builds what rays hit, and what keeps that where the
 /// driver's shaders reach it.
 pub(crate) struct Tracer(Object);
+
+impl Device {
+    /// Waits for the Metal callbacks to finish signaling, without waiting for rendering.
+    pub(crate) fn wait_metal_builds(&self) -> Result<()> {
+        let _zone = gg_core::zone!("wait for Metal build signals");
+        let tracer = self.metal.as_ref().expect("opened with the device");
+        self.wait(
+            Watch::WORK,
+            "vkSignalSemaphore",
+            "Metal's builds",
+            |timeout| {
+                let mut error = 0;
+                // SAFETY: the device keeps the tracer. The call writes the result before returning.
+                let done = unsafe { gg_metal_settle(tracer.0.raw(), timeout, &mut error) };
+                if error == 0 {
+                    Ok(done)
+                } else {
+                    Err(vk::Result::from_raw(error))
+                }
+            },
+        )
+    }
+}
 
 /// The queues of Metal's that a device's driver makes. Dropping this waits until they're gone, so
 /// drop it once the device is destroyed, and forget it if the device is left whole.
@@ -256,7 +280,7 @@ impl Build {
 ///
 /// - `context` is a [`Build`] that lives, unchanged, until the timeline comes to its value and the
 ///   tracer settles, and so do its timeline and device.
-unsafe extern "C" fn built(context: *const c_void, well: bool) {
+unsafe extern "C" fn built(context: *const c_void, well: bool) -> i32 {
     // SAFETY: the caller keeps it.
     let build = unsafe { &*context.cast::<Build>() };
     if !well {
@@ -271,6 +295,7 @@ unsafe extern "C" fn built(context: *const c_void, well: bool) {
     if signaled != vk::Result::SUCCESS {
         build.failed.store(true, Ordering::Relaxed);
     }
+    signaled.as_raw()
 }
 
 /// The instances as one frame, or those after it, find them.
@@ -372,18 +397,25 @@ impl MetalRays {
     }
 
     /// Builds `instances` for `frame` and those after it, and with them the triangles that no build
-    /// has built yet. The GPU builds them beside the frame before, and `frame` waits for that there.
+    /// has built yet. The GPU waits for the build. Presenting also waits for its signal on the host.
     ///
     /// # Errors
     ///
     /// - An instance has no triangles, or Metal gives no memory.
     /// - The GPU couldn't build what an earlier call asked for.
+    ///
+    /// # Panics
+    ///
+    /// - The frame uses another device.
     pub fn build(
         &mut self,
         frame: &mut Frame<'_>,
         instances: impl Iterator<Item = MetalInstance>,
     ) -> Result<()> {
         let _zone = gg_core::zone!("build Metal instances");
+        frame
+            .device()
+            .check_made("Metal's build timeline", self.device.handle());
         if let Some(at) = self.current.take() {
             self.instances[at].used = frame.number();
         }
@@ -511,12 +543,9 @@ impl MetalRays {
 
 impl Drop for MetalRays {
     fn drop(&mut self) {
-        if self.wait().is_ok() {
-            // Each build has signaled, so its call is ending, if it hasn't ended.
-            // SAFETY: the tracer is live. What the builds call with goes after this.
-            unsafe { gg_metal_settle(self.tracer()) };
-        } else {
-            // A build that hung may still call with these, on a device that is then left whole.
+        // A signal error comes back after the callbacks finish. Only a hang can leave one
+        // using these contexts, on a device that is then left whole.
+        if self.device.wait_metal_builds().is_err() && self.device.hung() {
             let mut build = Build::new(&self.timeline, &self.failed);
             std::mem::swap(&mut build, &mut self.build);
             std::mem::forget((build, std::mem::take(&mut self.instances)));

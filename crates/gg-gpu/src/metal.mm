@@ -263,6 +263,8 @@ API_AVAILABLE(macos(26.0))
 @property(strong) id<MTLCommandQueue> queue;
 // The builds whose end is still to be told.
 @property(strong) dispatch_group_t builds;
+// A missing timeline signal leaves the queue waiting even after the callbacks return.
+@property int32_t signalError;
 @end
 @implementation GGTracer
 @end
@@ -415,22 +417,28 @@ struct Placement {
     uint32_t id;
 };
 
-// Waits until each build has told its end.
-extern "C" void gg_metal_settle(void *handle) {
-    if (@available(macOS 26.0, *))
-        dispatch_group_wait(((__bridge GGTracer *)handle).builds, DISPATCH_TIME_FOREVER);
+// Each callback leaves the group only after Vulkan has handled its signal.
+extern "C" bool gg_metal_settle(void *handle, uint64_t timeout, int32_t *error) {
+    if (@available(macOS 26.0, *)) {
+        GGTracer *tracer = (__bridge GGTracer *)handle;
+        auto until = dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeout);
+        if (dispatch_group_wait(tracer.builds, until) != 0) return false;
+        *error = tracer.signalError;
+    }
+    return true;
 }
 
 // What a build calls with `context` and whether it went well once the GPU is done, on a thread of
-// Metal's.
-typedef void (*Built)(const void *context, bool well);
+// Metal's. Returns the result of signaling the timeline.
+typedef int32_t (*Built)(const void *context, bool well);
 
 static void submit(GGTracer *tracer, id<MTLCommandBuffer> commands, Built built,
                    const void *context) API_AVAILABLE(macos(26.0)) {
     dispatch_group_t builds = tracer.builds;
     dispatch_group_enter(builds);
     [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
-      built(context, done.status == MTLCommandBufferStatusCompleted);
+      int32_t error = built(context, done.status == MTLCommandBufferStatusCompleted);
+      if (error) tracer.signalError = error;
       dispatch_group_leave(builds);
     }];
     [commands commit];

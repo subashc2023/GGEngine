@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use appkit::{
     frames_take_the_images_kept_for_them, hung_devices_leave_swapchains_and_surfaces_undestroyed,
-    layers_take_their_windows_size_and_scale, surfaces_are_refused_off_the_main_thread,
-    windows_free_their_views_and_layers,
+    layers_take_their_windows_size_and_scale, presents_wait_for_metals_instance_builds,
+    surfaces_are_refused_off_the_main_thread, windows_free_their_views_and_layers,
 };
 use ash::vk;
 use gg_core::label;
@@ -133,6 +133,7 @@ fn main() -> ExitCode {
         tests,
         windows_free_their_views_and_layers,
         frames_take_the_images_kept_for_them,
+        presents_wait_for_metals_instance_builds,
         hung_devices_leave_swapchains_and_surfaces_undestroyed,
         layers_take_their_windows_size_and_scale,
         surfaces_are_refused_off_the_main_thread,
@@ -5874,7 +5875,7 @@ fn validation_errors_reach_the_json_log(log: &Path) {
 mod appkit {
     use std::ptr::NonNull;
 
-    use gg_gpu::{Surface, Swapchain};
+    use gg_gpu::{MetalInstance, MetalRays, Surface, Swapchain};
     use objc2::rc::{Retained, Weak, autoreleasepool};
     use objc2::runtime::AnyObject;
     use objc2::{Encode, Encoding, class, msg_send};
@@ -6134,6 +6135,76 @@ mod appkit {
             }
             frames.await_next(Some(&mut swapchain)).expect("a wait");
             drop((frames, swapchain));
+            instance.validation()
+        });
+        check(&validation);
+    }
+
+    /// A clear takes little enough recording that Metal can still be building the frame's
+    /// instances when Vulkan submits it. The build's signal must precede the present.
+    pub fn presents_wait_for_metals_instance_builds() {
+        let validation = autoreleasepool(|_| {
+            let window = TestWindow::new([64.0, 32.0], Before::Backed);
+            window.show_view();
+            let instance = windowed_instance();
+            let surface = Surface::new(&instance, window.clone(), "window").expect("a surface");
+            let device = Device::new(
+                &instance,
+                GpuChoice::Best,
+                Some(&surface),
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("a GPU that supports Vulkan 1.4");
+            if !device.metal_rays() {
+                harness::skip("no Metal rays");
+                return instance.validation();
+            }
+            let mut swapchain = Swapchain::new(&device, surface, 64, 32, true).expect("made");
+            let mut frames = Frames::new(&device).expect("frames");
+            let (graph, passes) = clearing(1, [0.0, 0.0, 0.0, 1.0]);
+            let mut rays = MetalRays::new(&device).expect("Metal rays");
+            rays.triangles(0, &[[0, 0, 0], [1, 0, 0], [0, 1, 0]], &[0, 1, 2])
+                .expect("one triangle");
+            let mut image = ColorImage::new(&device, 4, 4, "offscreen").expect("an image");
+            for offscreen in [false, true] {
+                let target = if offscreen {
+                    Target::Image(&mut image)
+                } else {
+                    Target::Swapchain(&mut swapchain)
+                };
+                let mut frame = frames
+                    .begin([target], &graph)
+                    .expect("a frame")
+                    .expect("a target to clear");
+                let instances = (0..16_384).map(|id| MetalInstance {
+                    id,
+                    triangles: 0,
+                    columns: [
+                        [1.0, 0.0, 0.0],
+                        [0.0, 1.0, 0.0],
+                        [0.0, 0.0, 1.0],
+                        [(id % 128) as f32, (id / 128) as f32, 0.0],
+                    ],
+                    both_faces: false,
+                    tested: false,
+                });
+                rays.build(&mut frame, instances).expect("instances");
+                frame.render(passes[0]).expect("a clear");
+                frame.submit().expect("the frame's submission");
+                if offscreen {
+                    // The next frame presents without issuing a build of its own.
+                    let mut frame = frames
+                        .begin([Target::Swapchain(&mut swapchain)], &graph)
+                        .expect("a frame")
+                        .expect("an image to present");
+                    frame.render(passes[0]).expect("the window's image");
+                    frame.submit().expect("the frame's submission");
+                }
+            }
+            drop((frames, rays, swapchain));
             instance.validation()
         });
         check(&validation);

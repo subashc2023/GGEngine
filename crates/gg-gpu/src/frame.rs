@@ -136,6 +136,9 @@ pub struct Frames {
     /// Reaches N when the Nth frame has finished on the GPU, on every queue.
     timeline: vk::Semaphore,
     submitted: u64,
+    /// A present can depend on a Metal build from an earlier offscreen frame.
+    #[cfg(target_os = "macos")]
+    metal_pending: bool,
     /// What the frame timeline had reached as the frame being recorded began. Frames up to it have
     /// finished on the GPU.
     finished: u64,
@@ -417,6 +420,8 @@ impl Frames {
             device: device.clone(),
             timeline: vk::Semaphore::null(),
             submitted: 0,
+            #[cfg(target_os = "macos")]
+            metal_pending: false,
             finished: 0,
             slots: Vec::new(),
             queue_timelines: [vk::Semaphore::null(); 2],
@@ -1763,10 +1768,16 @@ pub struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn device(&self) -> &Device {
+        &self.frames.device
+    }
+
     /// Has the GPU wait to run the frame until `timeline` comes to `value`.
     #[cfg(target_os = "macos")]
     pub(crate) fn wait_for(&mut self, timeline: vk::Semaphore, value: u64) {
         self.awaited = Some((timeline, value));
+        self.frames.metal_pending = true;
     }
 
     /// The frame's number: frames count from 1, as [`Frames::submitted`] counts them.
@@ -2547,6 +2558,13 @@ impl<'a> Frame<'a> {
                 }
                 _ => {}
             }
+        }
+        // A submission may wait for a future signal. Before presenting, submit every signal
+        // it depends on, even indirectly (VUID-vkQueuePresentKHR-pWaitSemaphores-03268).
+        #[cfg(target_os = "macos")]
+        if self.frames.metal_pending && !self.frames.scratch.swapchains.is_empty() {
+            self.frames.device.wait_metal_builds()?;
+            self.frames.metal_pending = false;
         }
         Ok(())
     }
